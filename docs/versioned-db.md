@@ -1,7 +1,7 @@
 # Versioned database values: design notes
 
 Exploration notes (started 2026-11-20). Nothing here is implemented yet
-except where marked.
+except where marked (see Plan).
 
 ## Goal
 
@@ -86,6 +86,84 @@ car == other                            -- type error: Car v0 vs Car v1
   distinctness, because of subtyping); Clean's uniqueness types (threading
   style: `usize :: *{#e} -> (Int, *{#e})`).
 
+## Reads and closures (discussion 2026-11-23..26)
+
+Why reads need a live db: an entity value is just `(id, brand)`, and `.name`
+reads the backend's *current* state. After a write the backend is at v1, so
+a read through a v0 entity would return v1 data labelled v0 (time travel).
+Columns and links stay indistinguishable for users, so this holds for every
+field.
+
+Agreed so far:
+
+* **Affinity.** `Db` (and any declaration with a field mentioning an affine
+  type, e.g. `AnyDb`) is affine. Affine types never instantiate type
+  variables (otherwise `dup db0`); this is a kind restriction and belongs in
+  `Typing`. How values are used (at most once, nothing after a consume) is a
+  separate `Affine` relation, like `Exhaustive`.
+* **Implicit db.** Reads need "the `Db v` of the entity's version"; users
+  never pass the db. Resolution is by brand: every db value has its own
+  version, so the choice is always unique, and a consumed one is rejected by
+  `Affine`. No type classes needed.
+* `let!` sugar dropped: `let (MkAnyDb {w} db1) = persist db0 draft` already
+  works.
+* Rejected: a separate `Query v a` monad (the whole language compiles to
+  queries anyway); Rust-style `&Db` borrows visible to users.
+
+The problem is code that runs later: a closure that reads, created before a
+write and called after it.
+
+```
+let getName = p => p.name             -- a closure holding db0
+let fs = [p => p.name, p => p.email]
+let friendCount = (n : String) => db.Person.find(.name == n).friends.length
+let! db1 = persist db0 draft
+getName p0; (head fs) p0; friendCount "Ann"   -- all stale reads
+```
+
+Options weighed: forbid capturing the db (rejects `people.map(p => p.name)`);
+borrow rules plus second-class parameters (works, rejects some programs);
+resolve "the live db" dynamically at call time (unsound unless types say
+which version a closure needs); effects on arrows.
+
+**Direction: effects on arrows.** `A ->{v} B`: calling the function reads
+version v, so a live `Db v` must exist at the call. Holding a `Person v0`
+needs nothing; *using* it does. Because only one db is live at a time, an
+effect is just "pure" or "reads version v" (no rows, no handlers). Writes are
+not effects: they consume the db. To keep annotations away from users, an
+arrow written without an effect means *the effect of the caller* (Frank,
+Lindley/McBride/McLaughlin 2017), so `map {a b} (f : a -> b) (xs : List a)`
+is effect-polymorphic with no syntax; unannotated code has effects inferred.
+
+What this covers:
+
+* `people.map(p => p.name)`: `map` takes on the callback's effect `{v0}`;
+  fine while `db0` is live.
+* `getName`, `friendCount`, `fs`: their types carry `{v0}`
+  (`fs : List (Person v0 ->{v0} String)` is monomorphic, so no
+  impredicativity), and calling them after the write is a type error ("read
+  it before the write").
+* Named version-polymorphic functions, `{v} Person v ->{v} String`, work at
+  whichever version is live where they are called.
+* `let n = db0.Person.count()` simply runs then: the separate rule about when
+  a `let` abstracts the requirement falls out.
+* Higher-order writes, `update db0 p0 (p => p.name)` where `update` writes
+  and then calls its callback: needs one extra rule, that moving a db into a
+  call ends its liveness for that call, so a call cannot both consume `Db v`
+  and have effect `{v}`.
+
+Effects make borrow rules, second-class parameters and separate implicit-
+parameter schemes unnecessary. Still not covered: a callback meant to run at
+a version created inside the callee (`f : {w} Person w ->{w} String`) needs
+rank-2 types; rare, and avoidable by returning data instead.
+
+Open questions: whether the liveness check at effectful calls lives in
+`Affine` (which then needs each call's effect, e.g. recorded by elaboration)
+or liveness moves into typing; effect variables vs subtyping for "pure where
+effectful is expected" (prefer a fresh effect variable per lambda, defaulting
+to pure); explicit effect syntax for the rare signatures that need it; the
+store semantics for the no-stale-reads theorem.
+
 ## Plan
 
 1. **Existential type variables in constructors** (done 2026-11-23, proved):
@@ -94,5 +172,10 @@ car == other                            -- type error: Car v0 vs Car v1
    formed at the outer level. A pattern may name the hidden types,
    `MkPack {t} x f`; otherwise they can't be named in the arm (messages and
    hover show the declaration's name, primed if it is taken).
-2. `let!` sugar in the surface language.
-3. Affine `Db` and the "live `Db v` in scope" rule for field access.
+2. **Match arms bind their fields** (done 2026-11-23, proved): a pattern is
+   a constructor plus a binder count, not a function of the fields.
+3. Write the declarative rules for review: affine kind restriction,
+   `Affine` relation with liveness, effects on arrows, db primitives and a
+   versioned store.
+4. Inference (effect variables, the caller's-effect convention), proofs,
+   surface syntax.
