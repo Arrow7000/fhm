@@ -13,20 +13,20 @@ let other = db1.Car.find(pred2)                 -- other : Car v1
 car == other                                    -- type error: Car v0 vs Car v1
 ```
 
-* A database value is **affine**: a mutation consumes it and returns a new
+- A database value is **affine**: a mutation consumes it and returns a new
   one. Reads do not consume it.
-* Entities carry the **version** of the db they were read from. Entities of
+- Entities carry the **version** of the db they were read from. Entities of
   different versions have different types, so they cannot be compared. This
   removes the reference-vs-value equality question: within one version, two
   entities with the same id are equal in every respect, so `==` can be
   implemented as an id comparison. Across versions, the only meaningful
   question is "same row?", asked explicitly with `a.id == b.id`.
-* Columns and links (`.name` vs `.wife`) are not distinguished, in either
+- Columns and links (`.name` vs `.wife`) are not distinguished, in either
   the surface or the core language.
 
 ## Decisions so far
 
-1. **Versions are brands, not counts.** What matters is *which* snapshot an
+1. **Versions are brands, not counts.** What matters is _which_ snapshot an
    entity came from, not how many writes happened. Counting (`v(n+1)`) breaks
    on conditional writes (`if c then persist db x else db`), loops, helpers
    whose number of writes changes, and two independent dbs (both `v(0)`), and
@@ -50,7 +50,7 @@ car == other                                    -- type error: Car v0 vs Car v1
    analysis. An entity value is just `(id, brand)`, so `.id` needs no db and
    works anywhere: `p0.id == p1.id` is the explicit cross-version identity
    check. Primitive results (`String`, `Int`, ...) are unbranded and survive.
-4. **Hoisting.** `p0.name` *means* "the name as of v0", so reading it before
+4. **Hoisting.** `p0.name` _means_ "the name as of v0", so reading it before
    the write is its correct implementation. Start with the consistent error
    plus an editor quick fix; implicit hoisting can come later as sugar (it
    breaks down at lambdas and function boundaries).
@@ -64,21 +64,21 @@ car == other                                    -- type error: Car v0 vs Car v1
 
 ## Background
 
-* **Existentials, Haskell-style.** `data T = forall w. C (F w)`: the payload
-  is fully usable after a match; only *which type* `w` is stays hidden.
+- **Existentials, Haskell-style.** `data T = forall w. C (F w)`: the payload
+  is fully usable after a match; only _which type_ `w` is stays hidden.
   Unlike Lean's `∃` in `Prop` (no eliminating into data at all, forced by
   proof irrelevance), anything whose type doesn't mention `w` can be
   returned. The constructor's type is rank 1 (`C : {w} F w -> T`); the rank-2
   part is built into the `match` typing rule (Läufer & Odersky 1994).
-* **The escape check** in the declarative rules is a scoping condition: the
+- **The escape check** in the declarative rules is a scoping condition: the
   branch is typed one rigid level deeper, and the result type must be well
   formed at the outer level. In inference, Rémy levels already reject
   outer metavariables being solved to inner rigids (EPL does this today for
   annotations: "a type variable would escape its scope").
-* **Impredicative** = instantiating a type variable with a quantified type.
+- **Impredicative** = instantiating a type variable with a quantified type.
   Hindley–Milner is predicative; wrapping the quantifier in a data type
   keeps it that way.
-* **Precedents:** `runST` (Launchbury & Peyton Jones 1994), GhostCell
+- **Precedents:** `runST` (Launchbury & Peyton Jones 1994), GhostCell
   (invariant brands), Ghosts of Departed Proofs; Wadler's `let!` in "Linear
   types can change the world!" (1990) and Odersky's "Observers for linear
   types" (1992) for read-only use of a linear value; Rust's `&'a Db` with
@@ -89,25 +89,25 @@ car == other                                    -- type error: Car v0 vs Car v1
 ## Reads and closures (discussion 2026-11-23..26)
 
 Why reads need a live db: an entity value is just `(id, brand)`, and `.name`
-reads the backend's *current* state. After a write the backend is at v1, so
+reads the backend's _current_ state. After a write the backend is at v1, so
 a read through a v0 entity would return v1 data labelled v0 (time travel).
 Columns and links stay indistinguishable for users, so this holds for every
 field.
 
 Agreed so far:
 
-* **Affinity.** `Db` (and any declaration with a field mentioning an affine
+- **Affinity.** `Db` (and any declaration with a field mentioning an affine
   type, e.g. `AnyDb`) is affine. Affine types never instantiate type
   variables (otherwise `dup db0`); this is a kind restriction and belongs in
   `Typing`. How values are used (at most once, nothing after a consume) is a
   separate `Affine` relation, like `Exhaustive`.
-* **Implicit db.** Reads need "the `Db v` of the entity's version"; users
+- **Implicit db.** Reads need "the `Db v` of the entity's version"; users
   never pass the db. Resolution is by brand: every db value has its own
   version, so the choice is always unique, and a consumed one is rejected by
   `Affine`. No type classes needed.
-* `let!` sugar dropped: `let (MkAnyDb {w} db1) = persist db0 draft` already
+- `let!` sugar dropped: `let (MkAnyDb {w} db1) = persist db0 draft` already
   works.
-* Rejected: a separate `Query v a` monad (the whole language compiles to
+- Rejected: a separate `Query v a` monad (the whole language compiles to
   queries anyway); Rust-style `&Db` borrows visible to users.
 
 The problem is code that runs later: a closure that reads, created before a
@@ -128,26 +128,26 @@ which version a closure needs); effects on arrows.
 
 **Direction: effects on arrows.** `A ->{v} B`: calling the function reads
 version v, so a live `Db v` must exist at the call. Holding a `Person v0`
-needs nothing; *using* it does. Because only one db is live at a time, an
+needs nothing; _using_ it does. Because only one db is live at a time, an
 effect is just "pure" or "reads version v" (no rows, no handlers). Writes are
 not effects: they consume the db. To keep annotations away from users, an
-arrow written without an effect means *the effect of the caller* (Frank,
+arrow written without an effect means _the effect of the caller_ (Frank,
 Lindley/McBride/McLaughlin 2017), so `map {a b} (f : a -> b) (xs : List a)`
 is effect-polymorphic with no syntax; unannotated code has effects inferred.
 
 What this covers:
 
-* `people.map(p => p.name)`: `map` takes on the callback's effect `{v0}`;
+- `people.map(p => p.name)`: `map` takes on the callback's effect `{v0}`;
   fine while `db0` is live.
-* `getName`, `friendCount`, `fs`: their types carry `{v0}`
+- `getName`, `friendCount`, `fs`: their types carry `{v0}`
   (`fs : List (Person v0 ->{v0} String)` is monomorphic, so no
   impredicativity), and calling them after the write is a type error ("read
   it before the write").
-* Named version-polymorphic functions, `{v} Person v ->{v} String`, work at
+- Named version-polymorphic functions, `{v} Person v ->{v} String`, work at
   whichever version is live where they are called.
-* `let n = db0.Person.count()` simply runs then: the separate rule about when
+- `let n = db0.Person.count()` simply runs then: the separate rule about when
   a `let` abstracts the requirement falls out.
-* Higher-order writes, `update p0 (p => p.name) db0` where `update` writes
+- Higher-order writes, `update p0 (p => p.name) db0` where `update` writes
   and then calls its callback: the call has effect `{v0}` (the callback's,
   by the caller's-effect convention), and its arguments are evaluated, so
   `db0` is moved into the call, before the call itself happens. At that
@@ -175,53 +175,55 @@ Types (`Typing`):
 
 1. **Versions are rigid type variables** (done). `Db v`, `Person v`; a
    write returns `AnyDb = MkAnyDb {w} (Db w)`, and matching on it gives a
-   fresh `w`. *Rules out:* comparing `car0 == car1`, or mixing versions
+   fresh `w`. _Rules out:_ comparing `car0 == car1`, or mixing versions
    in one query.
 2. **Affine types can't instantiate type variables.** A type is affine if it
    is `Db v` or a declared type with a field of affine type (`AnyDb`). The
-   rule is decidable from the declarations. *Rules out:* `dup db0`,
-   `[db0, db0]`, `id db0`. *Cost:* generic tuples can't hold a db; declare
+   rule is decidable from the declarations. _Rules out:_ `dup db0`,
+   `[db0, db0]`, `id db0`. _Cost:_ generic tuples can't hold a db; declare
    a wrapper type (`MkAnyDb {w} (Db w) a`).
 3. **Effects on arrows.** `A ->{e} B`, where `e` is `pure` or a version `v`
    ("calling this reads `v`"). Since there is only ever one db (part 10),
    an effect is a single type, not a set or row. So an effect can be
    represented as a `Ty`: a new constant `pure`, or the version itself.
    Effect variables, schemes, unification, levels and the escape check
-   then all carry over unchanged. *Rules out:* `getName`, `fs`,
+   then all carry over unchanged. _Rules out:_ `getName`, `fs`,
    `friendCount` called after a write.
 4. **Effects of expressions, and discharge.** An expression's effect is
    what evaluating it reads:
-   * a field read `p.f` with `p : Person v` has effect `v`;
-   * a call has the callee's arrow effect;
-   * a lambda is pure, and its body's effect goes on its arrow;
-   * a binder of type `Db v` (a lambda parameter, `let`, or match field)
+
+   - a field read `p.f` with `p : Person v` has effect `v`;
+   - a call has the callee's arrow effect;
+   - a lambda is pure, and its body's effect goes on its arrow;
+   - a binder of type `Db v` (a lambda parameter, `let`, or match field)
      **discharges** `v`: the reads in its scope are served by that db, so
      they don't propagate outwards.
 
-   *Rules out:* nothing on its own. It is what makes the rest typable: a
+   _Rules out:_ nothing on its own. It is what makes the rest typable: a
    main program reads `v0` and then `v1`, and without discharge those
    would conflict, and the `w` of a write would escape through the effect.
+
 5. **Caller's-effect convention + inference** (Frank). An unannotated arrow
    in a signature gets the function's own effect variable, so `map` is
    effect-polymorphic with no syntax. Effects of lambdas are inferred by
    unification. An effect that nothing constrains defaults to `pure`; any
-   choice would behave the same, because effects erase. *Needed for
-   usability only*, not soundness: users never write effects.
+   choice would behave the same, because effects erase. _Needed for
+   usability only_, not soundness: users never write effects.
 6. **Entities are schema types.** Field access is a primitive with effect
    `v`, for columns and links alike; `.id` is pure. Starting a query from
    the db (`db0.Person.all`) is an **observing use** of `db0`: it needs
-   `db0` live but doesn't consume it. *Rules out:* nothing; without it no
+   `db0` live but doesn't consume it. _Rules out:_ nothing; without it no
    query could start, since an ordinary argument would consume the db.
 
 Affinity (`Affine`, over the elaborated term, like `Exhaustive`):
 
 7. **At most once.** A variable of affine type is consumed at most once:
    passed as an argument, returned, put in a constructor, or matched on.
-   Match arms are alternatives, so each arm may consume it. *Rules out:*
+   Match arms are alternatives, so each arm may consume it. _Rules out:_
    `persist a db0; persist b db0`.
 8. **No capture.** Lambdas and `fix` can't mention an affine variable from
-   outside. *Rules out:* `let f = d => persist d db0` called twice.
-   *Consequence:* a function takes its db **last**. `d => db => persist d db`
+   outside. _Rules out:_ `let f = d => persist d db0` called twice.
+   _Consequence:_ a function takes its db **last**. `d => db => persist d db`
    captures nothing, while `db => d => ...` would capture `db`. With that,
    partial application never stores a db in a closure. (Surface syntax can
    still read `db.persist(d)`.)
@@ -229,7 +231,7 @@ Affinity (`Affine`, over the elaborated term, like `Exhaustive`):
    discharged (a read, an effectful call, an observing use) must have its
    `Db v` binder not yet consumed. "Not yet" follows the runtime's
    evaluation order, and a call's arguments are evaluated before the call
-   happens. *Rules out:* `p0.name` after the write, and
+   happens. _Rules out:_ `p0.name` after the write, and
    `f (persist d db0) p0.name`. It also rules out `update p0 (p => p.name) db0`,
    because `db0` is moved in before the call's effect point.
 
@@ -243,25 +245,25 @@ Semantics (for the theorem):
 
 11. **A versioned store.** A runtime configuration is a store (current tag
     plus rows) and an expression. An entity value is `(id, tag)`. A field
-    read whose tag isn't the store's current tag is *stuck*. `persist`
+    read whose tag isn't the store's current tag is _stuck_. `persist`
     updates the rows, mints a new tag and returns
     `MkAnyDb (db newTag)`. Type safety (no stuck states) then **is** "no
     stale reads".
 
 Why the parts are enough (sketch of the theorem):
 
-* Reads happen only at effect points (11).
-* By (3)–(4), every effect point is either discharged by a `Db v` binder
+- Reads happen only at effect points (11).
+- By (3)–(4), every effect point is either discharged by a `Db v` binder
   in the same function body, or recorded on the enclosing arrow.
-* Arrows carry their effect through every use (types), so a recorded
+- Arrows carry their effect through every use (types), so a recorded
   effect becomes an effect point of whoever calls the function. By
   induction, every read is accounted for at some discharging binder.
-* (9) makes that binder live at that moment.
-* Invariant: a live `Db v` has the store's current tag.
-  * Writes consume the old db (7), and the new one has the new tag (11).
-  * Nothing duplicates a db: not by use (7), not in closures (8), and not
+- (9) makes that binder live at that moment.
+- Invariant: a live `Db v` has the store's current tag.
+  - Writes consume the old db (7), and the new one has the new tag (11).
+  - Nothing duplicates a db: not by use (7), not in closures (8), and not
     hidden in polymorphic containers (2).
-* So every read sees the current tag.
+- So every read sees the current tag.
 
 Deliberately not needed: rank-n types, impredicativity, borrows,
 second-class parameters, implicit parameters or type classes, a query or
@@ -269,11 +271,11 @@ transaction monad.
 
 Known costs:
 
-* A callback meant to run at a version created inside the callee needs
+- A callback meant to run at a version created inside the callee needs
   rank 2; return data instead.
-* A function that takes `Db v` and hands back the same `Db v` can't also
+- A function that takes `Db v` and hands back the same `Db v` can't also
   run a `v`-reading callback (refinable later).
-* Dbs come last in parameter lists, and can't go in generic tuples.
+- Dbs come last in parameter lists, and can't go in generic tuples.
 
 The one fiddly proof point: `infer_unique` ("an accepted program has
 exactly one elaboration") must become "exactly one, up to effects nothing
