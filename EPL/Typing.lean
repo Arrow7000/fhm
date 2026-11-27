@@ -34,7 +34,7 @@ def PrimLit.ty : PrimLit → Ty V
 /-- By convention, declaration 0 of a signature is `Bool`, with constructors
 `True | False` in that order. Comparisons are typed only in signatures that
 follow the convention. -/
-def boolDecl : DataDecl := ⟨0, [.plain [], .plain []]⟩
+def boolDecl : DataDecl := ⟨0, [.plain [], .plain []], false⟩
 
 /-- The type `Bool`: declaration 0, by convention (see `boolDecl`). -/
 def Ty.bool : Ty V := .con 0
@@ -56,6 +56,36 @@ def PrimOp.ty (sig : Signature) : PrimOp → Option (Ty V)
 /-- Apply `head` to `args` in order: `Ty.apps (.con 3) [a, b]` is `Pair a b`
 if `Pair` is declaration 3. -/
 def Ty.apps (head : Ty V) (args : List (Ty V)) : Ty V := args.foldl .app head
+
+/-- The declared type that `ty` applies: `some id` for `con id` applied to
+any arguments, `none` for built-in types, arrows and type variables. -/
+def Ty.head? : Ty V → Option Nat
+  | .con id => some id
+  | .app function _ => function.head?
+  | _ => none
+
+/-- An affine type: a declared type marked `affine` (`DataDecl.affine`),
+applied to any arguments, such as `Db v` or `AnyDb`. Values of an affine type
+may be used at most once.
+
+Built-in types and arrows are never affine; a closure cannot hold an affine
+value. Nor is a type variable: no rule ever instantiates one with an affine
+type (`Scheme.InstanceIn`), otherwise `dup : forall a. a -> Pair a a` would
+copy a `Db`. -/
+def Ty.Affine (sig : Signature) (ty : Ty V) : Prop :=
+  (ty.head?.bind fun id => sig[id]?.map (·.affine)) = some true
+
+/-- `Ty.Affine` is decidable. -/
+instance (sig : Signature) (ty : Ty V) : Decidable (ty.Affine sig) :=
+  inferInstanceAs (Decidable (_ = some true))
+
+/-- `ty` is an instance of `scheme` by type arguments that are well formed at
+depth `k` and not affine. Every rule that instantiates type variables (scheme
+binders, data parameters, a constructor's own variables) uses this, which is
+the whole kind restriction on affine types. -/
+def Scheme.InstanceIn (sig : Signature) (k : Nat) (scheme : Scheme V) (ty : Ty V) : Prop :=
+  ∃ args : List (Ty V), args.length = scheme.arity ∧
+    (∀ arg ∈ args, arg.WF k ∧ ¬ arg.Affine sig) ∧ scheme.inst args = ty
 
 /-- `domain_1 -> ... -> domain_n -> codomain`. -/
 def Ty.arrows (domains : List (Ty V)) (codomain : Ty V) : Ty V := domains.foldr .arrow codomain
@@ -79,13 +109,24 @@ def DataDecl.WF (decl : DataDecl) : Prop :=
 instance (decl : DataDecl) : Decidable decl.WF :=
   inferInstanceAs (Decidable (∀ ctor ∈ decl.ctors, ∀ field ∈ ctor.fields, _))
 
-/-- Declaration `type`; `none` if the signature does not declare it or the
-declaration is not well formed. (The check is per declaration, so an
-ill-formed declaration cannot take away `Bool`'s constructors, which the
-comparison operators produce.) -/
+/-- A declaration that is not affine has no affine fields: otherwise using
+a `Box = MkBox (Db v)` twice would give two `Db v`s. (A field whose type is
+a parameter is never affine, because parameters are never instantiated with
+affine types.) -/
+def DataDecl.AffineClosed (sig : Signature) (decl : DataDecl) : Prop :=
+  decl.affine = false → ∀ ctor ∈ decl.ctors, ∀ field ∈ ctor.fields, ¬ field.Affine sig
+
+/-- `DataDecl.AffineClosed` is decidable. -/
+instance (sig : Signature) (decl : DataDecl) : Decidable (decl.AffineClosed sig) :=
+  inferInstanceAs (Decidable (_ → ∀ ctor ∈ decl.ctors, ∀ field ∈ ctor.fields, _))
+
+/-- Declaration `type`; `none` if the signature does not declare it, or the
+declaration is not well formed or not `AffineClosed`. (The check is per
+declaration, so an ill-formed declaration cannot take away `Bool`'s
+constructors, which the comparison operators produce.) -/
 def Signature.decl? (sig : Signature) (type : Nat) : Option DataDecl := do
   let decl ← sig[type]?
-  if decl.WF then some decl else none
+  if decl.WF ∧ decl.AffineClosed sig then some decl else none
 
 /-- The scheme of a constructor; `none` if `Signature.decl?` has no
 declaration for its type or the declaration has no such constructor. -/
@@ -137,17 +178,17 @@ inductive TypingWith (sig : Signature) (Det : LetCondition) :
       TypingWith sig Det k ctx (.primOp op) (.primOp op) ty
 
   /-- A constructor has any instance of its scheme from the signature, by type
-  arguments well formed at depth `k`. -/
+  arguments well formed at depth `k` and not affine. -/
   | ctor :
       sig.ctorScheme ref = some scheme →
-      scheme.Instance k ty →
+      scheme.InstanceIn sig k ty →
       TypingWith sig Det k ctx (.ctor ref) (.ctor ref) ty
 
   /-- A variable has any instance of its scheme in the context, by type
-  arguments well formed at depth `k`. -/
+  arguments well formed at depth `k` and not affine. -/
   | var :
       ctx[index]? = some scheme →
-      scheme.Instance k ty →
+      scheme.InstanceIn sig k ty →
       TypingWith sig Det k ctx (.var index) (.var index) ty
 
   /-- `fun x => body : paramTy -> bodyTy`, for some well-formed `paramTy` that
@@ -300,17 +341,17 @@ inductive RuntimeTyping (sig : Signature) : Nat → Ctx Empty → RuntimeExpr �
       RuntimeTyping sig k ctx (.primOp op) ty
 
   /-- A constructor has any instance of its scheme from the signature, by type
-  arguments well formed at depth `k`. -/
+  arguments well formed at depth `k` and not affine. -/
   | ctor :
       sig.ctorScheme ref = some scheme →
-      scheme.Instance k ty →
+      scheme.InstanceIn sig k ty →
       RuntimeTyping sig k ctx (.ctor ref) ty
 
   /-- A variable has any instance of its scheme in the context, by type
-  arguments well formed at depth `k`. -/
+  arguments well formed at depth `k` and not affine. -/
   | var :
       ctx[index]? = some scheme →
-      scheme.Instance k ty →
+      scheme.InstanceIn sig k ty →
       RuntimeTyping sig k ctx (.var index) ty
 
   /-- `fun x => body : paramTy -> bodyTy`, for any well-formed `paramTy`. -/
@@ -329,7 +370,7 @@ inductive RuntimeTyping (sig : Signature) : Nat → Ctx Empty → RuntimeExpr �
   instance of `scheme` at every depth `k' ≥ k`. -/
   | letIn :
       scheme.WF k →
-      (∀ k', k ≤ k' → ∀ ty, scheme.Instance k' ty → RuntimeTyping sig k' ctx rhs ty) →
+      (∀ k', k ≤ k' → ∀ ty, scheme.InstanceIn sig k' ty → RuntimeTyping sig k' ctx rhs ty) →
       RuntimeTyping sig k (scheme :: ctx) body bodyTy →
       RuntimeTyping sig k ctx (.letIn ann rhs body) bodyTy
 
@@ -344,8 +385,9 @@ inductive RuntimeTyping (sig : Signature) : Nat → Ctx Empty → RuntimeExpr �
   branch, every pattern a constructor of `T` binding one variable per field,
   and each branch of type `resultTy` with its constructor's fields in the
   context. Like `letIn`, a branch is typed
-  Kripke style: for every choice `hidden` of the constructor's own variables,
-  at every depth `k' ≥ k`. `resultTy` is fixed before `hidden` is chosen, so
+  Kripke style: for every choice `hidden` of the constructor's own variables
+  (well formed and not affine, as for any instantiation), at every depth
+  `k' ≥ k`. `resultTy` is fixed before `hidden` is chosen, so
   it cannot depend on it: that order of quantifiers is this rule's escape
   check. Erasure turns `TypingWith`'s fresh rigid levels into this form by
   the same type substitution as for `letPoly`. -/
@@ -361,7 +403,7 @@ inductive RuntimeTyping (sig : Signature) : Nat → Ctx Empty → RuntimeExpr �
       (∀ pattern body ctor, (pattern, body) ∈ branches →
         decl.ctors[pattern.ctor.index]? = some ctor →
         ∀ k', k ≤ k' → ∀ hidden : List SemTy, hidden.length = ctor.existentials →
-          (∀ ty ∈ hidden, ty.WF k') →
+          (∀ ty ∈ hidden, ty.WF k' ∧ ¬ ty.Affine sig) →
           RuntimeTyping sig k' (ctor.fieldCtx args hidden ++ ctx) body resultTy) →
       RuntimeTyping sig k ctx (.match scrutinee branches) resultTy
 

@@ -256,11 +256,17 @@ types may name any declared type, so recursion and mutual recursion are
 allowed.
 
 If `List` is declaration 1, `data List a = Nil | Cons a (List a)` is
-`⟨1, [.plain [], .plain [.bvar 0, .app (.con 1) (.bvar 0)]]⟩`. See `CtorRef`
-for more. -/
+`⟨1, [.plain [], .plain [.bvar 0, .app (.con 1) (.bvar 0)], false⟩`. See
+`CtorRef` for more.
+
+An `affine` declaration's values may be used at most once (`Db`, and
+`AnyDb`, whose field is a `Db`). Affine types never instantiate type
+variables, and a declaration that is not affine has no affine fields (see
+`Ty.Affine` and `Signature.decl?`). The surface infers the flag. -/
 structure DataDecl where
   params : Nat
   ctors : List CtorDecl
+  affine : Bool
   deriving DecidableEq, Repr
 
 /-- A program's data declarations: type `con i` is declaration `i`. -/

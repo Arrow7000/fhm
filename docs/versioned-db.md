@@ -343,10 +343,16 @@ store invariant.
 Each of the following steps writes the declarative rules for review, then
 inference and proofs, before the next starts. Surface syntax comes last.
 
-3a. **Kinds.** How versions are told apart from types; affine types and the
-    rule that they never instantiate type variables.
+3a. **Affine types** (rules written 2026-11-27, for review): a declaration
+    flag `affine`; a type is affine if its head is an affine declaration;
+    every instantiation of type variables (`Scheme.InstanceIn`) uses
+    non-affine types; a non-affine declaration has no affine fields
+    (`DataDecl.AffineClosed`, checked by `Signature.decl?`). `List (Db v)`
+    is not itself affine, but has no values, since `Cons` can't be
+    instantiated at `Db v`.
 3b. **Effects in `Typing`.** Arrows with effects, expression effects with
-    discharge, version generalisation, defaulting to pure.
+    discharge, version generalisation (and so how versions are told apart
+    from types), defaulting to pure.
 3c. **`Affine`.** At most once, no capture, borrowed and owned parameters,
     liveness at effect points.
 3d. **Db primitives and the versioned store.** Entity types and field

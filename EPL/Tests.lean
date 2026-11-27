@@ -27,7 +27,7 @@ def boolSig : Signature := [boolDecl]
 
 /-- `List a = Nil | Cons a (List a)` as declaration 1 after `Bool`. -/
 def listSig : Signature :=
-  [boolDecl, ⟨1, [.plain [], .plain [.bvar 0, .app (.con 1) (.bvar 0)]]⟩]
+  [boolDecl, ⟨1, [.plain [], .plain [.bvar 0, .app (.con 1) (.bvar 0)]], false⟩]
 
 def trueExpr : Expr A := .ctor ⟨0, 0⟩
 
@@ -593,7 +593,7 @@ def finalValue (input : Source) (fuel : Nat) : Option RuntimeExpr :=
 /-- A field mentioning an undeclared parameter makes its declaration ill
 formed: `decl?` hides it, so none of its constructors has a scheme and no
 match can name it. Other declarations are unaffected. -/
-def illScopedSig : Signature := [boolDecl, ⟨0, [.plain [.bvar 0]]⟩]
+def illScopedSig : Signature := [boolDecl, ⟨0, [.plain [.bvar 0]], false⟩]
 
 example : illScopedSig.decl? 1 = none := by decide
 example : illScopedSig.decl? 0 = some boolDecl := by decide
@@ -770,7 +770,7 @@ example : (infer boolSig charLtExpr).toOption.map (·.ty) = some boolTy := by
 
 /-- Declaration 0 is `List`-shaped rather than `True | False`. -/
 def listShapedSig : Signature :=
-  [⟨1, [.plain [], .plain [.bvar 0, .app (.con 0) (.bvar 0)]]⟩]
+  [⟨1, [.plain [], .plain [.bvar 0, .app (.con 0) (.bvar 0)]], false⟩]
 
 example : (infer [] (intLtExpr 1 2)).toOption = none := by
   decide
@@ -1037,7 +1037,7 @@ to turn it into an `a`. A match on `MkPack` sees `s` as a fresh rigid type
 variable, and the match's result type may not mention it. -/
 
 /-- `Pack` as declaration 1 after `Bool`. -/
-def packSig : Signature := [boolDecl, ⟨1, [⟨1, [.bvar 1, .arrow (.bvar 1) (.bvar 0)]⟩]⟩]
+def packSig : Signature := [boolDecl, ⟨1, [⟨1, [.bvar 1, .arrow (.bvar 1) (.bvar 0)]⟩], false⟩]
 
 /-- `MkPack : forall a s. s -> (s -> a) -> Pack a`. -/
 example : packSig.ctorScheme ⟨1, 0⟩ =

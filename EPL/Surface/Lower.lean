@@ -272,7 +272,9 @@ def lowerDecls (decls : List DataDecl) : Except LowerError (Globals × Signature
         | none => throw ⟨span, .unboundTypeVariable name⟩
       pure (⟨ctor.existentials.length, ← ctor.fields.mapM (lowerTyWith globals var noHole)⟩ :
         EPL.CtorDecl)
-    pure (⟨decl.params.length, ctors⟩ : EPL.DataDecl)
+    -- No surface type is affine yet: `Db` arrives with the db primitives,
+    -- and then the flag is inferred (a declaration with an affine field).
+    pure (⟨decl.params.length, ctors, false⟩ : EPL.DataDecl)
   pure (globals, sig)
 
 /-! ## Scopes -/
