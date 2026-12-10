@@ -4,10 +4,15 @@ import EPL.Syntax
 # The metavariable store and unification
 
 Inference keeps one dense table of metavariables, `MStore`: entry `i` holds
-`?i`'s *level* and, once solved, its solution. A metavariable at level `L`
-may only be solved to a type whose rigid variables are below `L`; binding it
-lowers the metavariables of the solution to `L` (Rémy-style levels, as in
-OCaml). This is the whole rigid-escape check.
+`?i`'s *sort* (a type or an effect), its *level* and, once solved, its
+solution. A metavariable at level `L` may only be solved to a type (or
+effect) whose rigid variables are below `L`; binding it lowers the
+metavariables of the solution to `L` (Rémy-style levels, as in OCaml). This
+is the whole rigid-escape check.
+
+Type metavariables occur as `Ty.var`, effect metavariables as `Eff.var`;
+inference only ever puts an effect metavariable's number in an `Eff.var` and
+a type metavariable's in a `Ty.var`.
 
 Solutions are kept normalized (they mention only unsolved metavariables), so
 resolving a type is one lookup per metavariable.
@@ -22,58 +27,174 @@ other step; each binding solves one more metavariable. The fuel is internal:
 
 namespace EPL
 
+/-! ## Variables by sort -/
+
+mutual
+/-- The type metavariables (or holes) of a type, in order, with repetition. -/
+def Ty.typeVars : Ty V → List V
+  | .prim _ | .con _ | .bvar _ | .rigid _ => []
+  | .arrow domain _ effect codomain => domain.typeVars ++ effect.typeVars ++ codomain.typeVars
+  | .app function argument => function.typeVars ++ argument.typeVars
+  | .var v => [v]
+
+/-- The type metavariables of an effect (in the version it reads). -/
+def Eff.typeVars : Eff V → List V
+  | .pure | .bvar _ | .rigid _ | .var _ => []
+  | .reads version => version.typeVars
+end
+
+mutual
+/-- The effect metavariables (or holes) of a type, in order, with
+repetition. -/
+def Ty.effectVars : Ty V → List V
+  | .prim _ | .con _ | .bvar _ | .rigid _ | .var _ => []
+  | .arrow domain _ effect codomain =>
+      domain.effectVars ++ effect.effectVars ++ codomain.effectVars
+  | .app function argument => function.effectVars ++ argument.effectVars
+
+/-- The effect metavariables of an effect. -/
+def Eff.effectVars : Eff V → List V
+  | .pure | .bvar _ | .rigid _ => []
+  | .reads version => version.effectVars
+  | .var v => [v]
+end
+
+/-! ## The store -/
+
+/-- What a metavariable stands for. -/
+inductive MSort where
+  | type
+  | effect
+  deriving DecidableEq, Repr
+
+/-- A solution: a type for a type metavariable, an effect for an effect
+metavariable. -/
+inductive MSolution where
+  | type (ty : InfTy)
+  | effect (effect : InfEff)
+  deriving DecidableEq, Repr
+
 structure MEntry where
+  sort : MSort
   level : Nat
-  solution : Option InfTy
+  solution : Option MSolution
   deriving DecidableEq, Repr
 
 /-- Entry `i` is metavariable `?i`. -/
 abbrev MStore := List MEntry
 
+/-- `?id`'s solution, if it is a solved type metavariable. -/
 def MStore.lookup (store : MStore) (id : Nat) : Option InfTy :=
-  (store[id]?).bind (·.solution)
+  match (store[id]?).bind (·.solution) with
+  | some (.type ty) => some ty
+  | _ => none
+
+/-- `?id`'s solution, if it is a solved effect metavariable. -/
+def MStore.lookupEff (store : MStore) (id : Nat) : Option InfEff :=
+  match (store[id]?).bind (·.solution) with
+  | some (.effect e) => some e
+  | _ => none
 
 /-- `?id`'s level (0 if unallocated). -/
 def MStore.levelOf (store : MStore) (id : Nat) : Nat :=
   ((store[id]?).map (·.level)).getD 0
 
+/-- The substitution that resolves every solved metavariable. -/
+def MStore.subst (store : MStore) : Ty.Subst Nat Nat :=
+  .ofVars (fun id => (store.lookup id).getD (.var id))
+    (fun id => (store.lookupEff id).getD (.var id))
+
 /-- Resolve every solved metavariable. -/
 def MStore.apply (store : MStore) (ty : InfTy) : InfTy :=
-  ty.bind fun id => (store.lookup id).getD (.var id)
+  ty.subst store.subst
+
+/-- Resolve every solved metavariable of an effect. -/
+def MStore.applyEff (store : MStore) (effect : InfEff) : InfEff :=
+  effect.subst store.subst
 
 def MStore.unsolved (store : MStore) : Nat :=
   store.countP (·.solution.isNone)
 
-/-- Replace `?target` by `replacement`. -/
-def Ty.substVar (ty : InfTy) (target : Nat) (replacement : InfTy) : InfTy :=
-  ty.bind fun id => if id = target then replacement else .var id
+/-- The substitution that replaces type metavariable `?target` by
+`replacement`. -/
+def substVarSubst (target : Nat) (replacement : InfTy) : Ty.Subst Nat Nat :=
+  .ofVars (fun id => if id = target then replacement else .var id) .var
 
-/-- `?id` may be bound to `ty`: allocated, unsolved, not occurring in `ty`, and
-`ty`'s rigid variables are visible at `?id`'s level. -/
+/-- The substitution that replaces effect metavariable `?target` by
+`replacement`. -/
+def substEffVarSubst (target : Nat) (replacement : InfEff) : Ty.Subst Nat Nat :=
+  .ofVars .var (fun id => if id = target then replacement else .var id)
+
+/-- Replace type metavariable `?target` by `replacement`. -/
+def Ty.substVar (ty : InfTy) (target : Nat) (replacement : InfTy) : InfTy :=
+  ty.subst (substVarSubst target replacement)
+
+/-- Replace effect metavariable `?target` by `replacement`. -/
+def Ty.substEffVar (ty : InfTy) (target : Nat) (replacement : InfEff) : InfTy :=
+  ty.subst (substEffVarSubst target replacement)
+
+/-- `MSolution.subst`: substitute in a solution. -/
+def MSolution.subst (σ : Ty.Subst Nat Nat) : MSolution → MSolution
+  | .type ty => .type (ty.subst σ)
+  | .effect e => .effect (e.subst σ)
+
+/-- `?id` may be bound to `ty`: an allocated, unsolved type metavariable, not
+occurring in `ty`, and `ty`'s rigid variables are visible at `?id`'s level. -/
 def MStore.canBind (store : MStore) (id : Nat) (ty : InfTy) : Bool :=
   match store[id]? with
-  | some entry => entry.solution.isNone && !(ty.vars.contains id) && decide (ty.WF entry.level)
+  | some entry =>
+      entry.sort == .type && entry.solution.isNone && !(ty.vars.contains id) &&
+        decide (ty.WF entry.level)
   | none => false
 
-/-- Record `?id := ty`, eliminate `?id` from every other solution, and lower
-each metavariable of `ty` to `?id`'s level. -/
-def MStore.solve (store : MStore) (id : Nat) (ty : InfTy) : MStore :=
+/-- `?id` may be bound to `effect`: an allocated, unsolved effect
+metavariable, not occurring in `effect`, whose rigid variables are visible at
+`?id`'s level. -/
+def MStore.canBindEff (store : MStore) (id : Nat) (effect : InfEff) : Bool :=
+  match store[id]? with
+  | some entry =>
+      entry.sort == .effect && entry.solution.isNone && !(effect.vars.contains id) &&
+        decide (effect.WF entry.level)
+  | none => false
+
+/-- Record `?id := solution` (with `σ` the substitution that replaces `?id` by
+it, and `vars` its metavariables), eliminate `?id` from every other solution,
+and lower each metavariable of the solution to `?id`'s level. -/
+def MStore.solveWith (store : MStore) (id : Nat) (solution : MSolution)
+    (σ : Ty.Subst Nat Nat) (vars : List Nat) : MStore :=
   let level := store.levelOf id
   store.mapIdx fun index entry =>
-    if index = id then { entry with solution := some ty }
+    if index = id then { entry with solution := some solution }
     else
-      { level := if index ∈ ty.vars then min entry.level level else entry.level
-        solution := entry.solution.map (·.substVar id ty) }
+      { entry with
+        level := if index ∈ vars then min entry.level level else entry.level
+        solution := entry.solution.map (·.subst σ) }
+
+/-- Record `?id := ty` (see `MStore.solveWith`). -/
+def MStore.solve (store : MStore) (id : Nat) (ty : InfTy) : MStore :=
+  store.solveWith id (.type ty) (substVarSubst id ty) ty.vars
+
+/-- Record `?id := effect` (see `MStore.solveWith`). -/
+def MStore.solveEff (store : MStore) (id : Nat) (effect : InfEff) : MStore :=
+  store.solveWith id (.effect effect) (substEffVarSubst id effect) effect.vars
+
+/-! ## Unification -/
 
 /-- Why two types do not unify. -/
 inductive UnifyError where
-  /-- Two types with different outermost forms, e.g. `Int` and `?a -> ?b`:
-  the innermost such pair found. -/
+  /-- Two types with different outermost forms, e.g. `Int` and `?a -> ?b`, or
+  two arrows of different modes: the innermost such pair found. -/
   | clash (left right : InfTy)
+  /-- Two effects with different outermost forms, e.g. `pure` and `reads v`. -/
+  | effectClash (left right : InfEff)
   /-- `?id` occurs in `ty`: solving it would make an infinite type. -/
   | occurs (id : Nat) (ty : InfTy)
+  /-- `?id` occurs in `effect`. -/
+  | effectOccurs (id : Nat) (effect : InfEff)
   /-- `ty` mentions a type variable not in scope at `?id`'s level. -/
   | escape (id : Nat) (ty : InfTy)
+  /-- `effect` mentions a variable not in scope at `?id`'s level. -/
+  | effectEscape (id : Nat) (effect : InfEff)
   /-- Unreachable: unification always has enough fuel
   (`MStore.unify_complete`). -/
   | outOfFuel
@@ -83,14 +204,28 @@ inductive UnifyError where
 def MStore.bindError (id : Nat) (ty : InfTy) : UnifyError :=
   if ty.vars.contains id then .occurs id ty else .escape id ty
 
-abbrev Constraint := InfTy × InfTy
+/-- Why `?id` cannot be bound to `effect`, given that `MStore.canBindEff`
+refused. -/
+def MStore.bindEffError (id : Nat) (effect : InfEff) : UnifyError :=
+  if effect.vars.contains id then .effectOccurs id effect else .effectEscape id effect
 
-def Constraint.substVar (target : Nat) (replacement : InfTy) (constraint : Constraint) :
-    Constraint :=
-  (constraint.1.substVar target replacement, constraint.2.substVar target replacement)
+/-- An equation to solve: two types, or two effects. -/
+inductive Constraint where
+  | type (left right : InfTy)
+  | effect (left right : InfEff)
+  deriving DecidableEq, Repr
+
+/-- Substitute in both sides. -/
+def Constraint.subst (σ : Ty.Subst Nat Nat) : Constraint → Constraint
+  | .type left right => .type (left.subst σ) (right.subst σ)
+  | .effect left right => .effect (left.subst σ) (right.subst σ)
+
+def Constraint.size : Constraint → Nat
+  | .type left right => left.size + right.size
+  | .effect left right => left.size + right.size
 
 def Constraints.size (constraints : List Constraint) : Nat :=
-  (constraints.map fun constraint => constraint.1.size + constraint.2.size).sum
+  (constraints.map Constraint.size).sum
 
 inductive UnifyPhase where
   /-- Every constraint was discharged without a new binding. -/
@@ -104,21 +239,36 @@ inductive UnifyPhase where
 def unifyPhase (store : MStore) : Nat → List Constraint → UnifyPhase
   | _, [] => .finished store
   | 0, _ :: _ => .outOfFuel
-  | fuel + 1, (left, right) :: rest =>
+  | fuel + 1, .type left right :: rest =>
       if left = right then unifyPhase store fuel rest
       else
         match left, right with
         | .var id, ty | ty, .var id =>
             if store.canBind id ty then
-              .bound (store.solve id ty) (rest.map (Constraint.substVar id ty))
+              .bound (store.solve id ty) (rest.map (·.subst (substVarSubst id ty)))
             else .failed (MStore.bindError id ty)
-        | .arrow leftDomain leftCodomain, .arrow rightDomain rightCodomain =>
-            unifyPhase store fuel
-              ((leftDomain, rightDomain) :: (leftCodomain, rightCodomain) :: rest)
+        | .arrow leftDomain leftMode leftEffect leftCodomain,
+          .arrow rightDomain rightMode rightEffect rightCodomain =>
+            if leftMode = rightMode then
+              unifyPhase store fuel
+                (.type leftDomain rightDomain :: .effect leftEffect rightEffect ::
+                  .type leftCodomain rightCodomain :: rest)
+            else .failed (.clash left right)
         | .app leftFunction leftArgument, .app rightFunction rightArgument =>
             unifyPhase store fuel
-              ((leftFunction, rightFunction) :: (leftArgument, rightArgument) :: rest)
+              (.type leftFunction rightFunction :: .type leftArgument rightArgument :: rest)
         | _, _ => .failed (.clash left right)
+  | fuel + 1, .effect left right :: rest =>
+      if left = right then unifyPhase store fuel rest
+      else
+        match left, right with
+        | .var id, effect | effect, .var id =>
+            if store.canBindEff id effect then
+              .bound (store.solveEff id effect) (rest.map (·.subst (substEffVarSubst id effect)))
+            else .failed (MStore.bindEffError id effect)
+        | .reads leftVersion, .reads rightVersion =>
+            unifyPhase store fuel (.type leftVersion rightVersion :: rest)
+        | _, _ => .failed (.effectClash left right)
 
 def unifyLoop : Nat → MStore → List Constraint → Except UnifyError MStore
   | 0, _, _ => .error .outOfFuel
@@ -132,6 +282,11 @@ def unifyLoop : Nat → MStore → List Constraint → Except UnifyError MStore
 /-- Extend the store so that `left` and `right` resolve to the same type, or
 say why they cannot. -/
 def MStore.unify (store : MStore) (left right : InfTy) : Except UnifyError MStore :=
-  unifyLoop (store.unsolved + 1) store [(store.apply left, store.apply right)]
+  unifyLoop (store.unsolved + 1) store [.type (store.apply left) (store.apply right)]
+
+/-- Extend the store so that `left` and `right` resolve to the same effect, or
+say why they cannot. -/
+def MStore.unifyEff (store : MStore) (left right : InfEff) : Except UnifyError MStore :=
+  unifyLoop (store.unsolved + 1) store [.effect (store.applyEff left) (store.applyEff right)]
 
 end EPL
