@@ -67,6 +67,7 @@ roots = [
   "EPL.Spec.Infer",
   "EPL.Theorems",
   "EPL.Tests",
+  "EPL.DbTests",
 ]
 
 [[lean_lib]]
