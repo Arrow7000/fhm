@@ -54,6 +54,7 @@ roots = [
   "EPL.Affine",
   "EPL.Unify",
   "EPL.Infer",
+  "EPL.AffineCheck",
   "EPL.Spec.Syntax",
   "EPL.Spec.Eval",
   "EPL.Spec.Exhaustive",
