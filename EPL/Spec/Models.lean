@@ -402,6 +402,100 @@ theorem Eff.scoped_bind {effect : Eff V} {f : V → Ty W} {g : V → Eff W}
 end
 
 mutual
+/-- A bind keeps bound and rigid variables and embeds every image, so the
+scope of the result bounds the scope of the type and of every image. -/
+theorem scoped_of_bind {ty : Ty V} {f : V → Ty W} {g : V → Eff W}
+    (inScope : (ty.bind f g).Scoped rigids binders effects) :
+    ty.Scoped rigids binders effects ∧
+      (∀ v ∈ ty.typeVars, (f v).Scoped rigids binders effects) ∧
+      (∀ v ∈ ty.effectVars, (g v).Scoped rigids binders effects) := by
+  cases ty with
+  | prim _ | con _ =>
+      refine ⟨trivial, ?_, ?_⟩
+      · intro v hv
+        simp [Ty.typeVars] at hv
+      · intro v hv
+        simp [Ty.effectVars] at hv
+  | bvar _ | rigid _ =>
+      refine ⟨inScope, ?_, ?_⟩
+      · intro v hv
+        simp [Ty.typeVars] at hv
+      · intro v hv
+        simp [Ty.effectVars] at hv
+  | var v =>
+      refine ⟨trivial, ?_, ?_⟩
+      · intro w hw
+        simp [Ty.typeVars] at hw
+        subst hw
+        exact inScope
+      · intro w hw
+        simp [Ty.effectVars] at hw
+  | arrow domain mode effect codomain =>
+      obtain ⟨hd1, hd2, hd3⟩ := scoped_of_bind inScope.1
+      obtain ⟨he1, he2, he3⟩ := Eff.scoped_of_bind inScope.2.1
+      obtain ⟨hc1, hc2, hc3⟩ := scoped_of_bind inScope.2.2
+      refine ⟨⟨hd1, he1, hc1⟩, ?_, ?_⟩
+      · intro v hv
+        simp only [Ty.typeVars, List.mem_append] at hv
+        rcases hv with hv | hv
+        · rcases hv with hv | hv
+          · exact hd2 v hv
+          · exact he2 v hv
+        · exact hc2 v hv
+      · intro v hv
+        simp only [Ty.effectVars, List.mem_append] at hv
+        rcases hv with hv | hv
+        · rcases hv with hv | hv
+          · exact hd3 v hv
+          · exact he3 v hv
+        · exact hc3 v hv
+  | app domain codomain =>
+      obtain ⟨hd1, hd2, hd3⟩ := scoped_of_bind inScope.1
+      obtain ⟨hc1, hc2, hc3⟩ := scoped_of_bind inScope.2
+      refine ⟨⟨hd1, hc1⟩, ?_, ?_⟩
+      · intro v hv
+        simp only [Ty.typeVars, List.mem_append] at hv
+        rcases hv with hv | hv
+        · exact hd2 v hv
+        · exact hc2 v hv
+      · intro v hv
+        simp only [Ty.effectVars, List.mem_append] at hv
+        rcases hv with hv | hv
+        · exact hd3 v hv
+        · exact hc3 v hv
+
+theorem Eff.scoped_of_bind {effect : Eff V} {f : V → Ty W} {g : V → Eff W}
+    (inScope : (effect.bind f g).Scoped rigids binders effects) :
+    effect.Scoped rigids binders effects ∧
+      (∀ v ∈ effect.typeVars, (f v).Scoped rigids binders effects) ∧
+      (∀ v ∈ effect.effectVars, (g v).Scoped rigids binders effects) := by
+  cases effect with
+  | pure =>
+      refine ⟨trivial, ?_, ?_⟩
+      · intro v hv
+        simp [Eff.typeVars] at hv
+      · intro v hv
+        simp [Eff.effectVars] at hv
+  | bvar _ | rigid _ =>
+      refine ⟨inScope, ?_, ?_⟩
+      · intro v hv
+        simp [Eff.typeVars] at hv
+      · intro v hv
+        simp [Eff.effectVars] at hv
+  | var v =>
+      refine ⟨trivial, ?_, ?_⟩
+      · intro w hw
+        simp [Eff.typeVars] at hw
+      · intro w hw
+        simp [Eff.effectVars] at hw
+        subst hw
+        exact inScope
+  | reads version =>
+      obtain ⟨hv1, hv2, hv3⟩ := scoped_of_bind inScope
+      exact ⟨hv1, hv2, hv3⟩
+end
+
+mutual
 /-- If two binds agree, the maps agree on every variable of the type. -/
 theorem bind_eq_bind_vars {ty : Ty V} {f f' : V → Ty W} {g g' : V → Eff W}
     (equal : ty.bind f g = ty.bind f' g') :
@@ -979,15 +1073,19 @@ structure MStore.Safe (store : MStore) : Prop where
     store[id]? = some entry → entry.solution = some sol → sol.WellSorted store
 
 /-- Every unsolved type metavariable allocated from `start` on, at or below
-`level`, occurs in a type position of an older metavariable's type solution;
-every unsolved effect metavariable occurs in an effect position of an older
-type or effect solution. (Inside an explicit let's right-hand side, at depth
-above `level`, every new metavariable starts above `level`; it can only reach
-`level` by being unified into an older metavariable's solution.) -/
+`level`, occurs in a type position of an older metavariable's type solution or
+of an older metavariable's effect solution (a version it reads); every unsolved
+effect metavariable occurs in an effect position of an older type or effect
+solution. (Inside an explicit let's right-hand side, at depth above `level`,
+every new metavariable starts above `level`; it can only reach `level` by being
+unified into an older metavariable's solution.) -/
 def MStore.Anchored (store : MStore) (start level : Nat) : Prop :=
   (∀ id, start ≤ id → id < store.length → store.levelOf id ≤ level →
       store.lookup id = none → store.sortOf id = some .type →
-      ∃ outer ty, outer < start ∧ store.lookup outer = some ty ∧ id ∈ ty.typeVars) ∧
+      (∃ outer ty, outer < start ∧ store.lookup outer = some ty ∧
+        id ∈ ty.typeVars) ∨
+      (∃ outer effect, outer < start ∧ store.lookupEff outer = some effect ∧
+        id ∈ effect.typeVars)) ∧
   (∀ id, start ≤ id → id < store.length → store.levelOf id ≤ level →
       store.lookupEff id = none → store.sortOf id = some .effect →
       ∃ outer,
@@ -2077,18 +2175,29 @@ theorem MStore.Anchored.agree {store : MStore} {first second : Valuation} (safe 
           rw [hsort] at hsorted hsorted₂
           obtain ⟨ty₁, hfirst⟩ := hsorted
           obtain ⟨ty₂, hsecond⟩ := hsorted₂
-          obtain ⟨outer, ty, outerLt, outerLookup, idMem⟩ :=
-            anchored.1 id (by omega) hid hlevel hlookup hsortOf'
-          have hproj : (first outer).tyOf = (second outer).tyOf :=
-            congrArg SSolution.tyOf (agree outer outerLt)
-          rw [firstModels.equation outer ty outerLookup,
-            secondModels.equation outer ty outerLookup] at hproj
-          have hprojId := (Ty.realize_eq_vars hproj).1 id idMem
-          have hty : ty₁ = ty₂ := by
-            change (first id).tyOf = (second id).tyOf at hprojId
-            rw [hfirst, hsecond] at hprojId
-            simpa [SSolution.tyOf] using hprojId
-          rw [hfirst, hsecond, hty]
+          rcases anchored.1 id (by omega) hid hlevel hlookup hsortOf' with
+            ⟨outer, ty, outerLt, outerLookup, idMem⟩ |
+            ⟨outer, e, outerLt, outerLookup, idMem⟩
+          · have hproj : (first outer).tyOf = (second outer).tyOf :=
+              congrArg SSolution.tyOf (agree outer outerLt)
+            rw [firstModels.equation outer ty outerLookup,
+              secondModels.equation outer ty outerLookup] at hproj
+            have hprojId := (Ty.realize_eq_vars hproj).1 id idMem
+            have hty : ty₁ = ty₂ := by
+              change (first id).tyOf = (second id).tyOf at hprojId
+              rw [hfirst, hsecond] at hprojId
+              simpa [SSolution.tyOf] using hprojId
+            rw [hfirst, hsecond, hty]
+          · have hproj : (first outer).effOf = (second outer).effOf :=
+              congrArg SSolution.effOf (agree outer outerLt)
+            rw [firstModels.equationEff outer e outerLookup,
+              secondModels.equationEff outer e outerLookup] at hproj
+            have hprojId := (Eff.realize_eq_vars hproj).1 id idMem
+            have hty : ty₁ = ty₂ := by
+              change (first id).tyOf = (second id).tyOf at hprojId
+              rw [hfirst, hsecond] at hprojId
+              simpa [SSolution.tyOf] using hprojId
+            rw [hfirst, hsecond, hty]
       | effect =>
           have hsortOf' : store.sortOf id = some .effect := by rw [hsortOf, hsort]
           rw [hsort] at hsorted hsorted₂

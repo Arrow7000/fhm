@@ -4081,6 +4081,1227 @@ theorem MStore.unifyEff_safe {store result : MStore} {left right : InfEff}
 
 
 
+/-! ## Completeness -/
+
+mutual
+/-- A type variable's semantic value is no larger than the realization that
+contains it. -/
+private theorem Ty.size_tyOf_le_of_mem_typeVars {ty : InfTy} {id : Nat}
+    {valuation : Valuation} (member : id ∈ ty.typeVars) :
+    ((valuation id).tyOf).size ≤ (ty.realize valuation).size := by
+  cases ty with
+  | prim name => simp [Ty.typeVars] at member
+  | bvar index => simp [Ty.typeVars] at member
+  | rigid level => simp [Ty.typeVars] at member
+  | con identifier => simp [Ty.typeVars] at member
+  | var other =>
+      have same : id = other := by simpa [Ty.typeVars] using member
+      subst same
+      rw [Ty.realize_var]
+      exact le_rfl
+  | arrow domain mode effect codomain =>
+      rw [Ty.realize_arrow]
+      simp only [Ty.typeVars, List.mem_append] at member
+      rcases member with (inside | inside) | inside
+      · have := Ty.size_tyOf_le_of_mem_typeVars (ty := domain) (valuation := valuation) inside
+        simp only [Ty.size]
+        omega
+      · have := Eff.size_tyOf_le_of_mem_typeVars (effect := effect) (valuation := valuation) inside
+        simp only [Ty.size, Eff.size]
+        omega
+      · have := Ty.size_tyOf_le_of_mem_typeVars (ty := codomain) (valuation := valuation) inside
+        simp only [Ty.size]
+        omega
+  | app function argument =>
+      rw [Ty.realize_app]
+      simp only [Ty.typeVars, List.mem_append] at member
+      rcases member with inside | inside
+      · have := Ty.size_tyOf_le_of_mem_typeVars (ty := function) (valuation := valuation) inside
+        simp only [Ty.size]
+        omega
+      · have := Ty.size_tyOf_le_of_mem_typeVars (ty := argument) (valuation := valuation) inside
+        simp only [Ty.size]
+        omega
+
+/-- An effect variable's semantic value is no larger than the realization that
+contains it in an effect position. -/
+private theorem Ty.size_effOf_le_of_mem_effectVars {ty : InfTy} {id : Nat}
+    {valuation : Valuation} (member : id ∈ ty.effectVars) :
+    ((valuation id).effOf).size ≤ (ty.realize valuation).size := by
+  cases ty with
+  | prim name => simp [Ty.effectVars] at member
+  | bvar index => simp [Ty.effectVars] at member
+  | rigid level => simp [Ty.effectVars] at member
+  | con identifier => simp [Ty.effectVars] at member
+  | var other => simp [Ty.effectVars] at member
+  | arrow domain mode effect codomain =>
+      rw [Ty.realize_arrow]
+      simp only [Ty.effectVars, List.mem_append] at member
+      rcases member with (inside | inside) | inside
+      · have := Ty.size_effOf_le_of_mem_effectVars (ty := domain) (valuation := valuation) inside
+        simp only [Ty.size]
+        omega
+      · have := Eff.size_effOf_le_of_mem_effectVars (effect := effect) (valuation := valuation) inside
+        simp only [Ty.size, Eff.size]
+        omega
+      · have := Ty.size_effOf_le_of_mem_effectVars (ty := codomain) (valuation := valuation) inside
+        simp only [Ty.size]
+        omega
+  | app function argument =>
+      rw [Ty.realize_app]
+      simp only [Ty.effectVars, List.mem_append] at member
+      rcases member with inside | inside
+      · have := Ty.size_effOf_le_of_mem_effectVars (ty := function) (valuation := valuation) inside
+        simp only [Ty.size]
+        omega
+      · have := Ty.size_effOf_le_of_mem_effectVars (ty := argument) (valuation := valuation) inside
+        simp only [Ty.size]
+        omega
+
+/-- A type variable's semantic value is no larger than an effect realization
+that reads it. -/
+private theorem Eff.size_tyOf_le_of_mem_typeVars {effect : InfEff} {id : Nat}
+    {valuation : Valuation} (member : id ∈ effect.typeVars) :
+    ((valuation id).tyOf).size ≤ (effect.realize valuation).size := by
+  cases effect with
+  | pure => simp [Eff.typeVars] at member
+  | bvar index => simp [Eff.typeVars] at member
+  | rigid level => simp [Eff.typeVars] at member
+  | var other => simp [Eff.typeVars] at member
+  | reads version =>
+      rw [Eff.realize_reads]
+      simp only [Eff.typeVars] at member
+      have := Ty.size_tyOf_le_of_mem_typeVars (ty := version) (valuation := valuation) member
+      simp only [Eff.size]
+      omega
+
+/-- An effect variable's semantic value is no larger than an effect realization
+that contains it. -/
+private theorem Eff.size_effOf_le_of_mem_effectVars {effect : InfEff} {id : Nat}
+    {valuation : Valuation} (member : id ∈ effect.effectVars) :
+    ((valuation id).effOf).size ≤ (effect.realize valuation).size := by
+  cases effect with
+  | pure => simp [Eff.effectVars] at member
+  | bvar index => simp [Eff.effectVars] at member
+  | rigid level => simp [Eff.effectVars] at member
+  | var other =>
+      have same : id = other := by simpa [Eff.effectVars] using member
+      subst same
+      rw [Eff.realize_var]
+      exact le_rfl
+  | reads version =>
+      rw [Eff.realize_reads]
+      simp only [Eff.effectVars] at member
+      have := Ty.size_effOf_le_of_mem_effectVars (ty := version) (valuation := valuation) member
+      simp only [Eff.size]
+      omega
+end
+
+private theorem Ty.size_tyOf_lt_of_mem_typeVars {ty : InfTy} {id : Nat} {valuation : Valuation}
+    (member : id ∈ ty.typeVars) (different : ty ≠ .var id) :
+    ((valuation id).tyOf).size < (ty.realize valuation).size := by
+  cases ty with
+  | prim name => simp [Ty.typeVars] at member
+  | bvar index => simp [Ty.typeVars] at member
+  | rigid level => simp [Ty.typeVars] at member
+  | con identifier => simp [Ty.typeVars] at member
+  | var other =>
+      have same : id = other := by simpa [Ty.typeVars] using member
+      subst same
+      exact absurd rfl different
+  | arrow domain mode effect codomain =>
+      rw [Ty.realize_arrow]
+      simp only [Ty.typeVars, List.mem_append] at member
+      rcases member with (inside | inside) | inside
+      · have := Ty.size_tyOf_le_of_mem_typeVars (ty := domain) (valuation := valuation) inside
+        have posA := Eff.size_pos (effect.realize valuation)
+        have posB := Ty.size_pos (codomain.realize valuation)
+        simp only [Ty.size]
+        omega
+      · have := Eff.size_tyOf_le_of_mem_typeVars (effect := effect) (valuation := valuation) inside
+        have posA := Ty.size_pos (domain.realize valuation)
+        have posB := Ty.size_pos (codomain.realize valuation)
+        simp only [Ty.size, Eff.size]
+        omega
+      · have := Ty.size_tyOf_le_of_mem_typeVars (ty := codomain) (valuation := valuation) inside
+        have posA := Ty.size_pos (domain.realize valuation)
+        have posB := Eff.size_pos (effect.realize valuation)
+        simp only [Ty.size]
+        omega
+  | app function argument =>
+      rw [Ty.realize_app]
+      simp only [Ty.typeVars, List.mem_append] at member
+      rcases member with inside | inside
+      · have := Ty.size_tyOf_le_of_mem_typeVars (ty := function) (valuation := valuation) inside
+        have pos := Ty.size_pos (argument.realize valuation)
+        simp only [Ty.size]
+        omega
+      · have := Ty.size_tyOf_le_of_mem_typeVars (ty := argument) (valuation := valuation) inside
+        have pos := Ty.size_pos (function.realize valuation)
+        simp only [Ty.size]
+        omega
+
+private theorem Eff.size_effOf_lt_of_mem_effectVars {effect : InfEff} {id : Nat}
+    {valuation : Valuation} (member : id ∈ effect.effectVars) (different : effect ≠ .var id) :
+    ((valuation id).effOf).size < (effect.realize valuation).size := by
+  cases effect with
+  | pure => simp [Eff.effectVars] at member
+  | bvar index => simp [Eff.effectVars] at member
+  | rigid level => simp [Eff.effectVars] at member
+  | var other =>
+      have same : id = other := by simpa [Eff.effectVars] using member
+      subst same
+      exact absurd rfl different
+  | reads version =>
+      rw [Eff.realize_reads]
+      simp only [Eff.effectVars] at member
+      have := Ty.size_effOf_le_of_mem_effectVars (ty := version) (valuation := valuation) member
+      simp only [Eff.size]
+      omega
+
+/-- A well-sorted type and the sort of `j` locate `j` in a type position. -/
+private theorem Ty.mem_typeVars_of_mem_vars {store : MStore} {ty : InfTy} {id : Nat}
+    (sorted : ty.WellSorted store) (sort : store.sortOf id = some .type)
+    (member : id ∈ ty.vars) : id ∈ ty.typeVars := by
+  rcases Ty.mem_typeVars_or_effectVars member with h | h
+  · exact h
+  · have := sorted.2 id h
+    rw [sort] at this
+    simp at this
+
+/-- A well-sorted type and the sort of `j` locate `j` in an effect position. -/
+private theorem Ty.mem_effectVars_of_mem_vars {store : MStore} {ty : InfTy} {id : Nat}
+    (sorted : ty.WellSorted store) (sort : store.sortOf id = some .effect)
+    (member : id ∈ ty.vars) : id ∈ ty.effectVars := by
+  rcases Ty.mem_typeVars_or_effectVars member with h | h
+  · have := sorted.1 id h
+    rw [sort] at this
+    simp at this
+  · exact h
+
+/-- A well-sorted effect and the sort of `j` locate `j` in a type position. -/
+private theorem Eff.mem_typeVars_of_mem_vars {store : MStore} {effect : InfEff} {id : Nat}
+    (sorted : effect.WellSorted store) (sort : store.sortOf id = some .type)
+    (member : id ∈ effect.vars) : id ∈ effect.typeVars := by
+  rcases Eff.mem_typeVars_or_effectVars member with h | h
+  · exact h
+  · have := sorted.2 id h
+    rw [sort] at this
+    simp at this
+
+/-- A well-sorted effect and the sort of `j` locate `j` in an effect position. -/
+private theorem Eff.mem_effectVars_of_mem_vars {store : MStore} {effect : InfEff} {id : Nat}
+    (sorted : effect.WellSorted store) (sort : store.sortOf id = some .effect)
+    (member : id ∈ effect.vars) : id ∈ effect.effectVars := by
+  rcases Eff.mem_typeVars_or_effectVars member with h | h
+  · have := sorted.1 id h
+    rw [sort] at this
+    simp at this
+  · exact h
+
+private theorem ConstraintsRealized.tail {valuation : Valuation} {constraint : Constraint}
+    {rest : List Constraint} (realized : ConstraintsRealized valuation (constraint :: rest)) :
+    ConstraintsRealized valuation rest := realized.2
+
+private theorem ConstraintsRealized.type_arrow_parts {valuation : Valuation}
+    {ld rd : InfTy} {lm rm : Mode} {le re : InfEff} {lc rc : InfTy}
+    {rest : List Constraint}
+    (head : (Ty.arrow ld lm le lc).realize valuation =
+      (Ty.arrow rd rm re rc).realize valuation)
+    (restRealized : ConstraintsRealized valuation rest) :
+    ConstraintsRealized valuation (.type ld rd :: .effect le re :: .type lc rc :: rest) := by
+  have parts := head
+  simp only [Ty.realize_arrow, Ty.arrow.injEq] at parts
+  exact ⟨parts.1, parts.2.2.1, parts.2.2.2, restRealized⟩
+
+private theorem ConstraintsRealized.type_app_parts {valuation : Valuation}
+    {lf rf la ra : InfTy} {rest : List Constraint}
+    (head : (Ty.app lf la).realize valuation = (Ty.app rf ra).realize valuation)
+    (restRealized : ConstraintsRealized valuation rest) :
+    ConstraintsRealized valuation (.type lf rf :: .type la ra :: rest) := by
+  have parts := head
+  simp only [Ty.realize_app, Ty.app.injEq] at parts
+  exact ⟨parts.1, parts.2, restRealized⟩
+
+private theorem ConstraintsRealized.effect_reads_parts {valuation : Valuation}
+    {lv rv : InfTy} {rest : List Constraint}
+    (head : (Eff.reads lv).realize valuation = (Eff.reads rv).realize valuation)
+    (restRealized : ConstraintsRealized valuation rest) :
+    ConstraintsRealized valuation (.type lv rv :: rest) := by
+  have parts := head
+  simp only [Eff.realize_reads, Eff.reads.injEq] at parts
+  exact ⟨parts, restRealized⟩
+
+private theorem ConstraintsRealized.type_cons_of_equal {valuation : Valuation}
+    {left right : InfTy} {rest : List Constraint} (equal : left = right)
+    (restRealized : ConstraintsRealized valuation rest) :
+    ConstraintsRealized valuation (.type left right :: rest) :=
+  ⟨by simp [Constraint.Realized, equal], restRealized⟩
+
+private theorem ConstraintsRealized.effect_cons_of_equal {valuation : Valuation}
+    {left right : InfEff} {rest : List Constraint} (equal : left = right)
+    (restRealized : ConstraintsRealized valuation rest) :
+    ConstraintsRealized valuation (.effect left right :: rest) :=
+  ⟨by simp [Constraint.Realized, equal], restRealized⟩
+
+/-- Two types with non-variable heads that realise equally either are two
+arrows of the same mode, two applications, or have equal heads. -/
+private theorem Ty.heads_match_of_realize_eq {valuation : Valuation} {left right : InfTy}
+    (equal : left.realize valuation = right.realize valuation)
+    (leftRigid : ∀ id, left ≠ .var id) (rightRigid : ∀ id, right ≠ .var id) :
+    (∃ ld lm le lc rd rm re rc, left = .arrow ld lm le lc ∧
+      right = .arrow rd rm re rc ∧ lm = rm) ∨
+    (∃ lf la rf ra, left = .app lf la ∧ right = .app rf ra) ∨
+    left = right := by
+  cases left <;> cases right
+  all_goals first
+    | exact absurd rfl (leftRigid _)
+    | exact absurd rfl (rightRigid _)
+    | refine Or.inl ⟨_, _, _, _, _, _, _, _, rfl, rfl, ?_⟩
+      have h := equal
+      simp only [Ty.realize_arrow, Ty.arrow.injEq] at h
+      exact h.2.1
+    | exact Or.inr (Or.inl ⟨_, _, _, _, rfl, rfl⟩)
+    | exact Or.inr (Or.inr (by cases equal <;> rfl))
+
+/-- Two effects with non-variable heads that realise equally either both read
+a version, or have equal heads. -/
+private theorem Eff.heads_match_of_realize_eq {valuation : Valuation} {left right : InfEff}
+    (equal : left.realize valuation = right.realize valuation)
+    (leftRigid : ∀ id, left ≠ .var id) (rightRigid : ∀ id, right ≠ .var id) :
+    (∃ lv rv, left = .reads lv ∧ right = .reads rv) ∨ left = right := by
+  cases left <;> cases right
+  all_goals first
+    | exact absurd rfl (leftRigid _)
+    | exact absurd rfl (rightRigid _)
+    | exact Or.inl ⟨_, _, rfl, rfl⟩
+    | exact Or.inr (by cases equal <;> rfl)
+
+private theorem MStore.getElem?_of_lt_allocated {store : MStore} {id : Nat}
+    (lt : id < store.length) : ∃ entry, store[id]? = some entry := by
+  cases h : store[id]? with
+  | none =>
+      rw [List.getElem?_eq_none_iff] at h
+      omega
+  | some entry => exact ⟨entry, rfl⟩
+
+private theorem var_guard_type {store : MStore} {id : Nat} {ty : InfTy}
+    {valuation : Valuation}
+    (different : ty ≠ Ty.var id)
+    (resolvedId : store.apply (.var id) = .var id)
+    (sortedId : store.sortOf id = some .type)
+    (boundedId : id < store.length)
+    (headSolves : valuation.ty id = ty.realize valuation)
+    (safe : store.Safe)
+    (models : store.Models valuation)
+    (sortedTy : ty.WellSorted store) :
+    store.canBind id ty = true := by
+  have allocatedLookup : store.lookup id = none :=
+    MStore.lookup_none_of_apply_var_eq (MStore.safe_normalized safe) resolvedId
+  obtain ⟨entry, hentry⟩ := MStore.getElem?_of_lt_allocated boundedId
+  have hsort : entry.sort = .type := by
+    have h := sortedId
+    unfold MStore.sortOf at h
+    rw [hentry] at h
+    exact Option.some.inj (by simpa using h)
+  have hsolNone : entry.solution = none := by
+    cases hsol : entry.solution with
+    | none => rfl
+    | some sol =>
+        have hsorted := safe.sorted id entry sol hentry hsol
+        rcases hsorted with ⟨_, hsolType⟩ | ⟨hs, _⟩
+        · obtain ⟨t, ht⟩ := hsolType
+          subst ht
+          unfold MStore.lookup at allocatedLookup
+          rw [hentry] at allocatedLookup
+          simp [hsol] at allocatedLookup
+        · rw [hs] at hsort
+          cases hsort
+  have hsortedModel := models.sorted id entry hentry hsolNone
+  rw [hsort] at hsortedModel
+  obtain ⟨sem, hsem⟩ := hsortedModel
+  have semEq : sem = ty.realize valuation := by
+    simpa [Valuation.ty, hsem] using headSolves
+  have wfRealize : (ty.realize valuation).WF entry.level := by
+    have := models.wf id entry hentry
+    rw [hsem, semEq] at this
+    exact this
+  have wfTy : ty.WF entry.level := (ModelsLib.Ty.scoped_of_bind wfRealize).1
+  have occurs : ty.vars.contains id = false := by
+    cases occurrence : ty.vars.contains id with
+    | false => rfl
+    | true =>
+        exfalso
+        have member : id ∈ ty.vars := (List.contains_iff_mem).mp occurrence
+        have inTypeVars : id ∈ ty.typeVars := by
+          rcases Ty.mem_typeVars_or_effectVars member with h | h
+          · exact h
+          · have := sortedTy.2 id h
+            rw [sortedId] at this
+            simp at this
+        have strict := Ty.size_tyOf_lt_of_mem_typeVars (valuation := valuation) inTypeVars different
+        rw [← headSolves] at strict
+        exact absurd strict (lt_irrefl _)
+  exact MStore.canBind_iff.mpr ⟨entry, hentry, hsort, hsolNone, occurs, wfTy⟩
+
+private theorem var_guard_eff {store : MStore} {id : Nat} {effect : InfEff}
+    {valuation : Valuation}
+    (different : effect ≠ Eff.var id)
+    (resolvedId : store.applyEff (.var id) = .var id)
+    (sortedId : store.sortOf id = some .effect)
+    (boundedId : id < store.length)
+    (headSolves : valuation.eff id = effect.realize valuation)
+    (safe : store.Safe)
+    (models : store.Models valuation)
+    (sortedEffect : effect.WellSorted store) :
+    store.canBindEff id effect = true := by
+  have allocatedLookup : store.lookupEff id = none :=
+    MStore.lookupEff_none_of_applyEff_var_eq (MStore.safe_normalized safe) resolvedId
+  obtain ⟨entry, hentry⟩ := MStore.getElem?_of_lt_allocated boundedId
+  have hsort : entry.sort = .effect := by
+    have h := sortedId
+    unfold MStore.sortOf at h
+    rw [hentry] at h
+    exact Option.some.inj (by simpa using h)
+  have hsolNone : entry.solution = none := by
+    cases hsol : entry.solution with
+    | none => rfl
+    | some sol =>
+        have hsorted := safe.sorted id entry sol hentry hsol
+        rcases hsorted with ⟨hs, _⟩ | ⟨_, hsolEff⟩
+        · rw [hs] at hsort
+          cases hsort
+        · obtain ⟨e, he⟩ := hsolEff
+          subst he
+          unfold MStore.lookupEff at allocatedLookup
+          rw [hentry] at allocatedLookup
+          simp [hsol] at allocatedLookup
+  have hsortedModel := models.sorted id entry hentry hsolNone
+  rw [hsort] at hsortedModel
+  obtain ⟨sem, hsem⟩ := hsortedModel
+  have semEq : sem = effect.realize valuation := by
+    simpa [Valuation.eff, hsem] using headSolves
+  have wfRealize : (effect.realize valuation).WF entry.level := by
+    have := models.wf id entry hentry
+    rw [hsem, semEq] at this
+    exact this
+  have wfEffect : effect.WF entry.level := (ModelsLib.Ty.Eff.scoped_of_bind wfRealize).1
+  have occurs : effect.vars.contains id = false := by
+    cases occurrence : effect.vars.contains id with
+    | false => rfl
+    | true =>
+        exfalso
+        have member : id ∈ effect.vars := (List.contains_iff_mem).mp occurrence
+        have inEffectVars : id ∈ effect.effectVars := by
+          rcases Eff.mem_typeVars_or_effectVars member with h | h
+          · have := sortedEffect.1 id h
+            rw [sortedId] at this
+            simp at this
+          · exact h
+        have strict := Eff.size_effOf_lt_of_mem_effectVars (valuation := valuation) inEffectVars different
+        rw [← headSolves] at strict
+        exact absurd strict (lt_irrefl _)
+  exact MStore.canBindEff_iff.mpr ⟨entry, hentry, hsort, hsolNone, occurs, wfEffect⟩
+
+/-- A metavariable of type sort is assigned a type by any model. -/
+private theorem valuation_is_type_of_sort {store : MStore} {valuation : Valuation}
+    (models : store.Models valuation) (safe : store.Safe) {j : Nat}
+    (sort : store.sortOf j = some .type) : ∃ sem, valuation j = .type sem := by
+  have hsortEq : ∀ (entry : MEntry), store[j]? = some entry → entry.sort = .type := by
+    intro entry hget
+    have h := sort
+    unfold MStore.sortOf at h
+    rw [hget] at h
+    exact Option.some.inj (by simpa using h)
+  cases hget : store[j]? with
+  | none =>
+      unfold MStore.sortOf at sort
+      rw [hget] at sort
+      simp at sort
+  | some entry =>
+      cases hsol : entry.solution with
+      | none =>
+          have := models.sorted j entry hget hsol
+          rw [hsortEq entry hget] at this
+          exact this
+      | some sol =>
+          have hsorted := safe.sorted j entry sol hget hsol
+          rcases hsorted with ⟨_, hty⟩ | ⟨hs, _⟩
+          · obtain ⟨t, rfl⟩ := hty
+            have hlookup : store.lookup j = some t := by
+              simp [MStore.lookup, hget, hsol]
+            exact ⟨t.realize valuation, models.equation j t hlookup⟩
+          · rw [hsortEq entry hget] at hs
+            cases hs
+
+/-- A metavariable of effect sort is assigned an effect by any model. -/
+private theorem valuation_is_effect_of_sort {store : MStore} {valuation : Valuation}
+    (models : store.Models valuation) (safe : store.Safe) {j : Nat}
+    (sort : store.sortOf j = some .effect) : ∃ e, valuation j = .effect e := by
+  have hsortEq : ∀ (entry : MEntry), store[j]? = some entry → entry.sort = .effect := by
+    intro entry hget
+    have h := sort
+    unfold MStore.sortOf at h
+    rw [hget] at h
+    exact Option.some.inj (by simpa using h)
+  cases hget : store[j]? with
+  | none =>
+      unfold MStore.sortOf at sort
+      rw [hget] at sort
+      simp at sort
+  | some entry =>
+      cases hsol : entry.solution with
+      | none =>
+          have := models.sorted j entry hget hsol
+          rw [hsortEq entry hget] at this
+          exact this
+      | some sol =>
+          have hsorted := safe.sorted j entry sol hget hsol
+          rcases hsorted with ⟨hs, _⟩ | ⟨_, heff⟩
+          · rw [hsortEq entry hget] at hs
+            cases hs
+          · obtain ⟨e, rfl⟩ := heff
+            have hlookup : store.lookupEff j = some e := by
+              simp [MStore.lookupEff, hget, hsol]
+            exact ⟨e.realize valuation, models.equationEff j e hlookup⟩
+
+/-- The value of a type variable occurring in the realization of a type is
+well formed whenever the realization is. -/
+private theorem Ty.realize_wf_type_subterm {store : MStore} {valuation : Valuation}
+    {ty : InfTy} {level : Nat} (models : store.Models valuation) (safe : store.Safe)
+    (sortedTy : ty.WellSorted store) (wf : (ty.realize valuation).WF level) {j : Nat}
+    (sort : store.sortOf j = some .type) (member : j ∈ ty.vars) :
+    (valuation j).WF level := by
+  have inType : j ∈ ty.typeVars := Ty.mem_typeVars_of_mem_vars sortedTy sort member
+  obtain ⟨sem, hsem⟩ := valuation_is_type_of_sort models safe sort
+  rw [hsem]
+  have h := (ModelsLib.Ty.scoped_of_bind wf).2.1 j inType
+  simpa [Valuation.ty, hsem] using h
+
+/-- The value of an effect variable occurring in the realization of a type is
+well formed whenever the realization is. -/
+private theorem Ty.realize_wf_effect_subterm {store : MStore} {valuation : Valuation}
+    {ty : InfTy} {level : Nat} (models : store.Models valuation) (safe : store.Safe)
+    (sortedTy : ty.WellSorted store) (wf : (ty.realize valuation).WF level) {j : Nat}
+    (sort : store.sortOf j = some .effect) (member : j ∈ ty.vars) :
+    (valuation j).WF level := by
+  have inEffect : j ∈ ty.effectVars := Ty.mem_effectVars_of_mem_vars sortedTy sort member
+  obtain ⟨e, he⟩ := valuation_is_effect_of_sort models safe sort
+  rw [he]
+  have h := (ModelsLib.Ty.scoped_of_bind wf).2.2 j inEffect
+  simpa [Valuation.eff, he] using h
+
+/-- The value of a type variable occurring in an effect realization is well
+formed whenever the realization is. -/
+private theorem MStore.realize_wf_type_subterm_eff {store : MStore} {valuation : Valuation}
+    {effect : InfEff} {level : Nat} (models : store.Models valuation) (safe : store.Safe)
+    (sortedEffect : effect.WellSorted store) (wf : (effect.realize valuation).WF level)
+    {j : Nat} (sort : store.sortOf j = some .type) (member : j ∈ effect.vars) :
+    (valuation j).WF level := by
+  have inType : j ∈ effect.typeVars := Eff.mem_typeVars_of_mem_vars sortedEffect sort member
+  obtain ⟨sem, hsem⟩ := valuation_is_type_of_sort models safe sort
+  rw [hsem]
+  have h := (ModelsLib.Ty.Eff.scoped_of_bind wf).2.1 j inType
+  simpa [Valuation.ty, hsem] using h
+
+/-- The value of an effect variable occurring in an effect realization is well
+formed whenever the realization is. -/
+private theorem MStore.realize_wf_effect_subterm_eff {store : MStore} {valuation : Valuation}
+    {effect : InfEff} {level : Nat} (models : store.Models valuation) (safe : store.Safe)
+    (sortedEffect : effect.WellSorted store) (wf : (effect.realize valuation).WF level)
+    {j : Nat} (sort : store.sortOf j = some .effect) (member : j ∈ effect.vars) :
+    (valuation j).WF level := by
+  have inEffect : j ∈ effect.effectVars :=
+    Eff.mem_effectVars_of_mem_vars sortedEffect sort member
+  obtain ⟨e, he⟩ := valuation_is_effect_of_sort models safe sort
+  rw [he]
+  have h := (ModelsLib.Ty.Eff.scoped_of_bind wf).2.2 j inEffect
+  simpa [Valuation.eff, he] using h
+
+/-- Solving a type metavariable at a model of the store produces a model of the
+solved store. -/
+private theorem MStore.models_solve {store : MStore} {id : Nat} {ty : InfTy}
+    {valuation : Valuation}
+    (models : store.Models valuation) (safe : store.Safe)
+    (tySorted : ty.WellSorted store)
+    (guard : store.canBind id ty = true)
+    (agrees : valuation id = .type (ty.realize valuation)) :
+    (store.solve id ty).Models valuation := by
+  obtain ⟨entry, hentry, hsort, hsolNone, hocc, hwf⟩ := MStore.canBind_iff.mp guard
+  have hlevel : store.levelOf id = entry.level := by
+    simp [MStore.levelOf, hentry]
+  have wfRealize : (ty.realize valuation).WF (store.levelOf id) := by
+    have wf := models.wf id entry hentry
+    rw [agrees] at wf
+    rwa [hlevel]
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · intro j entry' hentry'
+    by_cases same : j = id
+    · subst j
+      have entryEq : entry' = { entry with solution := some (.type ty) } := by
+        rw [MStore.solve_eq_solveWith, MStore.solveWith_getElem?, hentry] at hentry'
+        simpa using hentry'.symm
+      rw [entryEq] at *
+      rw [agrees]
+      have wf := models.wf id entry hentry
+      rwa [agrees] at wf
+    · rw [MStore.solve_eq_solveWith, MStore.solveWith_getElem?] at hentry'
+      cases hj : store[j]? with
+      | none => rw [hj] at hentry'; simp at hentry'
+      | some old =>
+          rw [hj] at hentry'
+          simp only [Option.map_some, if_neg same] at hentry'
+          injection hentry' with hEq
+          rw [← hEq]
+          by_cases mem : j ∈ ty.vars
+          · simp only [mem, if_true]
+            by_cases hle : store.levelOf id ≤ old.level
+            · rw [Nat.min_eq_right hle]
+              rcases Ty.mem_typeVars_or_effectVars mem with hty | heff
+              · exact Ty.realize_wf_type_subterm models safe tySorted wfRealize
+                  (tySorted.1 j hty) mem
+              · exact Ty.realize_wf_effect_subterm models safe tySorted wfRealize
+                  (tySorted.2 j heff) mem
+            · rw [Nat.min_eq_left (by omega)]
+              exact models.wf j old hj
+          · simp only [mem, if_false]
+            exact models.wf j old hj
+  · intro j entry' hentry' hnone
+    by_cases same : j = id
+    · subst j
+      have entryEq : entry' = { entry with solution := some (.type ty) } := by
+        rw [MStore.solve_eq_solveWith, MStore.solveWith_getElem?, hentry] at hentry'
+        simpa using hentry'.symm
+      rw [entryEq] at hnone
+      simp at hnone
+    · rw [MStore.solve_eq_solveWith, MStore.solveWith_getElem?] at hentry'
+      cases hj : store[j]? with
+      | none => rw [hj] at hentry'; simp at hentry'
+      | some old =>
+          rw [hj] at hentry'
+          simp only [Option.map_some, if_neg same] at hentry'
+          injection hentry' with hEq
+          rw [← hEq] at hnone ⊢
+          have oldNone : old.solution = none := by
+            simpa using (Option.map_eq_none_iff.mp hnone)
+          exact models.sorted j old hj oldNone
+  · intro j solution hlookup
+    by_cases same : j = id
+    · subst j
+      rw [MStore.lookup_solve_self store id ty hentry] at hlookup
+      injection hlookup with hsol
+      rw [← hsol]
+      exact agrees
+    · rw [MStore.lookup_solve_of_ne store id j ty same] at hlookup
+      rw [Option.map_eq_some_iff] at hlookup
+      obtain ⟨previous, hprev, hprevEq⟩ := hlookup
+      rw [← hprevEq, Ty.realize_substVar agrees]
+      exact models.equation j previous hprev
+  · intro j effect hlookup
+    by_cases same : j = id
+    · subst j
+      rw [MStore.lookupEff_solve_self_none store id ty] at hlookup
+      exact nomatch hlookup
+    · rw [MStore.lookupEff_solve_of_ne store id j ty same] at hlookup
+      rw [Option.map_eq_some_iff] at hlookup
+      obtain ⟨previous, hprev, hprevEq⟩ := hlookup
+      rw [← hprevEq, Eff.realize_substVar agrees]
+      exact models.equationEff j previous hprev
+
+/-- Solving an effect metavariable at a model of the store produces a model of
+the solved store. -/
+private theorem MStore.models_solveEff {store : MStore} {id : Nat} {effect : InfEff}
+    {valuation : Valuation}
+    (models : store.Models valuation) (safe : store.Safe)
+    (effectSorted : effect.WellSorted store)
+    (guard : store.canBindEff id effect = true)
+    (agrees : valuation id = .effect (effect.realize valuation)) :
+    (store.solveEff id effect).Models valuation := by
+  obtain ⟨entry, hentry, hsort, hsolNone, hocc, hwf⟩ := MStore.canBindEff_iff.mp guard
+  have hlevel : store.levelOf id = entry.level := by
+    simp [MStore.levelOf, hentry]
+  have wfRealize : (effect.realize valuation).WF (store.levelOf id) := by
+    have wf := models.wf id entry hentry
+    rw [agrees] at wf
+    rwa [hlevel]
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · intro j entry' hentry'
+    by_cases same : j = id
+    · subst j
+      have entryEq : entry' = { entry with solution := some (.effect effect) } := by
+        rw [MStore.solveEff_eq_solveWith, MStore.solveWith_getElem?, hentry] at hentry'
+        simpa using hentry'.symm
+      rw [entryEq] at *
+      rw [agrees]
+      have wf := models.wf id entry hentry
+      rwa [agrees] at wf
+    · rw [MStore.solveEff_eq_solveWith, MStore.solveWith_getElem?] at hentry'
+      cases hj : store[j]? with
+      | none => rw [hj] at hentry'; simp at hentry'
+      | some old =>
+          rw [hj] at hentry'
+          simp only [Option.map_some, if_neg same] at hentry'
+          injection hentry' with hEq
+          rw [← hEq]
+          by_cases mem : j ∈ effect.vars
+          · simp only [mem, if_true]
+            by_cases hle : store.levelOf id ≤ old.level
+            · rw [Nat.min_eq_right hle]
+              rcases Eff.mem_typeVars_or_effectVars mem with hty | heff
+              · exact MStore.realize_wf_type_subterm_eff models safe effectSorted wfRealize
+                  (effectSorted.1 j hty) mem
+              · exact MStore.realize_wf_effect_subterm_eff models safe effectSorted wfRealize
+                  (effectSorted.2 j heff) mem
+            · rw [Nat.min_eq_left (by omega)]
+              exact models.wf j old hj
+          · simp only [mem, if_false]
+            exact models.wf j old hj
+  · intro j entry' hentry' hnone
+    by_cases same : j = id
+    · subst j
+      have entryEq : entry' = { entry with solution := some (.effect effect) } := by
+        rw [MStore.solveEff_eq_solveWith, MStore.solveWith_getElem?, hentry] at hentry'
+        simpa using hentry'.symm
+      rw [entryEq] at hnone
+      simp at hnone
+    · rw [MStore.solveEff_eq_solveWith, MStore.solveWith_getElem?] at hentry'
+      cases hj : store[j]? with
+      | none => rw [hj] at hentry'; simp at hentry'
+      | some old =>
+          rw [hj] at hentry'
+          simp only [Option.map_some, if_neg same] at hentry'
+          injection hentry' with hEq
+          rw [← hEq] at hnone ⊢
+          have oldNone : old.solution = none := by
+            simpa using (Option.map_eq_none_iff.mp hnone)
+          exact models.sorted j old hj oldNone
+  · intro j solution hlookup
+    by_cases same : j = id
+    · subst j
+      rw [MStore.lookup_solveEff_self_none store id effect] at hlookup
+      exact nomatch hlookup
+    · rw [MStore.lookup_solveEff_of_ne store id j effect same] at hlookup
+      rw [Option.map_eq_some_iff] at hlookup
+      obtain ⟨previous, hprev, hprevEq⟩ := hlookup
+      rw [← hprevEq, Ty.realize_substEffVar agrees]
+      exact models.equation j previous hprev
+  · intro j e hlookup
+    by_cases same : j = id
+    · subst j
+      rw [MStore.lookupEff_solveEff_self store id effect hentry] at hlookup
+      injection hlookup with hsol
+      rw [← hsol]
+      exact agrees
+    · rw [MStore.lookupEff_solveEff_of_ne store id j effect same] at hlookup
+      rw [Option.map_eq_some_iff] at hlookup
+      obtain ⟨previous, hprev, hprevEq⟩ := hlookup
+      rw [← hprevEq, Eff.realize_substEffVar agrees]
+      exact models.equationEff j previous hprev
+
+private theorem unifyPhase_cons_type_eq_var_left (store : MStore) (fuel : Nat)
+    (id : Nat) (ty : InfTy) (rest : List Constraint)
+    (different : (Ty.var id) ≠ ty) :
+    unifyPhase store (fuel + 1) (.type (.var id) ty :: rest) =
+      (if store.canBind id ty then
+        (UnifyPhase.bound (store.solve id ty)
+          (rest.map (·.subst (substVarSubst id ty))) : UnifyPhase)
+      else .failed (MStore.bindError id ty)) := by
+  rw [unifyPhase_cons_type_eq, if_neg different]
+
+private theorem unifyPhase_cons_type_eq_var_right (store : MStore) (fuel : Nat)
+    (left : InfTy) (id : Nat) (rest : List Constraint)
+    (different : left ≠ .var id) (notVar : ∀ j, left ≠ .var j) :
+    unifyPhase store (fuel + 1) (.type left (.var id) :: rest) =
+      (if store.canBind id left then
+        (UnifyPhase.bound (store.solve id left)
+          (rest.map (·.subst (substVarSubst id left))) : UnifyPhase)
+      else .failed (MStore.bindError id left)) := by
+  rw [unifyPhase_cons_type_eq, if_neg different]
+  cases left with
+  | prim name => rfl
+  | bvar index => rfl
+  | rigid level => rfl
+  | con identifier => rfl
+  | arrow domain mode effect codomain => rfl
+  | app function argument => rfl
+  | var j => exact absurd rfl (notVar j)
+
+private theorem unifyPhase_cons_type_eq_arrow (store : MStore) (fuel : Nat)
+    (ld rd : InfTy) (lm rm : Mode) (le re : InfEff) (lc rc : InfTy)
+    (rest : List Constraint)
+    (different : (Ty.arrow ld lm le lc) ≠ (Ty.arrow rd rm re rc)) :
+    unifyPhase store (fuel + 1) (.type (Ty.arrow ld lm le lc) (Ty.arrow rd rm re rc) :: rest) =
+      if lm = rm then
+        unifyPhase store fuel (.type ld rd :: .effect le re :: .type lc rc :: rest)
+      else .failed (.clash (Ty.arrow ld lm le lc) (Ty.arrow rd rm re rc)) := by
+  rw [unifyPhase_cons_type_eq, if_neg different]
+
+private theorem unifyPhase_cons_type_eq_app (store : MStore) (fuel : Nat)
+    (lf la rf ra : InfTy) (rest : List Constraint)
+    (different : (Ty.app lf la) ≠ (Ty.app rf ra)) :
+    unifyPhase store (fuel + 1) (.type (Ty.app lf la) (Ty.app rf ra) :: rest) =
+      unifyPhase store fuel (.type lf rf :: .type la ra :: rest) := by
+  rw [unifyPhase_cons_type_eq, if_neg different]
+
+private theorem unifyPhase_cons_effect_eq_var_left (store : MStore) (fuel : Nat)
+    (id : Nat) (effect : InfEff) (rest : List Constraint)
+    (different : (Eff.var id) ≠ effect) :
+    unifyPhase store (fuel + 1) (.effect (.var id) effect :: rest) =
+      (if store.canBindEff id effect then
+        (UnifyPhase.bound (store.solveEff id effect)
+          (rest.map (·.subst (substEffVarSubst id effect))) : UnifyPhase)
+      else .failed (MStore.bindEffError id effect)) := by
+  rw [unifyPhase_cons_effect_eq, if_neg different]
+
+private theorem unifyPhase_cons_effect_eq_var_right (store : MStore) (fuel : Nat)
+    (left : InfEff) (id : Nat) (rest : List Constraint)
+    (different : left ≠ .var id) (notVar : ∀ j, left ≠ .var j) :
+    unifyPhase store (fuel + 1) (.effect left (.var id) :: rest) =
+      (if store.canBindEff id left then
+        (UnifyPhase.bound (store.solveEff id left)
+          (rest.map (·.subst (substEffVarSubst id left))) : UnifyPhase)
+      else .failed (MStore.bindEffError id left)) := by
+  rw [unifyPhase_cons_effect_eq, if_neg different]
+  cases left with
+  | pure => rfl
+  | bvar index => rfl
+  | rigid level => rfl
+  | reads version => rfl
+  | var j => exact absurd rfl (notVar j)
+
+private theorem unifyPhase_cons_effect_eq_reads (store : MStore) (fuel : Nat)
+    (lv rv : InfTy) (rest : List Constraint)
+    (different : (Eff.reads lv) ≠ (Eff.reads rv)) :
+    unifyPhase store (fuel + 1) (.effect (Eff.reads lv) (Eff.reads rv) :: rest) =
+      unifyPhase store fuel (.type lv rv :: rest) := by
+  rw [unifyPhase_cons_effect_eq, if_neg different]
+
+/-- Binding the type variable on the left of a type constraint completes the
+phase: the store gains a model, stays safe, and the rest is substituted. -/
+private theorem phase_bound_left_complete {store : MStore} {fuel : Nat}
+    {id : Nat} {ty : InfTy} {rest : List Constraint} {valuation : Valuation}
+    (different : (Ty.var id) ≠ ty)
+    (resolvedId : store.apply (.var id) = .var id)
+    (resolvedTy : store.apply ty = ty)
+    (sortedId : store.sortOf id = some .type)
+    (boundedId : id < store.length)
+    (tyAllocated : ty.Allocated store)
+    (tySorted : ty.WellSorted store)
+    (headSolves : valuation.ty id = ty.realize valuation)
+    (safe : store.Safe) (models : store.Models valuation)
+    (restResolved : ConstraintsResolved store rest)
+    (restAllocated : ConstraintsAllocated store rest)
+    (restSorted : ConstraintsWellSorted store rest)
+    (restSolves : ConstraintsRealized valuation rest) :
+    ∃ result rest',
+      unifyPhase store (fuel + 1) (.type (.var id) ty :: rest) = .bound result rest' ∧
+      result.Models valuation ∧ result.Safe ∧
+      ConstraintsResolved result rest' ∧ ConstraintsAllocated result rest' ∧
+      ConstraintsWellSorted result rest' ∧ ConstraintsRealized valuation rest' ∧
+      result.unsolved < store.unsolved := by
+  have guard := var_guard_type (different := Ne.symm different) resolvedId sortedId
+    boundedId headSolves safe models tySorted
+  obtain ⟨entry, hentry, hsort, hsolNone, hocc, _⟩ := MStore.canBind_iff.mp guard
+  have hsortedModel := models.sorted id entry hentry hsolNone
+  rw [hsort] at hsortedModel
+  obtain ⟨sem, hsem⟩ := hsortedModel
+  have semEq : sem = ty.realize valuation := by
+    simpa [Valuation.ty, hsem] using headSolves
+  have agrees : valuation id = .type (ty.realize valuation) := by rw [hsem, semEq]
+  refine ⟨store.solve id ty, rest.map (·.subst (substVarSubst id ty)), ?_,
+    MStore.models_solve models safe tySorted guard agrees,
+    MStore.solve_safe safe guard tyAllocated resolvedTy tySorted,
+    ConstraintsResolved.substVar (MStore.safe_normalized safe) hocc resolvedTy hentry restResolved,
+    ConstraintsAllocated.substVar tyAllocated restAllocated,
+    ConstraintsWellSorted.substVar tySorted restSorted,
+    ConstraintsRealized.substVar agrees restSolves,
+    MStore.unsolved_solve_lt_of_canBind guard⟩
+  rw [unifyPhase_cons_type_eq_var_left store fuel id ty rest different, if_pos guard]
+
+/-- Binding the type variable on the right of a type constraint completes the
+phase. -/
+private theorem phase_bound_right_complete {store : MStore} {fuel : Nat}
+    {id : Nat} {ty : InfTy} {rest : List Constraint} {valuation : Valuation}
+    (different : ty ≠ (Ty.var id))
+    (notVar : ∀ j, ty ≠ .var j)
+    (resolvedId : store.apply (.var id) = .var id)
+    (resolvedTy : store.apply ty = ty)
+    (sortedId : store.sortOf id = some .type)
+    (boundedId : id < store.length)
+    (tyAllocated : ty.Allocated store)
+    (tySorted : ty.WellSorted store)
+    (headSolves : ty.realize valuation = valuation.ty id)
+    (safe : store.Safe) (models : store.Models valuation)
+    (restResolved : ConstraintsResolved store rest)
+    (restAllocated : ConstraintsAllocated store rest)
+    (restSorted : ConstraintsWellSorted store rest)
+    (restSolves : ConstraintsRealized valuation rest) :
+    ∃ result rest',
+      unifyPhase store (fuel + 1) (.type ty (.var id) :: rest) = .bound result rest' ∧
+      result.Models valuation ∧ result.Safe ∧
+      ConstraintsResolved result rest' ∧ ConstraintsAllocated result rest' ∧
+      ConstraintsWellSorted result rest' ∧ ConstraintsRealized valuation rest' ∧
+      result.unsolved < store.unsolved := by
+  have guard := var_guard_type (different := different) resolvedId sortedId
+    boundedId headSolves.symm safe models tySorted
+  obtain ⟨entry, hentry, hsort, hsolNone, hocc, _⟩ := MStore.canBind_iff.mp guard
+  have hsortedModel := models.sorted id entry hentry hsolNone
+  rw [hsort] at hsortedModel
+  obtain ⟨sem, hsem⟩ := hsortedModel
+  have semEq : sem = ty.realize valuation := by
+    have := headSolves.symm
+    simpa [Valuation.ty, hsem] using this
+  have agrees : valuation id = .type (ty.realize valuation) := by rw [hsem, semEq]
+  refine ⟨store.solve id ty, rest.map (·.subst (substVarSubst id ty)), ?_,
+    MStore.models_solve models safe tySorted guard agrees,
+    MStore.solve_safe safe guard tyAllocated resolvedTy tySorted,
+    ConstraintsResolved.substVar (MStore.safe_normalized safe) hocc resolvedTy hentry restResolved,
+    ConstraintsAllocated.substVar tyAllocated restAllocated,
+    ConstraintsWellSorted.substVar tySorted restSorted,
+    ConstraintsRealized.substVar agrees restSolves,
+    MStore.unsolved_solve_lt_of_canBind guard⟩
+  rw [unifyPhase_cons_type_eq_var_right store fuel ty id rest different notVar, if_pos guard]
+
+/-- Binding the effect variable on the left of an effect constraint completes
+the phase. -/
+private theorem phase_bound_left_complete_eff {store : MStore} {fuel : Nat}
+    {id : Nat} {effect : InfEff} {rest : List Constraint} {valuation : Valuation}
+    (different : (Eff.var id) ≠ effect)
+    (resolvedId : store.applyEff (.var id) = .var id)
+    (resolvedEffect : store.applyEff effect = effect)
+    (sortedId : store.sortOf id = some .effect)
+    (boundedId : id < store.length)
+    (effectAllocated : effect.Allocated store)
+    (effectSorted : effect.WellSorted store)
+    (headSolves : valuation.eff id = effect.realize valuation)
+    (safe : store.Safe) (models : store.Models valuation)
+    (restResolved : ConstraintsResolved store rest)
+    (restAllocated : ConstraintsAllocated store rest)
+    (restSorted : ConstraintsWellSorted store rest)
+    (restSolves : ConstraintsRealized valuation rest) :
+    ∃ result rest',
+      unifyPhase store (fuel + 1) (.effect (.var id) effect :: rest) = .bound result rest' ∧
+      result.Models valuation ∧ result.Safe ∧
+      ConstraintsResolved result rest' ∧ ConstraintsAllocated result rest' ∧
+      ConstraintsWellSorted result rest' ∧ ConstraintsRealized valuation rest' ∧
+      result.unsolved < store.unsolved := by
+  have guard := var_guard_eff (different := Ne.symm different) resolvedId sortedId
+    boundedId headSolves safe models effectSorted
+  obtain ⟨entry, hentry, hsort, hsolNone, hocc, _⟩ := MStore.canBindEff_iff.mp guard
+  have hsortedModel := models.sorted id entry hentry hsolNone
+  rw [hsort] at hsortedModel
+  obtain ⟨sem, hsem⟩ := hsortedModel
+  have semEq : sem = effect.realize valuation := by
+    simpa [Valuation.eff, hsem] using headSolves
+  have agrees : valuation id = .effect (effect.realize valuation) := by rw [hsem, semEq]
+  refine ⟨store.solveEff id effect, rest.map (·.subst (substEffVarSubst id effect)), ?_,
+    MStore.models_solveEff models safe effectSorted guard agrees,
+    MStore.solveEff_safe safe guard effectAllocated resolvedEffect effectSorted,
+    ConstraintsResolved.substEffVar (MStore.safe_normalized safe) hocc resolvedEffect hentry restResolved,
+    ConstraintsAllocated.substEffVar effectAllocated restAllocated,
+    ConstraintsWellSorted.substEffVar effectSorted restSorted,
+    ConstraintsRealized.substEffVar agrees restSolves,
+    MStore.unsolved_solveEff_lt_of_canBindEff guard⟩
+  rw [unifyPhase_cons_effect_eq_var_left store fuel id effect rest different, if_pos guard]
+
+/-- Binding the effect variable on the right of an effect constraint completes
+the phase. -/
+private theorem phase_bound_right_complete_eff {store : MStore} {fuel : Nat}
+    {id : Nat} {effect : InfEff} {rest : List Constraint} {valuation : Valuation}
+    (different : effect ≠ (Eff.var id))
+    (notVar : ∀ j, effect ≠ .var j)
+    (resolvedId : store.applyEff (.var id) = .var id)
+    (resolvedEffect : store.applyEff effect = effect)
+    (sortedId : store.sortOf id = some .effect)
+    (boundedId : id < store.length)
+    (effectAllocated : effect.Allocated store)
+    (effectSorted : effect.WellSorted store)
+    (headSolves : effect.realize valuation = valuation.eff id)
+    (safe : store.Safe) (models : store.Models valuation)
+    (restResolved : ConstraintsResolved store rest)
+    (restAllocated : ConstraintsAllocated store rest)
+    (restSorted : ConstraintsWellSorted store rest)
+    (restSolves : ConstraintsRealized valuation rest) :
+    ∃ result rest',
+      unifyPhase store (fuel + 1) (.effect effect (.var id) :: rest) = .bound result rest' ∧
+      result.Models valuation ∧ result.Safe ∧
+      ConstraintsResolved result rest' ∧ ConstraintsAllocated result rest' ∧
+      ConstraintsWellSorted result rest' ∧ ConstraintsRealized valuation rest' ∧
+      result.unsolved < store.unsolved := by
+  have guard := var_guard_eff (different := different) resolvedId sortedId
+    boundedId headSolves.symm safe models effectSorted
+  obtain ⟨entry, hentry, hsort, hsolNone, hocc, _⟩ := MStore.canBindEff_iff.mp guard
+  have hsortedModel := models.sorted id entry hentry hsolNone
+  rw [hsort] at hsortedModel
+  obtain ⟨sem, hsem⟩ := hsortedModel
+  have semEq : sem = effect.realize valuation := by
+    have := headSolves.symm
+    simpa [Valuation.eff, hsem] using this
+  have agrees : valuation id = .effect (effect.realize valuation) := by rw [hsem, semEq]
+  refine ⟨store.solveEff id effect, rest.map (·.subst (substEffVarSubst id effect)), ?_,
+    MStore.models_solveEff models safe effectSorted guard agrees,
+    MStore.solveEff_safe safe guard effectAllocated resolvedEffect effectSorted,
+    ConstraintsResolved.substEffVar (MStore.safe_normalized safe) hocc resolvedEffect hentry restResolved,
+    ConstraintsAllocated.substEffVar effectAllocated restAllocated,
+    ConstraintsWellSorted.substEffVar effectSorted restSorted,
+    ConstraintsRealized.substEffVar agrees restSolves,
+    MStore.unsolved_solveEff_lt_of_canBindEff guard⟩
+  rw [unifyPhase_cons_effect_eq_var_right store fuel effect id rest different notVar, if_pos guard]
+
+private theorem unifyPhase_complete {store : MStore} {fuel : Nat}
+    {constraints : List Constraint} {valuation : Valuation}
+    (enough : Constraints.size constraints ≤ fuel)
+    (safe : store.Safe) (models : store.Models valuation)
+    (resolved : ConstraintsResolved store constraints)
+    (allocated : ConstraintsAllocated store constraints)
+    (sorted : ConstraintsWellSorted store constraints)
+    (solves : ConstraintsRealized valuation constraints) :
+    (∃ result, unifyPhase store fuel constraints = .finished result ∧
+        result.Models valuation) ∨
+    (∃ result rest, unifyPhase store fuel constraints = .bound result rest ∧
+        result.Models valuation ∧ result.Safe ∧
+        ConstraintsResolved result rest ∧ ConstraintsAllocated result rest ∧
+        ConstraintsWellSorted result rest ∧
+        ConstraintsRealized valuation rest ∧
+        result.unsolved < store.unsolved) := by
+  induction fuel generalizing constraints with
+  | zero =>
+      have empty : constraints = [] := by
+        cases constraints with
+        | nil => rfl
+        | cons constraint rest =>
+            have positive :=
+              Constraints.size_nonempty (constraints := constraint :: rest) (by simp)
+            omega
+      subst empty
+      exact Or.inl ⟨store, rfl, models⟩
+  | succ fuel ih =>
+      cases constraints with
+      | nil => exact Or.inl ⟨store, rfl, models⟩
+      | cons constraint rest =>
+          have restResolved : ConstraintsResolved store rest := resolved.2
+          have restAllocated : ConstraintsAllocated store rest := allocated.2
+          have restSorted : ConstraintsWellSorted store rest := sorted.2
+          have restSolves : ConstraintsRealized valuation rest := solves.2
+          have headResolved := resolved.1
+          have headAllocated := allocated.1
+          have headSorted := sorted.1
+          have headSolves := solves.1
+          cases constraint with
+          | type left right =>
+              by_cases equal : left = right
+              · rw [unifyPhase_cons_type_eq, if_pos equal]
+                have size : Constraints.size rest ≤ fuel := by
+                  rw [Constraints.size_cons] at enough
+                  simp only [Constraint.size] at enough
+                  have l := Ty.size_pos left
+                  have r := Ty.size_pos right
+                  omega
+                exact ih size restResolved restAllocated restSorted restSolves
+              · have key : ∀ (leftRigid : ∀ i, left ≠ .var i),
+                    (∃ result,
+                      unifyPhase store (fuel + 1) (.type left right :: rest) =
+                        .finished result ∧ result.Models valuation) ∨
+                    (∃ result rest',
+                      unifyPhase store (fuel + 1) (.type left right :: rest) =
+                        .bound result rest' ∧
+                      result.Models valuation ∧ result.Safe ∧
+                      ConstraintsResolved result rest' ∧ ConstraintsAllocated result rest' ∧
+                      ConstraintsWellSorted result rest' ∧
+                      ConstraintsRealized valuation rest' ∧
+                      result.unsolved < store.unsolved) := by
+                  intro leftRigid
+                  cases right with
+                  | var id =>
+                      exact Or.inr (phase_bound_right_complete (different := equal)
+                        (notVar := leftRigid) headResolved.2 headResolved.1
+                        (headSorted.2.1 id (by simp [Ty.typeVars]))
+                        (headAllocated.2 id (by simp [Ty.vars]))
+                        headAllocated.1 headSorted.1
+                        (by simpa [Ty.realize_var] using headSolves)
+                        safe models restResolved restAllocated restSorted restSolves)
+                  | prim name =>
+                      rcases Ty.heads_match_of_realize_eq headSolves leftRigid
+                        (fun i h => nomatch h) with
+                        ⟨_, _, _, _, _, _, _, _, _, other, _⟩ |
+                        ⟨_, _, _, _, _, other⟩ | same
+                      · cases other
+                      · cases other
+                      · exact absurd same equal
+                  | bvar index =>
+                      rcases Ty.heads_match_of_realize_eq headSolves leftRigid
+                        (fun i h => nomatch h) with
+                        ⟨_, _, _, _, _, _, _, _, _, other, _⟩ |
+                        ⟨_, _, _, _, _, other⟩ | same
+                      · cases other
+                      · cases other
+                      · exact absurd same equal
+                  | rigid level =>
+                      rcases Ty.heads_match_of_realize_eq headSolves leftRigid
+                        (fun i h => nomatch h) with
+                        ⟨_, _, _, _, _, _, _, _, _, other, _⟩ |
+                        ⟨_, _, _, _, _, other⟩ | same
+                      · cases other
+                      · cases other
+                      · exact absurd same equal
+                  | con identifier =>
+                      rcases Ty.heads_match_of_realize_eq headSolves leftRigid
+                        (fun i h => nomatch h) with
+                        ⟨_, _, _, _, _, _, _, _, _, other, _⟩ |
+                        ⟨_, _, _, _, _, other⟩ | same
+                      · cases other
+                      · cases other
+                      · exact absurd same equal
+                  | arrow rd rm re rc =>
+                      rcases Ty.heads_match_of_realize_eq headSolves leftRigid
+                        (fun i h => nomatch h) with
+                        ⟨ld, lm, le, lc, rd', rm', re', rc', leftEq, rightEq, modeEq⟩ |
+                        ⟨_, _, _, _, _, other⟩ | same
+                      · obtain rfl := leftEq
+                        injection rightEq with _ hm _ _
+                        obtain rfl := hm
+                        rw [unifyPhase_cons_type_eq_arrow store fuel ld rd lm rm le re lc rc rest equal,
+                          if_pos modeEq]
+                        exact ih (by
+                            have h := Constraints.size_arrow_type ld rd lm rm le re lc rc rest
+                            omega)
+                          (ConstraintsResolved.type_arrow_forward resolved)
+                          (ConstraintsAllocated.type_arrow_forward allocated)
+                          (ConstraintsWellSorted.type_arrow_forward sorted)
+                          (ConstraintsRealized.type_arrow_parts headSolves restSolves)
+                      · cases other
+                      · exact absurd same equal
+                  | app rf ra =>
+                      rcases Ty.heads_match_of_realize_eq headSolves leftRigid
+                        (fun i h => nomatch h) with
+                        ⟨_, _, _, _, _, _, _, _, _, other, _⟩ |
+                        ⟨lf, la, rf', ra', leftEq, rightEq⟩ | same
+                      · cases other
+                      · obtain rfl := leftEq
+                        rw [unifyPhase_cons_type_eq_app store fuel lf la rf ra rest equal]
+                        exact ih (by
+                            have h := Constraints.size_app_type lf rf la ra rest
+                            omega)
+                          (ConstraintsResolved.type_app_forward resolved)
+                          (ConstraintsAllocated.type_app_forward allocated)
+                          (ConstraintsWellSorted.type_app_forward sorted)
+                          (ConstraintsRealized.type_app_parts headSolves restSolves)
+                      · exact absurd same equal
+                cases left with
+                | var id =>
+                    exact Or.inr (phase_bound_left_complete (different := equal)
+                      headResolved.1 headResolved.2
+                      (headSorted.1.1 id (by simp [Ty.typeVars]))
+                      (headAllocated.1 id (by simp [Ty.vars]))
+                      headAllocated.2 headSorted.2
+                      (by simpa [Ty.realize_var] using headSolves)
+                      safe models restResolved restAllocated restSorted restSolves)
+                | prim name => exact key (fun i h => nomatch h)
+                | bvar index => exact key (fun i h => nomatch h)
+                | rigid level => exact key (fun i h => nomatch h)
+                | con identifier => exact key (fun i h => nomatch h)
+                | arrow domain mode effect codomain => exact key (fun i h => nomatch h)
+                | app function argument => exact key (fun i h => nomatch h)
+          | effect left right =>
+              by_cases equal : left = right
+              · rw [unifyPhase_cons_effect_eq, if_pos equal]
+                have size : Constraints.size rest ≤ fuel := by
+                  rw [Constraints.size_cons] at enough
+                  simp only [Constraint.size] at enough
+                  have l := Eff.size_pos left
+                  have r := Eff.size_pos right
+                  omega
+                exact ih size restResolved restAllocated restSorted restSolves
+              · have key : ∀ (leftRigid : ∀ i, left ≠ .var i),
+                    (∃ result,
+                      unifyPhase store (fuel + 1) (.effect left right :: rest) =
+                        .finished result ∧ result.Models valuation) ∨
+                    (∃ result rest',
+                      unifyPhase store (fuel + 1) (.effect left right :: rest) =
+                        .bound result rest' ∧
+                      result.Models valuation ∧ result.Safe ∧
+                      ConstraintsResolved result rest' ∧ ConstraintsAllocated result rest' ∧
+                      ConstraintsWellSorted result rest' ∧
+                      ConstraintsRealized valuation rest' ∧
+                      result.unsolved < store.unsolved) := by
+                  intro leftRigid
+                  cases right with
+                  | var id =>
+                      exact Or.inr (phase_bound_right_complete_eff (different := equal)
+                        (notVar := leftRigid) headResolved.2 headResolved.1
+                        (headSorted.2.2 id (by simp [Eff.effectVars]))
+                        (headAllocated.2 id (by simp [Eff.vars]))
+                        headAllocated.1 headSorted.1
+                        (by simpa [Eff.realize_var] using headSolves)
+                        safe models restResolved restAllocated restSorted restSolves)
+                  | pure =>
+                      rcases Eff.heads_match_of_realize_eq headSolves leftRigid
+                        (fun i h => nomatch h) with ⟨_, _, _, other⟩ | same
+                      · cases other
+                      · exact absurd same equal
+                  | bvar index =>
+                      rcases Eff.heads_match_of_realize_eq headSolves leftRigid
+                        (fun i h => nomatch h) with ⟨_, _, _, other⟩ | same
+                      · cases other
+                      · exact absurd same equal
+                  | rigid level =>
+                      rcases Eff.heads_match_of_realize_eq headSolves leftRigid
+                        (fun i h => nomatch h) with ⟨_, _, _, other⟩ | same
+                      · cases other
+                      · exact absurd same equal
+                  | reads rv =>
+                      rcases Eff.heads_match_of_realize_eq headSolves leftRigid
+                        (fun i h => nomatch h) with
+                        ⟨lv, rv', leftEq, rightEq⟩ | same
+                      · obtain rfl := leftEq
+                        rw [unifyPhase_cons_effect_eq_reads store fuel lv rv rest equal]
+                        exact ih (by
+                            have h := Constraints.size_reads_effect lv rv rest
+                            omega)
+                          (ConstraintsResolved.effect_reads_forward resolved)
+                          (ConstraintsAllocated.effect_reads_forward allocated)
+                          (ConstraintsWellSorted.effect_reads_forward sorted)
+                          (ConstraintsRealized.effect_reads_parts headSolves restSolves)
+                      · exact absurd same equal
+                cases left with
+                | var id =>
+                    exact Or.inr (phase_bound_left_complete_eff (different := equal)
+                      headResolved.1 headResolved.2
+                      (headSorted.1.2 id (by simp [Eff.effectVars]))
+                      (headAllocated.1 id (by simp [Eff.vars]))
+                      headAllocated.2 headSorted.2
+                      (by simpa [Eff.realize_var] using headSolves)
+                      safe models restResolved restAllocated restSorted restSolves)
+                | pure => exact key (fun i h => nomatch h)
+                | bvar index => exact key (fun i h => nomatch h)
+                | rigid level => exact key (fun i h => nomatch h)
+                | reads version => exact key (fun i h => nomatch h)
+
+private theorem unifyLoop_complete {fuel : Nat} {store : MStore}
+    {constraints : List Constraint} {valuation : Valuation}
+    (fuelEnough : store.unsolved + 1 ≤ fuel)
+    (safe : store.Safe) (models : store.Models valuation)
+    (resolved : ConstraintsResolved store constraints)
+    (allocated : ConstraintsAllocated store constraints)
+    (sorted : ConstraintsWellSorted store constraints)
+    (solves : ConstraintsRealized valuation constraints) :
+    ∃ result, unifyLoop fuel store constraints = .ok result ∧
+      result.Models valuation := by
+  induction fuel generalizing store constraints with
+  | zero => omega
+  | succ fuel ih =>
+      rw [unifyLoop_succ]
+      have phase := unifyPhase_complete (le_refl (Constraints.size constraints))
+        safe models resolved allocated sorted solves
+      rcases phase with
+        ⟨result, finishedRun, resultModels⟩ |
+        ⟨result, rest, boundRun, resultModels, resultSafe, restResolved, restAllocated,
+          restSorted, restSolves, resultUnsolved⟩
+      · rw [finishedRun]
+        exact ⟨result, rfl, resultModels⟩
+      · rw [boundRun]
+        exact ih (by omega) resultSafe resultModels restResolved restAllocated restSorted restSolves
+
 theorem MStore.unify_complete {store : MStore} {left right : InfTy} {valuation : Valuation}
     (safe : store.Safe) (leftAllocated : left.Allocated store)
     (rightAllocated : right.Allocated store)
@@ -4088,7 +5309,28 @@ theorem MStore.unify_complete {store : MStore} {left right : InfTy} {valuation :
     (models : store.Models valuation)
     (unifies : left.realize valuation = right.realize valuation) :
     ∃ result, store.unify left right = .ok result ∧ result.Models valuation := by
-  sorry
+  change ∃ result, unifyLoop (store.unsolved + 1) store
+    [.type (store.apply left) (store.apply right)] = .ok result ∧
+      result.Models valuation
+  have resolved : ConstraintsResolved store
+      [.type (store.apply left) (store.apply right)] :=
+    ⟨⟨MStore.apply_idem (MStore.safe_normalized safe) left,
+      MStore.apply_idem (MStore.safe_normalized safe) right⟩, trivial⟩
+  have allocated : ConstraintsAllocated store
+      [.type (store.apply left) (store.apply right)] :=
+    ⟨⟨MStore.apply_allocated safe leftAllocated,
+      MStore.apply_allocated safe rightAllocated⟩, trivial⟩
+  have sorted : ConstraintsWellSorted store
+      [.type (store.apply left) (store.apply right)] :=
+    ⟨⟨MStore.apply_wellSorted safe leftSorted,
+      MStore.apply_wellSorted safe rightSorted⟩, trivial⟩
+  have solves : ConstraintsRealized valuation
+      [.type (store.apply left) (store.apply right)] := by
+    refine ⟨?_, trivial⟩
+    show (store.apply left).realize valuation = (store.apply right).realize valuation
+    rw [MStore.Models.realize_apply models left, MStore.Models.realize_apply models right]
+    exact unifies
+  exact unifyLoop_complete le_rfl safe models resolved allocated sorted solves
 
 theorem MStore.unifyEff_complete {store : MStore} {left right : InfEff} {valuation : Valuation}
     (safe : store.Safe) (leftAllocated : left.Allocated store)
@@ -4097,20 +5339,785 @@ theorem MStore.unifyEff_complete {store : MStore} {left right : InfEff} {valuati
     (models : store.Models valuation)
     (unifies : left.realize valuation = right.realize valuation) :
     ∃ result, store.unifyEff left right = .ok result ∧ result.Models valuation := by
-  sorry
+  change ∃ result, unifyLoop (store.unsolved + 1) store
+    [.effect (store.applyEff left) (store.applyEff right)] = .ok result ∧
+      result.Models valuation
+  have resolved : ConstraintsResolved store
+      [.effect (store.applyEff left) (store.applyEff right)] :=
+    ⟨⟨MStore.applyEff_idem (MStore.safe_normalized safe) left,
+      MStore.applyEff_idem (MStore.safe_normalized safe) right⟩, trivial⟩
+  have allocated : ConstraintsAllocated store
+      [.effect (store.applyEff left) (store.applyEff right)] :=
+    ⟨⟨MStore.applyEff_allocated safe leftAllocated,
+      MStore.applyEff_allocated safe rightAllocated⟩, trivial⟩
+  have sorted : ConstraintsWellSorted store
+      [.effect (store.applyEff left) (store.applyEff right)] :=
+    ⟨⟨MStore.applyEff_wellSorted safe leftSorted,
+      MStore.applyEff_wellSorted safe rightSorted⟩, trivial⟩
+  have solves : ConstraintsRealized valuation
+      [.effect (store.applyEff left) (store.applyEff right)] := by
+    refine ⟨?_, trivial⟩
+    show (store.applyEff left).realize valuation =
+      (store.applyEff right).realize valuation
+    rw [MStore.Models.realize_applyEff models left,
+      MStore.Models.realize_applyEff models right]
+    exact unifies
+  exact unifyLoop_complete le_rfl safe models resolved allocated sorted solves
 
+/-! ## Anchoring -/
+
+private theorem MStore.lt_of_getElem?_loc {store : MStore} {id : Nat} {entry : MEntry}
+    (h : store[id]? = some entry) : id < store.length := by
+  by_contra hlt
+  rw [List.getElem?_eq_none_iff.mpr (by omega)] at h
+  simp at h
+
+private theorem MStore.lookup_wellSorted {store : MStore} {safe : store.Safe} {outer : Nat}
+    {solution : InfTy} (lookup : store.lookup outer = some solution) :
+    solution.WellSorted store := by
+  obtain ⟨entry, hget, hsol⟩ := MStore.lookup_some_getElem? lookup
+  exact safe.solutionsSorted outer entry (.type solution) hget hsol
+
+private theorem MStore.lookupEff_wellSorted {store : MStore} {safe : store.Safe} {outer : Nat}
+    {solution : InfEff} (lookup : store.lookupEff outer = some solution) :
+    solution.WellSorted store := by
+  obtain ⟨entry, hget, hsol⟩ := MStore.lookupEff_some_getElem? lookup
+  exact safe.solutionsSorted outer entry (.effect solution) hget hsol
+
+private theorem MStore.sortOf_eq_type_of_canBind {store : MStore} {id : Nat} {ty : InfTy}
+    (guard : store.canBind id ty = true) : store.sortOf id = some .type := by
+  obtain ⟨entry, hentry, hsort, _, _, _⟩ := MStore.canBind_iff.mp guard
+  unfold MStore.sortOf
+  rw [hentry]
+  simp [hsort]
+
+private theorem MStore.sortOf_eq_effect_of_canBindEff {store : MStore} {id : Nat}
+    {effect : InfEff} (guard : store.canBindEff id effect = true) :
+    store.sortOf id = some .effect := by
+  obtain ⟨entry, hentry, hsort, _, _, _⟩ := MStore.canBindEff_iff.mp guard
+  unfold MStore.sortOf
+  rw [hentry]
+  simp [hsort]
+
+/-- Solving a type metavariable preserves anchoring. -/
+private theorem MStore.solve_anchored_of_canBind
+    {store : MStore} {id : Nat} {ty : InfTy} {start level : Nat}
+    (anchored : store.Anchored start level) (safe : store.Safe)
+    (tySorted : ty.WellSorted store) (guard : store.canBind id ty = true) :
+    (store.solve id ty).Anchored start level := by
+  obtain ⟨entry, hentry, hsort, hsolNone, hocc, hwf⟩ := MStore.canBind_iff.mp guard
+  have sortId : store.sortOf id = some .type := MStore.sortOf_eq_type_of_canBind guard
+  have allocated : id < store.length := MStore.lt_of_getElem?_loc hentry
+  have unsolved : store.lookup id = none := by simp [MStore.lookup, hentry, hsolNone]
+  have unsolvedEff : store.lookupEff id = none := by
+    simp [MStore.lookupEff, hentry, hsolNone]
+  have selfLookup : (store.solve id ty).lookup id = some ty :=
+    MStore.lookup_solve_self store id ty hentry
+  have selfSort : (store.solve id ty).sortOf id = some .type := by
+    rw [MStore.sortOf_solve]; exact sortId
+  constructor
+  · intro j hstart hjlen hlevel hlookup hsortj
+    have different : j ≠ id := by
+      intro same
+      rw [same] at hlookup
+      rw [selfLookup] at hlookup
+      exact nomatch hlookup
+    have jLen : j < store.length := by
+      rw [MStore.solve_length] at hjlen
+      exact hjlen
+    have jLookupNone : store.lookup j = none := by
+      cases h : store.lookup j with
+      | none => rfl
+      | some value =>
+          rw [MStore.lookup_solve_of_ne store id j ty different, h] at hlookup
+          exact nomatch hlookup
+    have jLevel : (store.solve id ty).levelOf j ≤ level := hlevel
+    rw [MStore.levelOf_solve] at jLevel
+    simp only [different, if_false] at jLevel
+    have sortJ : (store.solve id ty).sortOf j = some .type := hsortj
+    have sortJOld : store.sortOf j = some .type := by
+      rw [← MStore.sortOf_solve]; exact hsortj
+    have oldType : ∀ {outer : Nat} {solution : InfTy}, outer < start →
+        store.lookup outer = some solution → j ∈ solution.vars →
+        (∃ outer' ty', outer' < start ∧
+          (store.solve id ty).lookup outer' = some ty' ∧ j ∈ ty'.typeVars) ∨
+        (∃ outer' e', outer' < start ∧
+          (store.solve id ty).lookupEff outer' = some e' ∧ j ∈ e'.typeVars) := by
+      intro outer solution outerLt outerLookup jMem
+      have outerNe : outer ≠ id := by
+        intro same; subst outer; rw [outerLookup] at unsolved; exact nomatch unsolved
+      have newLookup : (store.solve id ty).lookup outer =
+          some (solution.substVar id ty) := by
+        rw [MStore.lookup_solve_of_ne store id outer ty outerNe]
+        simp [outerLookup]
+      have newSorted : (solution.substVar id ty).WellSorted (store.solve id ty) :=
+        Ty.WellSorted.substVar (MStore.lookup_wellSorted (safe := safe) outerLookup) tySorted
+      have newMember : j ∈ (solution.substVar id ty).vars :=
+        Ty.mem_vars_substVar_of_mem_of_ne jMem different
+      exact Or.inl ⟨outer, solution.substVar id ty, outerLt, newLookup,
+        Ty.mem_typeVars_of_mem_vars newSorted sortJ newMember⟩
+    have oldEff : ∀ {outer : Nat} {e : InfEff}, outer < start →
+        store.lookupEff outer = some e → j ∈ e.vars →
+        (∃ outer' ty', outer' < start ∧
+          (store.solve id ty).lookup outer' = some ty' ∧ j ∈ ty'.typeVars) ∨
+        (∃ outer' e', outer' < start ∧
+          (store.solve id ty).lookupEff outer' = some e' ∧ j ∈ e'.typeVars) := by
+      intro outer e outerLt outerLookup jMem
+      have outerNe : outer ≠ id := by
+        intro same; subst outer; rw [outerLookup] at unsolvedEff; exact nomatch unsolvedEff
+      have newLookup : (store.solve id ty).lookupEff outer =
+          some (e.subst (substVarSubst id ty)) := by
+        rw [MStore.lookupEff_solve_of_ne store id outer ty outerNe]
+        simp [outerLookup]
+      have newSorted : (e.subst (substVarSubst id ty)).WellSorted (store.solve id ty) :=
+        Eff.WellSorted.substVar (MStore.lookupEff_wellSorted (safe := safe) outerLookup) tySorted
+      have newMember : j ∈ (e.subst (substVarSubst id ty)).vars :=
+        Eff.mem_vars_substVar_of_mem_of_ne jMem different
+      exact Or.inr ⟨outer, e.subst (substVarSubst id ty), outerLt, newLookup,
+        Eff.mem_typeVars_of_mem_vars newSorted sortJ newMember⟩
+    have replaceType : ∀ {outer : Nat} {solution : InfTy}, outer < start →
+        store.lookup outer = some solution → id ∈ solution.typeVars → j ∈ ty.vars →
+        (∃ outer' ty', outer' < start ∧
+          (store.solve id ty).lookup outer' = some ty' ∧ j ∈ ty'.typeVars) ∨
+        (∃ outer' e', outer' < start ∧
+          (store.solve id ty).lookupEff outer' = some e' ∧ j ∈ e'.typeVars) := by
+      intro outer solution outerLt outerLookup idMem jMem
+      have outerNe : outer ≠ id := by
+        intro same; subst outer; rw [outerLookup] at unsolved; exact nomatch unsolved
+      have newLookup : (store.solve id ty).lookup outer =
+          some (solution.substVar id ty) := by
+        rw [MStore.lookup_solve_of_ne store id outer ty outerNe]
+        simp [outerLookup]
+      have newSorted : (solution.substVar id ty).WellSorted (store.solve id ty) :=
+        Ty.WellSorted.substVar (MStore.lookup_wellSorted (safe := safe) outerLookup) tySorted
+      have newMember : j ∈ (solution.substVar id ty).vars :=
+        Ty.mem_vars_substVar_of_mem_typeVars_replacement idMem jMem
+      exact Or.inl ⟨outer, solution.substVar id ty, outerLt, newLookup,
+        Ty.mem_typeVars_of_mem_vars newSorted sortJ newMember⟩
+    have replaceEff : ∀ {outer : Nat} {e : InfEff}, outer < start →
+        store.lookupEff outer = some e → id ∈ e.typeVars → j ∈ ty.vars →
+        (∃ outer' ty', outer' < start ∧
+          (store.solve id ty).lookup outer' = some ty' ∧ j ∈ ty'.typeVars) ∨
+        (∃ outer' e', outer' < start ∧
+          (store.solve id ty).lookupEff outer' = some e' ∧ j ∈ e'.typeVars) := by
+      intro outer e outerLt outerLookup idMem jMem
+      have outerNe : outer ≠ id := by
+        intro same; subst outer; rw [outerLookup] at unsolvedEff; exact nomatch unsolvedEff
+      have newLookup : (store.solve id ty).lookupEff outer =
+          some (e.subst (substVarSubst id ty)) := by
+        rw [MStore.lookupEff_solve_of_ne store id outer ty outerNe]
+        simp [outerLookup]
+      have newSorted : (e.subst (substVarSubst id ty)).WellSorted (store.solve id ty) :=
+        Eff.WellSorted.substVar (MStore.lookupEff_wellSorted (safe := safe) outerLookup) tySorted
+      have newMember : j ∈ (e.subst (substVarSubst id ty)).vars :=
+        Eff.mem_vars_substVar_of_mem_typeVars_replacement idMem jMem
+      exact Or.inr ⟨outer, e.subst (substVarSubst id ty), outerLt, newLookup,
+        Eff.mem_typeVars_of_mem_vars newSorted sortJ newMember⟩
+    by_cases jMem : j ∈ ty.vars
+    · by_cases oldLevel : store.levelOf j ≤ level
+      · rcases anchored.1 j hstart jLen oldLevel jLookupNone sortJOld with
+          ⟨outer, solution, outerLt, outerLookup, jMemSolution⟩ |
+          ⟨outer, e, outerLt, outerLookup, jMemSolution⟩
+        · exact oldType outerLt outerLookup (Ty.mem_vars_of_mem_typeVars jMemSolution)
+        · exact oldEff outerLt outerLookup (Eff.mem_vars_of_mem_typeVars jMemSolution)
+      · have jLevelLe : min (store.levelOf j) (store.levelOf id) ≤ level := by
+          simpa [jMem] using jLevel
+        have idLevel : store.levelOf id ≤ level := by
+          by_contra notLevel
+          have minEq : min (store.levelOf j) (store.levelOf id) = store.levelOf j :=
+            Nat.min_eq_left (by omega)
+          rw [minEq] at jLevelLe
+          omega
+        by_cases idBelow : id < start
+        · have tySorted' : ty.WellSorted (store.solve id ty) := Ty.WellSorted.solve tySorted
+          exact Or.inl ⟨id, ty, idBelow, selfLookup,
+            Ty.mem_typeVars_of_mem_vars tySorted' sortJ jMem⟩
+        · rcases anchored.1 id (by omega) allocated idLevel unsolved sortId with
+            ⟨outer, solution, outerLt, outerLookup, idMem⟩ |
+            ⟨outer, e, outerLt, outerLookup, idMem⟩
+          · exact replaceType outerLt outerLookup idMem jMem
+          · exact replaceEff outerLt outerLookup idMem jMem
+    · have oldLevel : store.levelOf j ≤ level := by simpa [jMem] using jLevel
+      rcases anchored.1 j hstart jLen oldLevel jLookupNone sortJOld with
+        ⟨outer, solution, outerLt, outerLookup, jMemSolution⟩ |
+        ⟨outer, e, outerLt, outerLookup, jMemSolution⟩
+      · exact oldType outerLt outerLookup (Ty.mem_vars_of_mem_typeVars jMemSolution)
+      · exact oldEff outerLt outerLookup (Eff.mem_vars_of_mem_typeVars jMemSolution)
+  · intro j hstart hjlen hlevel hlookup hsortj
+    have different : j ≠ id := by
+      intro same
+      have h : store.sortOf j = some .effect := by
+        rw [← MStore.sortOf_solve]; exact hsortj
+      rw [same] at h
+      rw [sortId] at h
+      cases h
+    have jLen : j < store.length := by
+      rw [MStore.solve_length] at hjlen
+      exact hjlen
+    have jLookupNone : store.lookupEff j = none := by
+      cases h : store.lookupEff j with
+      | none => rfl
+      | some value =>
+          rw [MStore.lookupEff_solve_of_ne store id j ty different, h] at hlookup
+          exact nomatch hlookup
+    have jLevel : (store.solve id ty).levelOf j ≤ level := hlevel
+    rw [MStore.levelOf_solve] at jLevel
+    simp only [different, if_false] at jLevel
+    have sortJ : (store.solve id ty).sortOf j = some .effect := hsortj
+    have sortJOld : store.sortOf j = some .effect := by
+      rw [← MStore.sortOf_solve]; exact hsortj
+    have oldType : ∀ {outer : Nat} {solution : InfTy}, outer < start →
+        store.lookup outer = some solution → j ∈ solution.vars →
+        ∃ outer', (∃ ty', outer' < start ∧
+          (store.solve id ty).lookup outer' = some ty' ∧ j ∈ ty'.effectVars) ∨
+        (∃ e', outer' < start ∧
+          (store.solve id ty).lookupEff outer' = some e' ∧ j ∈ e'.effectVars) := by
+      intro outer solution outerLt outerLookup jMem
+      have outerNe : outer ≠ id := by
+        intro same; subst outer; rw [outerLookup] at unsolved; exact nomatch unsolved
+      have newLookup : (store.solve id ty).lookup outer =
+          some (solution.substVar id ty) := by
+        rw [MStore.lookup_solve_of_ne store id outer ty outerNe]
+        simp [outerLookup]
+      have newSorted : (solution.substVar id ty).WellSorted (store.solve id ty) :=
+        Ty.WellSorted.substVar (MStore.lookup_wellSorted (safe := safe) outerLookup) tySorted
+      have newMember : j ∈ (solution.substVar id ty).vars :=
+        Ty.mem_vars_substVar_of_mem_of_ne jMem different
+      exact ⟨outer, Or.inl ⟨solution.substVar id ty, outerLt, newLookup,
+        Ty.mem_effectVars_of_mem_vars newSorted sortJ newMember⟩⟩
+    have oldEff : ∀ {outer : Nat} {e : InfEff}, outer < start →
+        store.lookupEff outer = some e → j ∈ e.vars →
+        ∃ outer', (∃ ty', outer' < start ∧
+          (store.solve id ty).lookup outer' = some ty' ∧ j ∈ ty'.effectVars) ∨
+        (∃ e', outer' < start ∧
+          (store.solve id ty).lookupEff outer' = some e' ∧ j ∈ e'.effectVars) := by
+      intro outer e outerLt outerLookup jMem
+      have outerNe : outer ≠ id := by
+        intro same; subst outer; rw [outerLookup] at unsolvedEff; exact nomatch unsolvedEff
+      have newLookup : (store.solve id ty).lookupEff outer =
+          some (e.subst (substVarSubst id ty)) := by
+        rw [MStore.lookupEff_solve_of_ne store id outer ty outerNe]
+        simp [outerLookup]
+      have newSorted : (e.subst (substVarSubst id ty)).WellSorted (store.solve id ty) :=
+        Eff.WellSorted.substVar (MStore.lookupEff_wellSorted (safe := safe) outerLookup) tySorted
+      have newMember : j ∈ (e.subst (substVarSubst id ty)).vars :=
+        Eff.mem_vars_substVar_of_mem_of_ne jMem different
+      exact ⟨outer, Or.inr ⟨e.subst (substVarSubst id ty), outerLt, newLookup,
+        Eff.mem_effectVars_of_mem_vars newSorted sortJ newMember⟩⟩
+    have replaceType : ∀ {outer : Nat} {solution : InfTy}, outer < start →
+        store.lookup outer = some solution → id ∈ solution.typeVars → j ∈ ty.vars →
+        ∃ outer', (∃ ty', outer' < start ∧
+          (store.solve id ty).lookup outer' = some ty' ∧ j ∈ ty'.effectVars) ∨
+        (∃ e', outer' < start ∧
+          (store.solve id ty).lookupEff outer' = some e' ∧ j ∈ e'.effectVars) := by
+      intro outer solution outerLt outerLookup idMem jMem
+      have outerNe : outer ≠ id := by
+        intro same; subst outer; rw [outerLookup] at unsolved; exact nomatch unsolved
+      have newLookup : (store.solve id ty).lookup outer =
+          some (solution.substVar id ty) := by
+        rw [MStore.lookup_solve_of_ne store id outer ty outerNe]
+        simp [outerLookup]
+      have newSorted : (solution.substVar id ty).WellSorted (store.solve id ty) :=
+        Ty.WellSorted.substVar (MStore.lookup_wellSorted (safe := safe) outerLookup) tySorted
+      have newMember : j ∈ (solution.substVar id ty).vars :=
+        Ty.mem_vars_substVar_of_mem_typeVars_replacement idMem jMem
+      exact ⟨outer, Or.inl ⟨solution.substVar id ty, outerLt, newLookup,
+        Ty.mem_effectVars_of_mem_vars newSorted sortJ newMember⟩⟩
+    have replaceEff : ∀ {outer : Nat} {e : InfEff}, outer < start →
+        store.lookupEff outer = some e → id ∈ e.typeVars → j ∈ ty.vars →
+        ∃ outer', (∃ ty', outer' < start ∧
+          (store.solve id ty).lookup outer' = some ty' ∧ j ∈ ty'.effectVars) ∨
+        (∃ e', outer' < start ∧
+          (store.solve id ty).lookupEff outer' = some e' ∧ j ∈ e'.effectVars) := by
+      intro outer e outerLt outerLookup idMem jMem
+      have outerNe : outer ≠ id := by
+        intro same; subst outer; rw [outerLookup] at unsolvedEff; exact nomatch unsolvedEff
+      have newLookup : (store.solve id ty).lookupEff outer =
+          some (e.subst (substVarSubst id ty)) := by
+        rw [MStore.lookupEff_solve_of_ne store id outer ty outerNe]
+        simp [outerLookup]
+      have newSorted : (e.subst (substVarSubst id ty)).WellSorted (store.solve id ty) :=
+        Eff.WellSorted.substVar (MStore.lookupEff_wellSorted (safe := safe) outerLookup) tySorted
+      have newMember : j ∈ (e.subst (substVarSubst id ty)).vars :=
+        Eff.mem_vars_substVar_of_mem_typeVars_replacement idMem jMem
+      exact ⟨outer, Or.inr ⟨e.subst (substVarSubst id ty), outerLt, newLookup,
+        Eff.mem_effectVars_of_mem_vars newSorted sortJ newMember⟩⟩
+    by_cases jMem : j ∈ ty.vars
+    · by_cases oldLevel : store.levelOf j ≤ level
+      · obtain ⟨outer, htype | heff⟩ :=
+          anchored.2 j hstart jLen oldLevel jLookupNone sortJOld
+        · obtain ⟨ty', outerLt, outerLookup, jMemSolution⟩ := htype
+          exact oldType outerLt outerLookup (Ty.mem_vars_of_mem_effectVars jMemSolution)
+        · obtain ⟨e, outerLt, outerLookup, jMemSolution⟩ := heff
+          exact oldEff outerLt outerLookup (Eff.mem_vars_of_mem_effectVars jMemSolution)
+      · have jLevelLe : min (store.levelOf j) (store.levelOf id) ≤ level := by
+          simpa [jMem] using jLevel
+        have idLevel : store.levelOf id ≤ level := by
+          by_contra notLevel
+          have minEq : min (store.levelOf j) (store.levelOf id) = store.levelOf j :=
+            Nat.min_eq_left (by omega)
+          rw [minEq] at jLevelLe
+          omega
+        by_cases idBelow : id < start
+        · have tySorted' : ty.WellSorted (store.solve id ty) := Ty.WellSorted.solve tySorted
+          exact ⟨id, Or.inl ⟨ty, idBelow, selfLookup,
+            Ty.mem_effectVars_of_mem_vars tySorted' sortJ jMem⟩⟩
+        · rcases anchored.1 id (by omega) allocated idLevel unsolved sortId with
+            ⟨outer, solution, outerLt, outerLookup, idMem⟩ |
+            ⟨outer, e, outerLt, outerLookup, idMem⟩
+          · exact replaceType outerLt outerLookup idMem jMem
+          · exact replaceEff outerLt outerLookup idMem jMem
+    · have oldLevel : store.levelOf j ≤ level := by simpa [jMem] using jLevel
+      obtain ⟨outer, htype | heff⟩ :=
+        anchored.2 j hstart jLen oldLevel jLookupNone sortJOld
+      · obtain ⟨ty', outerLt, outerLookup, jMemSolution⟩ := htype
+        exact oldType outerLt outerLookup (Ty.mem_vars_of_mem_effectVars jMemSolution)
+      · obtain ⟨e, outerLt, outerLookup, jMemSolution⟩ := heff
+        exact oldEff outerLt outerLookup (Eff.mem_vars_of_mem_effectVars jMemSolution)
+
+/-- Solving an effect metavariable preserves anchoring. -/
+private theorem MStore.solve_anchored_of_canBindEff
+    {store : MStore} {id : Nat} {effect : InfEff} {start level : Nat}
+    (anchored : store.Anchored start level) (safe : store.Safe)
+    (effectSorted : effect.WellSorted store) (guard : store.canBindEff id effect = true) :
+    (store.solveEff id effect).Anchored start level := by
+  obtain ⟨entry, hentry, hsort, hsolNone, hocc, hwf⟩ := MStore.canBindEff_iff.mp guard
+  have sortId : store.sortOf id = some .effect := MStore.sortOf_eq_effect_of_canBindEff guard
+  have allocated : id < store.length := MStore.lt_of_getElem?_loc hentry
+  have unsolved : store.lookup id = none := by simp [MStore.lookup, hentry, hsolNone]
+  have unsolvedEff : store.lookupEff id = none := by
+    simp [MStore.lookupEff, hentry, hsolNone]
+  have selfLookup : (store.solveEff id effect).lookupEff id = some effect :=
+    MStore.lookupEff_solveEff_self store id effect hentry
+  constructor
+  · intro j hstart hjlen hlevel hlookup hsortj
+    have different : j ≠ id := by
+      intro same
+      have h : store.sortOf j = some .type := by
+        rw [← MStore.sortOf_solveEff]; exact hsortj
+      rw [same] at h
+      rw [sortId] at h
+      cases h
+    have jLen : j < store.length := by
+      rw [MStore.solveEff_length] at hjlen
+      exact hjlen
+    have jLookupNone : store.lookup j = none := by
+      cases h : store.lookup j with
+      | none => rfl
+      | some value =>
+          rw [MStore.lookup_solveEff_of_ne store id j effect different, h] at hlookup
+          exact nomatch hlookup
+    have jLevel : (store.solveEff id effect).levelOf j ≤ level := hlevel
+    rw [MStore.levelOf_solveEff] at jLevel
+    simp only [different, if_false] at jLevel
+    have sortJ : (store.solveEff id effect).sortOf j = some .type := hsortj
+    have sortJOld : store.sortOf j = some .type := by
+      rw [← MStore.sortOf_solveEff]; exact hsortj
+    have oldType : ∀ {outer : Nat} {solution : InfTy}, outer < start →
+        store.lookup outer = some solution → j ∈ solution.vars →
+        (∃ outer' ty', outer' < start ∧
+          (store.solveEff id effect).lookup outer' = some ty' ∧ j ∈ ty'.typeVars) ∨
+        (∃ outer' e', outer' < start ∧
+          (store.solveEff id effect).lookupEff outer' = some e' ∧ j ∈ e'.typeVars) := by
+      intro outer solution outerLt outerLookup jMem
+      have outerNe : outer ≠ id := by
+        intro same; subst outer; rw [outerLookup] at unsolved; exact nomatch unsolved
+      have newLookup : (store.solveEff id effect).lookup outer =
+          some (solution.substEffVar id effect) := by
+        rw [MStore.lookup_solveEff_of_ne store id outer effect outerNe]
+        simp [outerLookup]
+      have newSorted : (solution.substEffVar id effect).WellSorted (store.solveEff id effect) :=
+        Ty.WellSorted.substEffVar (MStore.lookup_wellSorted (safe := safe) outerLookup) effectSorted
+      have newMember : j ∈ (solution.substEffVar id effect).vars :=
+        Ty.mem_vars_substEffVar_of_mem_of_ne jMem different
+      exact Or.inl ⟨outer, solution.substEffVar id effect, outerLt, newLookup,
+        Ty.mem_typeVars_of_mem_vars newSorted sortJ newMember⟩
+    have oldEff : ∀ {outer : Nat} {e : InfEff}, outer < start →
+        store.lookupEff outer = some e → j ∈ e.vars →
+        (∃ outer' ty', outer' < start ∧
+          (store.solveEff id effect).lookup outer' = some ty' ∧ j ∈ ty'.typeVars) ∨
+        (∃ outer' e', outer' < start ∧
+          (store.solveEff id effect).lookupEff outer' = some e' ∧ j ∈ e'.typeVars) := by
+      intro outer e outerLt outerLookup jMem
+      have outerNe : outer ≠ id := by
+        intro same; subst outer; rw [outerLookup] at unsolvedEff; exact nomatch unsolvedEff
+      have newLookup : (store.solveEff id effect).lookupEff outer =
+          some (e.subst (substEffVarSubst id effect)) := by
+        rw [MStore.lookupEff_solveEff_of_ne store id outer effect outerNe]
+        simp [outerLookup]
+      have newSorted : (e.subst (substEffVarSubst id effect)).WellSorted
+          (store.solveEff id effect) :=
+        Eff.WellSorted.substEffVar (MStore.lookupEff_wellSorted (safe := safe) outerLookup) effectSorted
+      have newMember : j ∈ (e.subst (substEffVarSubst id effect)).vars :=
+        Eff.mem_vars_substEffVar_of_mem_of_ne jMem different
+      exact Or.inr ⟨outer, e.subst (substEffVarSubst id effect), outerLt, newLookup,
+        Eff.mem_typeVars_of_mem_vars newSorted sortJ newMember⟩
+    have replaceType : ∀ {outer : Nat} {solution : InfTy}, outer < start →
+        store.lookup outer = some solution → id ∈ solution.effectVars → j ∈ effect.vars →
+        (∃ outer' ty', outer' < start ∧
+          (store.solveEff id effect).lookup outer' = some ty' ∧ j ∈ ty'.typeVars) ∨
+        (∃ outer' e', outer' < start ∧
+          (store.solveEff id effect).lookupEff outer' = some e' ∧ j ∈ e'.typeVars) := by
+      intro outer solution outerLt outerLookup idMem jMem
+      have outerNe : outer ≠ id := by
+        intro same; subst outer; rw [outerLookup] at unsolved; exact nomatch unsolved
+      have newLookup : (store.solveEff id effect).lookup outer =
+          some (solution.substEffVar id effect) := by
+        rw [MStore.lookup_solveEff_of_ne store id outer effect outerNe]
+        simp [outerLookup]
+      have newSorted : (solution.substEffVar id effect).WellSorted (store.solveEff id effect) :=
+        Ty.WellSorted.substEffVar (MStore.lookup_wellSorted (safe := safe) outerLookup) effectSorted
+      have newMember : j ∈ (solution.substEffVar id effect).vars :=
+        Ty.mem_vars_substEffVar_of_mem_effectVars_replacement idMem jMem
+      exact Or.inl ⟨outer, solution.substEffVar id effect, outerLt, newLookup,
+        Ty.mem_typeVars_of_mem_vars newSorted sortJ newMember⟩
+    have replaceEff : ∀ {outer : Nat} {e : InfEff}, outer < start →
+        store.lookupEff outer = some e → id ∈ e.effectVars → j ∈ effect.vars →
+        (∃ outer' ty', outer' < start ∧
+          (store.solveEff id effect).lookup outer' = some ty' ∧ j ∈ ty'.typeVars) ∨
+        (∃ outer' e', outer' < start ∧
+          (store.solveEff id effect).lookupEff outer' = some e' ∧ j ∈ e'.typeVars) := by
+      intro outer e outerLt outerLookup idMem jMem
+      have outerNe : outer ≠ id := by
+        intro same; subst outer; rw [outerLookup] at unsolvedEff; exact nomatch unsolvedEff
+      have newLookup : (store.solveEff id effect).lookupEff outer =
+          some (e.subst (substEffVarSubst id effect)) := by
+        rw [MStore.lookupEff_solveEff_of_ne store id outer effect outerNe]
+        simp [outerLookup]
+      have newSorted : (e.subst (substEffVarSubst id effect)).WellSorted
+          (store.solveEff id effect) :=
+        Eff.WellSorted.substEffVar (MStore.lookupEff_wellSorted (safe := safe) outerLookup) effectSorted
+      have newMember : j ∈ (e.subst (substEffVarSubst id effect)).vars :=
+        Eff.mem_vars_substEffVar_of_mem_effectVars_replacement idMem jMem
+      exact Or.inr ⟨outer, e.subst (substEffVarSubst id effect), outerLt, newLookup,
+        Eff.mem_typeVars_of_mem_vars newSorted sortJ newMember⟩
+    by_cases jMem : j ∈ effect.vars
+    · by_cases oldLevel : store.levelOf j ≤ level
+      · rcases anchored.1 j hstart jLen oldLevel jLookupNone sortJOld with
+          ⟨outer, solution, outerLt, outerLookup, jMemSolution⟩ |
+          ⟨outer, e, outerLt, outerLookup, jMemSolution⟩
+        · exact oldType outerLt outerLookup (Ty.mem_vars_of_mem_typeVars jMemSolution)
+        · exact oldEff outerLt outerLookup (Eff.mem_vars_of_mem_typeVars jMemSolution)
+      · have jLevelLe : min (store.levelOf j) (store.levelOf id) ≤ level := by
+          simpa [jMem] using jLevel
+        have idLevel : store.levelOf id ≤ level := by
+          by_contra notLevel
+          have minEq : min (store.levelOf j) (store.levelOf id) = store.levelOf j :=
+            Nat.min_eq_left (by omega)
+          rw [minEq] at jLevelLe
+          omega
+        by_cases idBelow : id < start
+        · have effectSorted' : effect.WellSorted (store.solveEff id effect) :=
+            Eff.WellSorted.solveEff effectSorted
+          exact Or.inr ⟨id, effect, idBelow, selfLookup,
+            Eff.mem_typeVars_of_mem_vars effectSorted' sortJ jMem⟩
+        · obtain ⟨outer, htype | heff⟩ :=
+            anchored.2 id (by omega) allocated idLevel unsolvedEff sortId
+          · obtain ⟨solution, outerLt, outerLookup, idMem⟩ := htype
+            exact replaceType outerLt outerLookup idMem jMem
+          · obtain ⟨e, outerLt, outerLookup, idMem⟩ := heff
+            exact replaceEff outerLt outerLookup idMem jMem
+    · have oldLevel : store.levelOf j ≤ level := by simpa [jMem] using jLevel
+      rcases anchored.1 j hstart jLen oldLevel jLookupNone sortJOld with
+        ⟨outer, solution, outerLt, outerLookup, jMemSolution⟩ |
+        ⟨outer, e, outerLt, outerLookup, jMemSolution⟩
+      · exact oldType outerLt outerLookup (Ty.mem_vars_of_mem_typeVars jMemSolution)
+      · exact oldEff outerLt outerLookup (Eff.mem_vars_of_mem_typeVars jMemSolution)
+  · intro j hstart hjlen hlevel hlookup hsortj
+    have different : j ≠ id := by
+      intro same
+      rw [same] at hlookup
+      rw [MStore.lookupEff_solveEff_self store id effect hentry] at hlookup
+      exact nomatch hlookup
+    have jLen : j < store.length := by
+      rw [MStore.solveEff_length] at hjlen
+      exact hjlen
+    have jLookupNone : store.lookupEff j = none := by
+      cases h : store.lookupEff j with
+      | none => rfl
+      | some value =>
+          rw [MStore.lookupEff_solveEff_of_ne store id j effect different, h] at hlookup
+          exact nomatch hlookup
+    have jLevel : (store.solveEff id effect).levelOf j ≤ level := hlevel
+    rw [MStore.levelOf_solveEff] at jLevel
+    simp only [different, if_false] at jLevel
+    have sortJ : (store.solveEff id effect).sortOf j = some .effect := hsortj
+    have sortJOld : store.sortOf j = some .effect := by
+      rw [← MStore.sortOf_solveEff]; exact hsortj
+    have oldType : ∀ {outer : Nat} {solution : InfTy}, outer < start →
+        store.lookup outer = some solution → j ∈ solution.vars →
+        ∃ outer', (∃ ty', outer' < start ∧
+          (store.solveEff id effect).lookup outer' = some ty' ∧ j ∈ ty'.effectVars) ∨
+        (∃ e', outer' < start ∧
+          (store.solveEff id effect).lookupEff outer' = some e' ∧ j ∈ e'.effectVars) := by
+      intro outer solution outerLt outerLookup jMem
+      have outerNe : outer ≠ id := by
+        intro same; subst outer; rw [outerLookup] at unsolved; exact nomatch unsolved
+      have newLookup : (store.solveEff id effect).lookup outer =
+          some (solution.substEffVar id effect) := by
+        rw [MStore.lookup_solveEff_of_ne store id outer effect outerNe]
+        simp [outerLookup]
+      have newSorted : (solution.substEffVar id effect).WellSorted (store.solveEff id effect) :=
+        Ty.WellSorted.substEffVar (MStore.lookup_wellSorted (safe := safe) outerLookup) effectSorted
+      have newMember : j ∈ (solution.substEffVar id effect).vars :=
+        Ty.mem_vars_substEffVar_of_mem_of_ne jMem different
+      exact ⟨outer, Or.inl ⟨solution.substEffVar id effect, outerLt, newLookup,
+        Ty.mem_effectVars_of_mem_vars newSorted sortJ newMember⟩⟩
+    have oldEff : ∀ {outer : Nat} {e : InfEff}, outer < start →
+        store.lookupEff outer = some e → j ∈ e.vars →
+        ∃ outer', (∃ ty', outer' < start ∧
+          (store.solveEff id effect).lookup outer' = some ty' ∧ j ∈ ty'.effectVars) ∨
+        (∃ e', outer' < start ∧
+          (store.solveEff id effect).lookupEff outer' = some e' ∧ j ∈ e'.effectVars) := by
+      intro outer e outerLt outerLookup jMem
+      have outerNe : outer ≠ id := by
+        intro same; subst outer; rw [outerLookup] at unsolvedEff; exact nomatch unsolvedEff
+      have newLookup : (store.solveEff id effect).lookupEff outer =
+          some (e.subst (substEffVarSubst id effect)) := by
+        rw [MStore.lookupEff_solveEff_of_ne store id outer effect outerNe]
+        simp [outerLookup]
+      have newSorted : (e.subst (substEffVarSubst id effect)).WellSorted
+          (store.solveEff id effect) :=
+        Eff.WellSorted.substEffVar (MStore.lookupEff_wellSorted (safe := safe) outerLookup) effectSorted
+      have newMember : j ∈ (e.subst (substEffVarSubst id effect)).vars :=
+        Eff.mem_vars_substEffVar_of_mem_of_ne jMem different
+      exact ⟨outer, Or.inr ⟨e.subst (substEffVarSubst id effect), outerLt, newLookup,
+        Eff.mem_effectVars_of_mem_vars newSorted sortJ newMember⟩⟩
+    have replaceType : ∀ {outer : Nat} {solution : InfTy}, outer < start →
+        store.lookup outer = some solution → id ∈ solution.effectVars → j ∈ effect.vars →
+        ∃ outer', (∃ ty', outer' < start ∧
+          (store.solveEff id effect).lookup outer' = some ty' ∧ j ∈ ty'.effectVars) ∨
+        (∃ e', outer' < start ∧
+          (store.solveEff id effect).lookupEff outer' = some e' ∧ j ∈ e'.effectVars) := by
+      intro outer solution outerLt outerLookup idMem jMem
+      have outerNe : outer ≠ id := by
+        intro same; subst outer; rw [outerLookup] at unsolved; exact nomatch unsolved
+      have newLookup : (store.solveEff id effect).lookup outer =
+          some (solution.substEffVar id effect) := by
+        rw [MStore.lookup_solveEff_of_ne store id outer effect outerNe]
+        simp [outerLookup]
+      have newSorted : (solution.substEffVar id effect).WellSorted (store.solveEff id effect) :=
+        Ty.WellSorted.substEffVar (MStore.lookup_wellSorted (safe := safe) outerLookup) effectSorted
+      have newMember : j ∈ (solution.substEffVar id effect).vars :=
+        Ty.mem_vars_substEffVar_of_mem_effectVars_replacement idMem jMem
+      exact ⟨outer, Or.inl ⟨solution.substEffVar id effect, outerLt, newLookup,
+        Ty.mem_effectVars_of_mem_vars newSorted sortJ newMember⟩⟩
+    have replaceEff : ∀ {outer : Nat} {e : InfEff}, outer < start →
+        store.lookupEff outer = some e → id ∈ e.effectVars → j ∈ effect.vars →
+        ∃ outer', (∃ ty', outer' < start ∧
+          (store.solveEff id effect).lookup outer' = some ty' ∧ j ∈ ty'.effectVars) ∨
+        (∃ e', outer' < start ∧
+          (store.solveEff id effect).lookupEff outer' = some e' ∧ j ∈ e'.effectVars) := by
+      intro outer e outerLt outerLookup idMem jMem
+      have outerNe : outer ≠ id := by
+        intro same; subst outer; rw [outerLookup] at unsolvedEff; exact nomatch unsolvedEff
+      have newLookup : (store.solveEff id effect).lookupEff outer =
+          some (e.subst (substEffVarSubst id effect)) := by
+        rw [MStore.lookupEff_solveEff_of_ne store id outer effect outerNe]
+        simp [outerLookup]
+      have newSorted : (e.subst (substEffVarSubst id effect)).WellSorted
+          (store.solveEff id effect) :=
+        Eff.WellSorted.substEffVar (MStore.lookupEff_wellSorted (safe := safe) outerLookup) effectSorted
+      have newMember : j ∈ (e.subst (substEffVarSubst id effect)).vars :=
+        Eff.mem_vars_substEffVar_of_mem_effectVars_replacement idMem jMem
+      exact ⟨outer, Or.inr ⟨e.subst (substEffVarSubst id effect), outerLt, newLookup,
+        Eff.mem_effectVars_of_mem_vars newSorted sortJ newMember⟩⟩
+    by_cases jMem : j ∈ effect.vars
+    · by_cases oldLevel : store.levelOf j ≤ level
+      · obtain ⟨outer, htype | heff⟩ :=
+          anchored.2 j hstart jLen oldLevel jLookupNone sortJOld
+        · obtain ⟨ty', outerLt, outerLookup, jMemSolution⟩ := htype
+          exact oldType outerLt outerLookup (Ty.mem_vars_of_mem_effectVars jMemSolution)
+        · obtain ⟨e, outerLt, outerLookup, jMemSolution⟩ := heff
+          exact oldEff outerLt outerLookup (Eff.mem_vars_of_mem_effectVars jMemSolution)
+      · have jLevelLe : min (store.levelOf j) (store.levelOf id) ≤ level := by
+          simpa [jMem] using jLevel
+        have idLevel : store.levelOf id ≤ level := by
+          by_contra notLevel
+          have minEq : min (store.levelOf j) (store.levelOf id) = store.levelOf j :=
+            Nat.min_eq_left (by omega)
+          rw [minEq] at jLevelLe
+          omega
+        by_cases idBelow : id < start
+        · have effectSorted' : effect.WellSorted (store.solveEff id effect) :=
+            Eff.WellSorted.solveEff effectSorted
+          exact ⟨id, Or.inr ⟨effect, idBelow, selfLookup,
+            Eff.mem_effectVars_of_mem_vars effectSorted' sortJ jMem⟩⟩
+        · obtain ⟨outer, htype | heff⟩ :=
+            anchored.2 id (by omega) allocated idLevel unsolvedEff sortId
+          · obtain ⟨solution, outerLt, outerLookup, idMem⟩ := htype
+            exact replaceType outerLt outerLookup idMem jMem
+          · obtain ⟨e, outerLt, outerLookup, idMem⟩ := heff
+            exact replaceEff outerLt outerLookup idMem jMem
+    · have oldLevel : store.levelOf j ≤ level := by simpa [jMem] using jLevel
+      obtain ⟨outer, htype | heff⟩ :=
+        anchored.2 j hstart jLen oldLevel jLookupNone sortJOld
+      · obtain ⟨ty', outerLt, outerLookup, jMemSolution⟩ := htype
+        exact oldType outerLt outerLookup (Ty.mem_vars_of_mem_effectVars jMemSolution)
+      · obtain ⟨e, outerLt, outerLookup, jMemSolution⟩ := heff
+        exact oldEff outerLt outerLookup (Eff.mem_vars_of_mem_effectVars jMemSolution)
+
+private theorem unifyPhase_finished_anchored {store result : MStore} {fuel : Nat}
+    {constraints : List Constraint} {start level : Nat}
+    (anchored : store.Anchored start level) (safe : store.Safe)
+    (sorted : ConstraintsWellSorted store constraints)
+    (run : unifyPhase store fuel constraints = .finished result) :
+    result.Anchored start level := by
+  induction fuel generalizing constraints with
+  | zero =>
+      cases constraints with
+      | nil =>
+          simp only [unifyPhase, UnifyPhase.finished.injEq] at run
+          subst run
+          exact anchored
+      | cons constraint rest => simp [unifyPhase] at run
+  | succ fuel ih =>
+      cases constraints with
+      | nil =>
+          simp only [unifyPhase, UnifyPhase.finished.injEq] at run
+          subst run
+          exact anchored
+      | cons constraint rest =>
+          cases constraint with
+          | type left right =>
+              rw [unifyPhase_cons_type_eq] at run
+              by_cases equal : left = right
+              · rw [if_pos equal] at run
+                exact ih sorted.2 run
+              · rw [if_neg equal] at run
+                cases left <;> cases right <;> simp only [] at run
+                all_goals first
+                  | (exact ih (ConstraintsWellSorted.type_arrow_forward sorted) run)
+                  | (exact ih (ConstraintsWellSorted.type_app_forward sorted) run)
+                  | (split at run <;> first
+                      | (exact ih (ConstraintsWellSorted.type_arrow_forward sorted) run)
+                      | (cases run))
+                  | (cases run)
+          | effect left right =>
+              rw [unifyPhase_cons_effect_eq] at run
+              by_cases equal : left = right
+              · rw [if_pos equal] at run
+                exact ih sorted.2 run
+              · rw [if_neg equal] at run
+                cases left <;> cases right <;> simp only [] at run
+                all_goals first
+                  | (exact ih (ConstraintsWellSorted.effect_reads_forward sorted) run)
+                  | (split at run <;> first
+                      | (exact ih (ConstraintsWellSorted.effect_reads_forward sorted) run)
+                      | (cases run))
+                  | (cases run)
+
+private theorem unifyPhase_bound_anchored {store result : MStore} {fuel : Nat}
+    {constraints rest : List Constraint} {start level : Nat}
+    (anchored : store.Anchored start level) (safe : store.Safe)
+    (sorted : ConstraintsWellSorted store constraints)
+    (run : unifyPhase store fuel constraints = .bound result rest) :
+    result.Anchored start level := by
+  induction fuel generalizing constraints with
+  | zero =>
+      cases constraints with
+      | nil => simp [unifyPhase] at run
+      | cons constraint rest => simp [unifyPhase] at run
+  | succ fuel ih =>
+      cases constraints with
+      | nil => simp [unifyPhase] at run
+      | cons constraint rest =>
+          cases constraint with
+          | type left right =>
+              rw [unifyPhase_cons_type_eq] at run
+              by_cases equal : left = right
+              · rw [if_pos equal] at run
+                exact ih sorted.2 run
+              · rw [if_neg equal] at run
+                cases left <;> cases right <;> simp only [] at run
+                all_goals first
+                  | (exact ih (ConstraintsWellSorted.type_arrow_forward sorted) run)
+                  | (exact ih (ConstraintsWellSorted.type_app_forward sorted) run)
+                  | (obtain ⟨guard, resultEq, _⟩ := bound_guard_data_type run
+                     subst resultEq
+                     exact MStore.solve_anchored_of_canBind anchored safe sorted.1.2 guard)
+                  | (obtain ⟨guard, resultEq, _⟩ := bound_guard_data_type run
+                     subst resultEq
+                     exact MStore.solve_anchored_of_canBind anchored safe sorted.1.1 guard)
+                  | (split at run <;> first
+                      | (exact ih (ConstraintsWellSorted.type_arrow_forward sorted) run)
+                      | (cases run))
+                  | (cases run)
+          | effect left right =>
+              rw [unifyPhase_cons_effect_eq] at run
+              by_cases equal : left = right
+              · rw [if_pos equal] at run
+                exact ih sorted.2 run
+              · rw [if_neg equal] at run
+                cases left <;> cases right <;> simp only [] at run
+                all_goals first
+                  | (exact ih (ConstraintsWellSorted.effect_reads_forward sorted) run)
+                  | (obtain ⟨guard, resultEq, _⟩ := bound_guard_data_eff run
+                     subst resultEq
+                     exact MStore.solve_anchored_of_canBindEff anchored safe sorted.1.2 guard)
+                  | (obtain ⟨guard, resultEq, _⟩ := bound_guard_data_eff run
+                     subst resultEq
+                     exact MStore.solve_anchored_of_canBindEff anchored safe sorted.1.1 guard)
+                  | (split at run <;> first
+                      | (exact ih (ConstraintsWellSorted.effect_reads_forward sorted) run)
+                      | (cases run))
+                  | (cases run)
+
+private theorem unifyLoop_anchored {fuel : Nat} {store result : MStore}
+    {constraints : List Constraint} {start level : Nat}
+    (anchored : store.Anchored start level) (safe : store.Safe)
+    (allocated : ConstraintsAllocated store constraints)
+    (resolved : ConstraintsResolved store constraints)
+    (sorted : ConstraintsWellSorted store constraints)
+    (run : unifyLoop fuel store constraints = .ok result) :
+    result.Anchored start level :=
+  unifyLoop_induction
+    (P := fun store constraints result =>
+      store.Anchored start level → store.Safe →
+        ConstraintsAllocated store constraints → ConstraintsResolved store constraints →
+        ConstraintsWellSorted store constraints → result.Anchored start level)
+    (finished := fun finishedRun h hsafe _ _ hsorted =>
+      unifyPhase_finished_anchored h hsafe hsorted finishedRun)
+    (bound := fun boundRun ih h hsafe halloc hres hsorted =>
+      let hsafe' := unifyPhase_bound_safe hsafe halloc hres hsorted boundRun
+      ih (unifyPhase_bound_anchored h hsafe hsorted boundRun)
+        hsafe'.1 hsafe'.2.1 hsafe'.2.2.1 hsafe'.2.2.2)
+    run anchored safe allocated resolved sorted
+
+/-- Unification preserves anchoring. -/
 theorem MStore.unify_anchored {store result : MStore} {left right : InfTy}
     {start level : Nat} (anchored : store.Anchored start level)
+    (safe : store.Safe) (leftAllocated : left.Allocated store)
+    (rightAllocated : right.Allocated store)
     (leftSorted : left.WellSorted store) (rightSorted : right.WellSorted store)
     (run : store.unify left right = .ok result) :
     result.Anchored start level := by
-  sorry
+  change unifyLoop (store.unsolved + 1) store
+    [.type (store.apply left) (store.apply right)] = .ok result at run
+  refine unifyLoop_anchored anchored safe ?_ ?_ ?_ run
+  · exact ⟨⟨MStore.apply_allocated safe leftAllocated,
+      MStore.apply_allocated safe rightAllocated⟩, trivial⟩
+  · exact ⟨⟨MStore.apply_idem (MStore.safe_normalized safe) left,
+      MStore.apply_idem (MStore.safe_normalized safe) right⟩, trivial⟩
+  · exact ⟨⟨MStore.apply_wellSorted safe leftSorted,
+      MStore.apply_wellSorted safe rightSorted⟩, trivial⟩
 
+/-- Effect unification preserves anchoring. -/
 theorem MStore.unifyEff_anchored {store result : MStore} {left right : InfEff}
     {start level : Nat} (anchored : store.Anchored start level)
+    (safe : store.Safe) (leftAllocated : left.Allocated store)
+    (rightAllocated : right.Allocated store)
     (leftSorted : left.WellSorted store) (rightSorted : right.WellSorted store)
     (run : store.unifyEff left right = .ok result) :
     result.Anchored start level := by
-  sorry
+  change unifyLoop (store.unsolved + 1) store
+    [.effect (store.applyEff left) (store.applyEff right)] = .ok result at run
+  refine unifyLoop_anchored anchored safe ?_ ?_ ?_ run
+  · exact ⟨⟨MStore.applyEff_allocated safe leftAllocated,
+      MStore.applyEff_allocated safe rightAllocated⟩, trivial⟩
+  · exact ⟨⟨MStore.applyEff_idem (MStore.safe_normalized safe) left,
+      MStore.applyEff_idem (MStore.safe_normalized safe) right⟩, trivial⟩
+  · exact ⟨⟨MStore.applyEff_wellSorted safe leftSorted,
+      MStore.applyEff_wellSorted safe rightSorted⟩, trivial⟩
 
 end EPL
