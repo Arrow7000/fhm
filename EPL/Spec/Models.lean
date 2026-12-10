@@ -848,6 +848,26 @@ def Eff.Unsolved (store : MStore) (effect : InfEff) : Prop :=
   (∀ id ∈ effect.typeVars, store.lookup id = none) ∧
     (∀ id ∈ effect.effectVars, store.lookupEff id = none)
 
+/-- `?id`'s sort (none if unallocated). -/
+def MStore.sortOf (store : MStore) (id : Nat) : Option MSort := (store[id]?).map (·.sort)
+
+/-- Every type variable of `ty` has type sort and every effect variable has
+effect sort. Inference never builds a store where a metavariable is used in a
+position of the other sort. -/
+def Ty.WellSorted (store : MStore) (ty : InfTy) : Prop :=
+  (∀ id ∈ ty.typeVars, store.sortOf id = some .type) ∧
+    (∀ id ∈ ty.effectVars, store.sortOf id = some .effect)
+
+/-- `Ty.WellSorted` for an effect. -/
+def Eff.WellSorted (store : MStore) (effect : InfEff) : Prop :=
+  (∀ id ∈ effect.typeVars, store.sortOf id = some .type) ∧
+    (∀ id ∈ effect.effectVars, store.sortOf id = some .effect)
+
+/-- `Ty.WellSorted` for a solution. -/
+def MSolution.WellSorted (store : MStore) : MSolution → Prop
+  | .type ty => ty.WellSorted store
+  | .effect e => e.WellSorted store
+
 /-- `Ty.Unsolved` for a solution. -/
 def MSolution.Unsolved (store : MStore) : MSolution → Prop
   | .type ty => ty.Unsolved store
@@ -924,10 +944,6 @@ def Expr.realize (expr : Expr InfTy) (valuation : Valuation) : Elab :=
 def Agree (frontier : Nat) (first second : Valuation) : Prop :=
   ∀ id < frontier, first id = second id
 
-/-- `?id`'s sort (none if unallocated). -/
-def MStore.sortOf (store : MStore) (id : Nat) : Option MSort := (store[id]?).map (·.sort)
-
-
 structure MStore.Models (store : MStore) (valuation : Valuation) : Prop where
   wf : ∀ (id : Nat) (entry : MEntry), store[id]? = some entry →
     (valuation id).WF entry.level
@@ -953,6 +969,14 @@ structure MStore.Safe (store : MStore) : Prop where
   normalized : ∀ (id : Nat) (ty : InfTy), store.lookup id = some ty → ty.Unsolved store
   normalizedEff : ∀ (id : Nat) (effect : InfEff), store.lookupEff id = some effect →
     effect.Unsolved store
+  /-- A solution has the sort of its entry. -/
+  sorted : ∀ (id : Nat) (entry : MEntry) (sol : MSolution),
+    store[id]? = some entry → entry.solution = some sol →
+    (entry.sort = .type ∧ ∃ ty, sol = .type ty) ∨
+      (entry.sort = .effect ∧ ∃ e, sol = .effect e)
+  /-- A solution is well-sorted under the store. -/
+  solutionsSorted : ∀ (id : Nat) (entry : MEntry) (sol : MSolution),
+    store[id]? = some entry → entry.solution = some sol → sol.WellSorted store
 
 /-- Every unsolved type metavariable allocated from `start` on, at or below
 `level`, occurs in a type position of an older metavariable's type solution;
@@ -1117,12 +1141,14 @@ private theorem lookupEff_append_replicate {store : MStore} {count level : Nat} 
 end MStore
 
 theorem MStore.safe_nil : MStore.Safe [] := by
-  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro id entry sol h; simp at h
   · intro id ty h; unfold MStore.lookup at h; simp at h
   · intro id effect h; unfold MStore.lookupEff at h; simp at h
   · intro id ty h; unfold MStore.lookup at h; simp at h
   · intro id effect h; unfold MStore.lookupEff at h; simp at h
+  · intro id entry sol h; simp at h
+  · intro id entry sol h; simp at h
 
 /-! ## Valuations -/
 
