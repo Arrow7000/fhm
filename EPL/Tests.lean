@@ -4,7 +4,7 @@ import EPL.Theorems
 # Tests
 
 Executable checks of unification, annotation allocation, inference and
-evaluation, on programs small enough to read. `by decide` tests run in the
+evaluation, on programs small enough to read. `by decide +kernel` tests run in the
 kernel; `#guard` tests run in the evaluator.
 -/
 
@@ -23,11 +23,11 @@ def charTy : Ty V := .prim .char
 /-- `Bool`, declaration 0 by the signature convention. -/
 def boolTy : Ty V := .con 0
 
-def boolSig : Signature := [boolDecl]
+def boolSig : Signature := [.data boolDecl]
 
 /-- `List a = Nil | Cons a (List a)` as declaration 1 after `Bool`. -/
 def listSig : Signature :=
-  [boolDecl, ⟨1, [.plain [], .plain [.bvar 0, .app (.con 1) (.bvar 0)]], false⟩]
+  [.data boolDecl, .data ⟨1, [.plain [], .plain [.bvar 0, .app (.con 1) (.bvar 0)]], false⟩]
 
 def trueExpr : Expr A := .ctor ⟨0, 0⟩
 
@@ -40,7 +40,7 @@ def tyOf (sig : Signature) (src : Source) : Option SemTy := (infer sig src).toOp
 
 /-- Evaluate an accepted program for at most 1000 steps. -/
 def evalOf (sig : Signature) (src : Source) : Option RuntimeExpr :=
-  (infer sig src).toOption.map fun _ => Eval.run 1000 src.erase
+  (infer sig src).toOption.map fun result => (Eval.run 1000 .empty result.elaboration.erase).2
 
 /-- `infer` succeeds with `result` exactly when its `Option` form is `some result`. -/
 private theorem infer_eq_ok_of_toOption {sig : Signature} {src : Source}
@@ -53,51 +53,55 @@ private theorem infer_eq_ok_of_toOption {sig : Signature} {src : Source}
 /-! ## A first tour -/
 
 -- `fun x => x` alone has an undetermined parameter type: rejected.
-#guard (infer [] (.lambda none (.var 0))).toOption = none
+#guard (infer [] (.lambda none .borrow (.var 0))).toOption = none
 -- `(fun x => x) 1 : Int`, elaborated with the parameter type.
-#guard (infer [] (.app (.lambda none (.var 0)) one)).toOption =
-  some ⟨.app (.lambda (some int) (.var 0)) (.lit (.int 1)), int⟩
+#guard (infer [] (.app (.lambda none .borrow (.var 0)) one false none)).toOption =
+  some ⟨.app (.lambda (some int) .borrow (.var 0)) (.lit (.int 1)) false none, int⟩
 
 /-- `let id : forall a. a -> a = fun x => x in id 1`; at depth 0 the binder is
 `rigid 0`. -/
 def polyId : Source :=
-  .letIn (some ⟨1, .arrow (.rigid 0) (.rigid 0)⟩) (.lambda none (.var 0)) (.app (.var 0) one)
+  .letIn (some ⟨1, 0, .arrow (.rigid 0) .borrow .pure (.rigid 0)⟩)
+    (.lambda none .borrow (.var 0)) (.app (.var 0) one false none)
 
 #guard tyOf [] polyId = some int
 #guard (infer [] polyId).toOption.map (·.elaboration) =
-  some (.letIn (some ⟨1, .arrow (.rigid 0) (.rigid 0)⟩)
-    (.lambda (some (.rigid 0)) (.var 0)) (.app (.var 0) (.lit (.int 1))))
+  some (.letIn (some ⟨1, 0, .arrow (.rigid 0) .borrow .pure (.rigid 0)⟩)
+    (.lambda (some (.rigid 0)) .borrow (.var 0)) (.app (.var 0) (.lit (.int 1)) false none))
 #guard evalOf [] polyId = some (.lit (.int 1))
 
 /-- A partial polymorphic signature `forall a. a -> _`, completed from the
 definition. -/
 def partialId : Source :=
-  .letIn (some ⟨1, .arrow (.rigid 0) (.var "r")⟩) (.lambda none (.var 0)) (.app (.var 0) one)
+  .letIn (some ⟨1, 0, .arrow (.rigid 0) .borrow .pure (.var "r")⟩)
+    (.lambda none .borrow (.var 0)) (.app (.var 0) one false none)
 
 #guard tyOf [] partialId = some int
 
 /-- `let f : forall a. _ -> a -> a = fun z y => y in f True True`: the hole
 could be `a` or `Bool`, so it is rejected. -/
 def ambiguous : Source :=
-  .letIn (some ⟨1, .arrow (.var "h") (.arrow (.rigid 0) (.rigid 0))⟩)
-    (.lambda none (.lambda none (.var 0)))
-    (.app (.app (.var 0) (.ctor ⟨0, 0⟩)) (.ctor ⟨0, 0⟩))
+  .letIn (some ⟨1, 0,
+      .arrow (.var "h") .borrow .pure (.arrow (.rigid 0) .borrow .pure (.rigid 0))⟩)
+    (.lambda none .borrow (.lambda none .borrow (.var 0)))
+    (.app (.app (.var 0) (.ctor ⟨0, 0⟩) false none) (.ctor ⟨0, 0⟩) false none)
 
 #guard tyOf boolSig ambiguous = none
 
 /-- A written scheme cannot be more general than its definition. -/
 def tooGeneral : Source :=
-  .letIn (some ⟨1, .arrow (.rigid 0) (.rigid 0)⟩) (.lambda none one) one
+  .letIn (some ⟨1, 0, .arrow (.rigid 0) .borrow .pure (.rigid 0)⟩)
+    (.lambda none .borrow one) one
 
 #guard tyOf [] tooGeneral = none
 
 -- `let c : forall a. Int = 1 in c`: the use instantiates `a` with an
 -- unknown that nothing determines, which is fine.
-#guard tyOf [] (.letIn (some ⟨1, int.lift⟩) one (.var 0)) = some int
+#guard tyOf [] (.letIn (some ⟨1, 0, int.lift⟩) one (.var 0)) = some int
 
 /-- `if 1 < 2 then 'y' else 'n'`. -/
 def ifLt : Source :=
-  .match (.app (.app (.primOp .intLt) one) (.lit (.int 2)))
+  .match (.app (.app (.primOp .intLt) one false none) (.lit (.int 2)) false none)
     [(⟨⟨0, 0⟩, 0⟩, .lit (.char 'y')), (⟨⟨0, 1⟩, 0⟩, .lit (.char 'n'))]
 
 #guard tyOf boolSig ifLt = some (.prim .char)
@@ -107,217 +111,224 @@ def ifLt : Source :=
 /-- `length (Cons 1 (Cons 2 Nil))` by `fix`. -/
 def lengthProgram : Source :=
   let length : Source :=
-    .fix (some (.arrow (.app (.con 1) (.var "a")) int.lift))
-      (.lambda none
+    .fix (some (.arrow (.app (.con 1) (.var "a")) .borrow .pure int.lift))
+      (.lambda none .borrow
         (.match (.var 0)
           [(⟨⟨1, 0⟩, 0⟩, .lit (.int 0)),
-           (⟨⟨1, 1⟩, 2⟩, .app (.app (.primOp .intAdd) one) (.app (.var 3) (.var 0)))]))
+           (⟨⟨1, 1⟩, 2⟩,
+             .app (.app (.primOp .intAdd) one false none) (.app (.var 3) (.var 0) false none)
+               false none)]))
   let list : Source :=
-    .app (.app (.ctor ⟨1, 1⟩) one)
-      (.app (.app (.ctor ⟨1, 1⟩) (.lit (.int 2))) (.ctor ⟨1, 0⟩))
-  .app length list
+    .app (.app (.ctor ⟨1, 1⟩) one false none)
+      (.app (.app (.ctor ⟨1, 1⟩) (.lit (.int 2)) false none) (.ctor ⟨1, 0⟩) false none) false none
+  .app length list false none
 
 #guard tyOf listSig lengthProgram = some int
 #guard evalOf listSig lengthProgram = some (.lit (.int 2))
 
 -- Inference is structural and unification has internal fuel, so the kernel
 -- can evaluate inference.
-example : tyOf [] polyId = some int := by decide
+example : tyOf [] polyId = some int := by decide +kernel
 
 /-! ## Unification -/
 
 /-- `?0` and `?1` both live at level 1, so `?1` may be solved to rigid 0. -/
 def arrowExample : Option MStore :=
-  (MStore.unify [⟨1, none⟩, ⟨1, none⟩]
-    (.arrow (.var 0) (.rigid 0))
-    (.arrow (.prim .int) (.var 1))).toOption
+  (MStore.unify [⟨.type, 1, none⟩, ⟨.type, 1, none⟩]
+    (.arrow (.var 0) .borrow .pure (.rigid 0))
+    (.arrow (.prim .int) .borrow .pure (.var 1))).toOption
 
-example : arrowExample = some [⟨1, some (.prim .int)⟩, ⟨1, some (.rigid 0)⟩] := by
-  decide
+example : arrowExample =
+    some [⟨.type, 1, some (.type (.prim .int))⟩, ⟨.type, 1, some (.type (.rigid 0))⟩] := by
+  decide +kernel
 
 /-- Solving `?0 := ?1` and then `?1 := Int` rewrites the earlier entry, so the
 store stays normalized. -/
 example :
-    (MStore.unify [⟨0, none⟩, ⟨0, none⟩]
-        (.arrow (.var 0) (.var 1))
-        (.arrow (.var 1) (.prim .int))).toOption =
-      some [⟨0, some (.prim .int)⟩, ⟨0, some (.prim .int)⟩] := by
-  decide
+    (MStore.unify [⟨.type, 0, none⟩, ⟨.type, 0, none⟩]
+        (.arrow (.var 0) .borrow .pure (.var 1))
+        (.arrow (.var 1) .borrow .pure (.prim .int))).toOption =
+      some [⟨.type, 0, some (.type (.prim .int))⟩, ⟨.type, 0, some (.type (.prim .int))⟩] := by
+  decide +kernel
 
 /-- A level-0 metavariable cannot be solved to rigid 0: it would escape. -/
-example : (MStore.unify [⟨0, none⟩] (.var 0) (.rigid 0)).toOption = none := by
-  decide
+example : (MStore.unify [⟨.type, 0, none⟩] (.var 0) (.rigid 0)).toOption = none := by
+  decide +kernel
 
 /-- Binding a level-0 metavariable lowers the metavariables of its solution. -/
 example :
-    (MStore.unify [⟨0, none⟩, ⟨1, none⟩] (.var 0) (.arrow (.var 1) (.prim .int))).toOption =
-      some [⟨0, some (.arrow (.var 1) (.prim .int))⟩, ⟨0, none⟩] := by
-  decide
+    (MStore.unify [⟨.type, 0, none⟩, ⟨.type, 1, none⟩]
+        (.var 0) (.arrow (.var 1) .borrow .pure (.prim .int))).toOption =
+      some [⟨.type, 0, some (.type (.arrow (.var 1) .borrow .pure (.prim .int)))⟩,
+        ⟨.type, 0, none⟩] := by
+  decide +kernel
 
 example : (MStore.unify [] (.rigid 0) (.prim .int)).toOption = none := by
-  decide
+  decide +kernel
 
 /-- Type applications decompose: `List ?0 ~ List Int` solves `?0 := Int`. -/
 example :
-    (MStore.unify [⟨0, none⟩] (.app (.con 0) (.var 0)) (.app (.con 0) (.prim .int))).toOption =
-      some [⟨0, some (.prim .int)⟩] := by
-  decide
+    (MStore.unify [⟨.type, 0, none⟩] (.app (.con 0) (.var 0)) (.app (.con 0) (.prim .int))).toOption =
+      some [⟨.type, 0, some (.type (.prim .int))⟩] := by
+  decide +kernel
 
 /-- Distinct type constructors do not unify, even at the same arguments. -/
 example :
     (MStore.unify [] (.app (.con 0) (.prim .int)) (.app (.con 1) (.prim .int))).toOption = none := by
-  decide
+  decide +kernel
 
 /-- A higher-kinded unknown may be solved to a type constructor. -/
 example :
-    (MStore.unify [⟨0, none⟩] (.app (.var 0) (.prim .int)) (.app (.con 3) (.prim .int))).toOption =
-      some [⟨0, some (.con 3)⟩] := by
-  decide
+    (MStore.unify [⟨.type, 0, none⟩] (.app (.var 0) (.prim .int)) (.app (.con 3) (.prim .int))).toOption =
+      some [⟨.type, 0, some (.type (.con 3))⟩] := by
+  decide +kernel
 
-example : (MStore.unify [⟨0, none⟩] (.var 0) (.arrow (.var 0) (.prim .int))).toOption = none := by
-  decide
+example :
+    (MStore.unify [⟨.type, 0, none⟩] (.var 0)
+      (.arrow (.var 0) .borrow .pure (.prim .int))).toOption = none := by
+  decide +kernel
 
 /-! ## Annotation allocation -/
 
 def repeated : Template :=
-  .arrow (.var "a") (.var "a")
+  .arrow (.var "a") .borrow .pure (.var "a")
 
 def independent : Template :=
-  .arrow (.var "a") (.arrow (.var "_") (.var "b"))
+  .arrow (.var "a") .borrow .pure (.arrow (.var "_") .borrow .pure (.var "b"))
 
-example : (MStore.allocate (List.replicate 10 ⟨0, none⟩) 10 repeated).1 =
-    .arrow (.var 10) (.var 10) := by
-  decide
+example : (MStore.allocate (List.replicate 10 ⟨.type, 0, none⟩) 10 repeated).1 =
+    .arrow (.var 10) .borrow .pure (.var 10) := by
+  decide +kernel
 
-example : (MStore.allocate (List.replicate 10 ⟨0, none⟩) 10 repeated).2.length = 11 := by
-  decide
+example : (MStore.allocate (List.replicate 10 ⟨.type, 0, none⟩) 10 repeated).2.length = 11 := by
+  decide +kernel
 
 /-- Holes are numbered in order of first occurrence. -/
-example : (MStore.allocate (List.replicate 20 ⟨0, none⟩) 20 independent).1 =
-    .arrow (.var 20) (.arrow (.var 21) (.var 22)) := by
-  decide
+example : (MStore.allocate (List.replicate 20 ⟨.type, 0, none⟩) 20 independent).1 =
+    .arrow (.var 20) .borrow .pure (.arrow (.var 21) .borrow .pure (.var 22)) := by
+  decide +kernel
 
-example : (MStore.allocate (List.replicate 20 ⟨0, none⟩) 20 independent).2.length = 23 := by
-  decide
+example : (MStore.allocate (List.replicate 20 ⟨.type, 0, none⟩) 20 independent).2.length = 23 := by
+  decide +kernel
 
 /-! ## Inference -/
 
 def polyIdentityAnnotation : PolyAnn Template :=
-  ⟨1, .arrow (.rigid 0) (.rigid 0)⟩
+  ⟨1, 0, .arrow (.rigid 0) .borrow .pure (.rigid 0)⟩
 
 def identityRhs : Source :=
-  .lambda none (.var 0)
+  .lambda none .borrow (.var 0)
 
 /-- The outer identity is explicitly polymorphic. The nested monomorphic let
 uses it at `Int`, then the continuation uses it independently at `Bool`. -/
 def explicitPolyProgram : Source :=
   .letIn (some polyIdentityAnnotation) identityRhs
     (.letIn none
-      (.app (.var 0) (.lit (.int 5)))
-      (.app (.var 1) trueExpr))
+      (.app (.var 0) (.lit (.int 5)) false none)
+      (.app (.var 1) trueExpr false none))
 
 /-- Without the written `forall`, the same identity has one monotype and
 cannot be used at both `Int` and `Bool`. -/
 def implicitPolyProgram : Source :=
   .letIn none identityRhs
     (.letIn none
-      (.app (.var 0) (.lit (.int 5)))
-      (.app (.var 1) trueExpr))
+      (.app (.var 0) (.lit (.int 5)) false none)
+      (.app (.var 1) trueExpr false none))
 
 /-- An omitted lambda annotation is constrained by how its parameter is used
 inside the body. -/
 def inferredIntLambda : Source :=
-  .lambda none
-    (.app (.app (.primOp .intAdd) (.var 0)) (.lit (.int 1)))
+  .lambda none .borrow
+    (.app (.app (.primOp .intAdd) (.var 0) false none) (.lit (.int 1)) false none)
 
 /-- General recursion is monomorphic and has no recursive binding group. This
 loop is intentionally divergent but has the ordinary function type. -/
 def integerLoop : Source :=
-  .fix (some (.arrow int int))
-    (.lambda (some int)
-      (.app (.var 1) (.var 0)))
+  .fix (some (.arrow int .borrow .pure int))
+    (.lambda (some int) .borrow
+      (.app (.var 1) (.var 0) false none))
 
 example : (infer boolSig inferredIntLambda).toOption.map (·.ty) =
-    some (.arrow int int) := by
-  decide
+    some (.arrow int .borrow .pure int) := by
+  decide +kernel
 
 example : (infer boolSig explicitPolyProgram).toOption.map (·.ty) = some boolTy := by
-  decide
+  decide +kernel
 
 example : (infer boolSig implicitPolyProgram).toOption.map (·.ty) = none := by
-  decide
+  decide +kernel
 
 example : (infer boolSig identityRhs).toOption.map (·.ty) = none := by
-  decide
+  decide +kernel
 
 def deadAmbiguousLambda : Source :=
   .letIn none identityRhs (.lit .unit)
 
 example : (infer boolSig deadAmbiguousLambda).toOption.map (·.ty) = none := by
-  decide
+  decide +kernel
 
 def deadAmbiguousLambdaInScheme : Source :=
-  .letIn (some ⟨0, .prim .unit⟩)
+  .letIn (some ⟨0, 0, .prim .unit⟩)
     deadAmbiguousLambda
     (.lit .unit)
 
 example : (infer boolSig deadAmbiguousLambdaInScheme).toOption.map (·.ty) = none := by
-  decide
+  decide +kernel
 
 example : (infer boolSig integerLoop).toOption.map (·.ty) =
-    some (.arrow int int) := by
-  decide
+    some (.arrow int .borrow .pure int) := by
+  decide +kernel
 
 def skolemEscape : Source :=
-  .lambda none
-    (.letIn (some ⟨1, .rigid 0⟩)
+  .lambda none .borrow
+    (.letIn (some ⟨1, 0, .rigid 0⟩)
       (.var 0)
       (.lit .unit))
 
 example : (infer boolSig skolemEscape).toOption.map (·.ty) = none := by
-  decide
+  decide +kernel
 
 def outerConstraint : Source :=
-  .lambda none
-    (.letIn (some ⟨0, int⟩)
+  .lambda none .borrow
+    (.letIn (some ⟨0, 0, int⟩)
       (.var 0)
       (.var 1))
 
 example : (infer boolSig outerConstraint).toOption.map (·.ty) =
-    some (.arrow int int) := by
-  decide
+    some (.arrow int .borrow .pure int) := by
+  decide +kernel
 
 def solvedSignatureHole : Source :=
-  .letIn (some ⟨1, .var "_"⟩)
+  .letIn (some ⟨1, 0, .var "_"⟩)
     (.lit (.int 5))
     (.var 0)
 
 example : (infer boolSig solvedSignatureHole).toOption.map (·.ty) = some int := by
-  decide
+  decide +kernel
 
 def namedIdentityAnnotation : PolyAnn Template :=
-  ⟨1, .arrow (.var "domain") (.rigid 0)⟩
+  ⟨1, 0, .arrow (.var "domain") .borrow .pure (.rigid 0)⟩
 
 def namedIdentity : Source :=
   .letIn (some namedIdentityAnnotation)
     identityRhs
-    (.app (.var 0) (.lit (.int 5)))
+    (.app (.var 0) (.lit (.int 5)) false none)
 
 example : (infer boolSig namedIdentity).toOption.map (·.ty) = some int := by
-  decide
+  decide +kernel
 
 def hiddenBadBoundAnnotation : Source :=
   .letIn none
-    (.lambda (some (.bvar 0)) (.lit .unit))
+    (.lambda (some (.bvar 0)) .borrow (.lit .unit))
     (.lit .unit)
 
 def hiddenBadRigidAnnotation : Source :=
   .letIn none
-    (.lambda (some (.rigid 0)) (.lit .unit))
+    (.lambda (some (.rigid 0)) .borrow (.lit .unit))
     (.lit .unit)
 
-example : (infer boolSig hiddenBadBoundAnnotation).toOption.map (·.ty) = none := by decide
-example : (infer boolSig hiddenBadRigidAnnotation).toOption.map (·.ty) = none := by decide
+example : (infer boolSig hiddenBadBoundAnnotation).toOption.map (·.ty) = none := by decide +kernel
+example : (infer boolSig hiddenBadRigidAnnotation).toOption.map (·.ty) = none := by decide +kernel
 
 /-- An unknown created while checking an explicit scheme may survive it: here
 `x : Int -> ?r` is constrained inside `f`'s region, and `?r` is only
@@ -325,252 +336,271 @@ determined (as `Int`) after leaving it.
 
 `fun x => let f : forall a. a -> a = (let _ = x 1 in fun y => y) in x 1 + 1` -/
 def regionUnknownEscapes : Source :=
-  .lambda none
+  .lambda none .borrow
     (.letIn (some polyIdentityAnnotation)
-      (.letIn none (.app (.var 0) (.lit (.int 1))) (.lambda none (.var 0)))
-      (.app (.app (.primOp .intAdd) (.app (.var 1) (.lit (.int 1))))
-        (.lit (.int 1))))
+      (.letIn none (.app (.var 0) (.lit (.int 1)) false none) (.lambda none .borrow (.var 0)))
+      (.app (.app (.primOp .intAdd) (.app (.var 1) (.lit (.int 1)) false none) false none)
+        (.lit (.int 1)) false none))
 
 example : (infer boolSig regionUnknownEscapes).toOption.map (·.ty) =
-    some (.arrow (.arrow int int) int) := by
-  decide
+    some (.arrow (.arrow int .borrow .pure int) .borrow .pure int) := by
+  decide +kernel
 
 /-- `x 1 + 1`, with `x` at de Bruijn index 1. -/
 def applyXPlusOne : Source :=
-  .app (.app (.primOp .intAdd) (.app (.var 1) (.lit (.int 1))))
-    (.lit (.int 1))
+  .app (.app (.primOp .intAdd) (.app (.var 1) (.lit (.int 1)) false none) false none)
+    (.lit (.int 1)) false none
 
 /-- An implicit type inside an explicit scheme's region may be determined only
 after the region: `z`'s type becomes `Int` through the later `x 1`.
 
 `fun x => let f : forall a. a -> a = (let _ = (fun z => x z) in fun y => y) in x 1 + 1` -/
 def deferredParameter : Source :=
-  .lambda none (.letIn (some polyIdentityAnnotation)
-    (.letIn none (.lambda none (.app (.var 1) (.var 0))) (.lambda none (.var 0)))
+  .lambda none .borrow (.letIn (some polyIdentityAnnotation)
+    (.letIn none (.lambda none .borrow (.app (.var 1) (.var 0) false none))
+      (.lambda none .borrow (.var 0)))
     applyXPlusOne)
 
 example : (infer boolSig deferredParameter).toOption.map (·.ty) =
-    some (.arrow (.arrow int int) int) := by
-  decide
+    some (.arrow (.arrow int .borrow .pure int) .borrow .pure int) := by
+  decide +kernel
 
 /-- `forall a. _ -> a -> a` -/
 def holeFirstScheme : PolyAnn Template :=
-  ⟨1, .arrow (.var "_") (.arrow (.rigid 0) (.rigid 0))⟩
+  ⟨1, 0, .arrow (.var "_") .borrow .pure (.arrow (.rigid 0) .borrow .pure (.rigid 0))⟩
 
 /-- A hole in a written scheme may likewise be determined after its region.
 
 `fun x => let f : forall a. _ -> a -> a = fun z y => (let _ = x z in y) in x 1 + 1` -/
 def deferredSchemeHole : Source :=
-  .lambda none (.letIn (some holeFirstScheme)
-    (.lambda none (.lambda none (.letIn none (.app (.var 2) (.var 1)) (.var 1))))
+  .lambda none .borrow (.letIn (some holeFirstScheme)
+    (.lambda none .borrow
+      (.lambda none .borrow (.letIn none (.app (.var 2) (.var 1) false none) (.var 1))))
     applyXPlusOne)
 
 example : (infer boolSig deferredSchemeHole).toOption.map (·.ty) =
-    some (.arrow (.arrow int int) int) := by
-  decide
+    some (.arrow (.arrow int .borrow .pure int) .borrow .pure int) := by
+  decide +kernel
 
 /-- The completed scheme is recorded in the elaboration. -/
 example : (infer boolSig deferredSchemeHole).toOption.map (·.elaboration) =
-    some (.lambda (some (.arrow int int))
-      (.letIn (some ⟨1, .arrow int (.arrow (.rigid 0) (.rigid 0))⟩)
-        (.lambda (some int) (.lambda (some (.rigid 0))
-          (.letIn none (.app (.var 2) (.var 1)) (.var 1))))
-        (.app (.app (.primOp .intAdd) (.app (.var 1) (.lit (.int 1))))
-          (.lit (.int 1))))) := by
-  decide
+    some (.lambda (some (.arrow int .borrow .pure int)) .borrow
+      (.letIn (some ⟨1, 0, .arrow int .borrow .pure
+          (.arrow (.rigid 0) .borrow .pure (.rigid 0))⟩)
+        (.lambda (some int) .borrow
+          (.lambda (some (.rigid 0)) .borrow
+            (.letIn (some ⟨0, 0, int⟩) (.app (.var 2) (.var 1) false none) (.var 1))))
+        (.app (.app (.primOp .intAdd) (.app (.var 1) (.lit (.int 1)) false none) false none)
+          (.lit (.int 1)) false none))) := by
+  decide +kernel
 
 /-- A scheme hole that nothing determines is still rejected.
 
 `fun (x : Int) => let f : forall a. _ -> a -> a = fun z y => y in 0` -/
-example : (infer boolSig (.lambda (some int)
-    (.letIn (some holeFirstScheme) (.lambda none (.lambda none (.var 0)))
+example : (infer boolSig (.lambda (some int) .borrow
+    (.letIn (some holeFirstScheme) (.lambda none .borrow (.lambda none .borrow (.var 0)))
       (.lit (.int 0))))).toOption = none := by
-  decide
+  decide +kernel
 
 /-- A hole that only uses could determine is rejected: `_ := a` and
 `_ := Bool` both elaborate.
 
 `let f : forall a. _ -> a -> a = fun z y => y in f true true` -/
-example : (infer boolSig (.letIn (some holeFirstScheme) (.lambda none (.lambda none (.var 0)))
-    (.app (.app (.var 0) trueExpr) trueExpr))).toOption = none := by
-  decide
+example : (infer boolSig (.letIn (some holeFirstScheme)
+    (.lambda none .borrow (.lambda none .borrow (.var 0)))
+    (.app (.app (.var 0) trueExpr false none) trueExpr false none))).toOption = none := by
+  decide +kernel
 
 /-- Holes are completed from the definition and its context, not from uses:
 this is rejected even though only `_ := Int` would typecheck.
 
 `let f : forall a. _ -> a -> a = fun z y => y in f 1 true` -/
-example : (infer boolSig (.letIn (some holeFirstScheme) (.lambda none (.lambda none (.var 0)))
-    (.app (.app (.var 0) (.lit (.int 1))) trueExpr))).toOption = none := by
-  decide
+example : (infer boolSig (.letIn (some holeFirstScheme)
+    (.lambda none .borrow (.lambda none .borrow (.var 0)))
+    (.app (.app (.var 0) (.lit (.int 1)) false none) trueExpr false none))).toOption = none := by
+  decide +kernel
 
 /-- A hole fixed to the scheme's own binder by its definition.
 
 `let f : forall a. _ -> a -> a = fun (z : a) y => y in 0` -/
 example : (infer boolSig (.letIn (some holeFirstScheme)
-    (.lambda (some (.rigid 0)) (.lambda none (.var 0)))
+    (.lambda (some (.rigid 0)) .borrow (.lambda none .borrow (.var 0)))
     (.lit (.int 0)))).toOption.map (·.elaboration) =
-    some (.letIn (some ⟨1, .arrow (.rigid 0) (.arrow (.rigid 0) (.rigid 0))⟩)
-      (.lambda (some (.rigid 0)) (.lambda (some (.rigid 0)) (.var 0)))
+    some (.letIn (some ⟨1, 0, .arrow (.rigid 0) .borrow .pure
+        (.arrow (.rigid 0) .borrow .pure (.rigid 0))⟩)
+      (.lambda (some (.rigid 0)) .borrow (.lambda (some (.rigid 0)) .borrow (.var 0)))
       (.lit (.int 0))) := by
-  decide
+  decide +kernel
 
 /-- A rigid variable may not escape through an outer unknown.
 
 `fun x => let f : forall a. a -> a = fun y => (let _ = x y in y) in 0` -/
-example : (infer boolSig (.lambda none (.letIn (some polyIdentityAnnotation)
-    (.lambda none (.letIn none (.app (.var 1) (.var 0)) (.var 1)))
+example : (infer boolSig (.lambda none .borrow (.letIn (some polyIdentityAnnotation)
+    (.lambda none .borrow (.letIn none (.app (.var 1) (.var 0) false none) (.var 1)))
     (.lit (.int 0))))).toOption = none := by
-  decide
+  decide +kernel
 
 /-- `_ -> Int`: a signature without binders is an ordinary partial annotation. -/
 def monoHoleScheme : PolyAnn Template :=
-  ⟨0, .arrow (.var "_") int⟩
+  ⟨0, 0, .arrow (.var "_") .borrow .pure int⟩
 
 /-- Its hole may be determined by a later use.
 
 `let f : _ -> Int = fun x => 1 in f 3` -/
-example : (infer boolSig (.letIn (some monoHoleScheme) (.lambda none (.lit (.int 1)))
-    (.app (.var 0) (.lit (.int 3))))).toOption.map (·.ty) = some int := by
-  decide
+example : (infer boolSig (.letIn (some monoHoleScheme) (.lambda none .borrow (.lit (.int 1)))
+    (.app (.var 0) (.lit (.int 3)) false none))).toOption.map (·.ty) = some int := by
+  decide +kernel
 
 /-- If nothing determines it, the program is ambiguous.
 
 `let f : _ -> Int = fun x => 1 in 0` -/
-example : (infer boolSig (.letIn (some monoHoleScheme) (.lambda none (.lit (.int 1)))
+example : (infer boolSig (.letIn (some monoHoleScheme) (.lambda none .borrow (.lit (.int 1)))
     (.lit (.int 0)))).toOption = none := by
-  decide
+  decide +kernel
 
 def inferredHoleLambda : Source :=
-  .lambda (some (.var "_"))
+  .lambda (some (.var "_")) .borrow
     (.app
-      (.app (.primOp .intAdd) (.var 0))
-      (.lit (.int 1)))
+      (.app (.primOp .intAdd) (.var 0) false none)
+      (.lit (.int 1)) false none)
 
 example : (infer boolSig inferredHoleLambda).toOption.map (·.ty) =
-    some (.arrow int int) := by
-  decide
+    some (.arrow int .borrow .pure int) := by
+  decide +kernel
 
 def ambiguousHoleLambda : Source :=
-  .lambda (some (.var "_")) (.var 0)
+  .lambda (some (.var "_")) .borrow (.var 0)
 
 example : (infer boolSig ambiguousHoleLambda).toOption.map (·.ty) = none := by
-  decide
+  decide +kernel
 
 def partlyInferredPolyAnnotation : PolyAnn Template :=
-  ⟨1, .arrow (.var "_") (.rigid 0)⟩
+  ⟨1, 0, .arrow (.var "_") .borrow .pure (.rigid 0)⟩
 
 def partlyInferredPolyProgram : Source :=
   .letIn (some partlyInferredPolyAnnotation) identityRhs
-    (.app (.var 0) trueExpr)
+    (.app (.var 0) trueExpr false none)
 
 example : (infer boolSig partlyInferredPolyProgram).toOption.map (·.ty) = some boolTy := by
-  decide
+  decide +kernel
 
 def falsePolyAnnotation : PolyAnn Template :=
-  ⟨1, .arrow (.rigid 0) int⟩
+  ⟨1, 0, .arrow (.rigid 0) .borrow .pure int⟩
 
 def falsePolyProgram : Source :=
   .letIn (some falsePolyAnnotation) identityRhs
     (.lit .unit)
 
 example : (infer boolSig falsePolyProgram).toOption.map (·.ty) = none := by
-  decide
+  decide +kernel
 
 def inferredIntegerFix : Source :=
   .fix none
     (.app
-      (.app (.primOp .intAdd) (.var 0))
-      (.lit (.int 1)))
+      (.app (.primOp .intAdd) (.var 0) false none)
+      (.lit (.int 1)) false none)
 
 example : (infer boolSig inferredIntegerFix).toOption.map (·.ty) = some int := by
-  decide
+  decide +kernel
 
 def incoherentNamedHole : Source :=
   .app
     (.lambda
-      (some (.arrow (.var "shared") (.var "shared")))
-      (.var 0))
-    (.lambda (some int) trueExpr)
+      (some (.arrow (.var "shared") .borrow .pure (.var "shared")))
+      .borrow (.var 0))
+    (.lambda (some int) .borrow trueExpr) false none
 
-example : (infer boolSig incoherentNamedHole).toOption.map (·.ty) = none := by decide
+example : (infer boolSig incoherentNamedHole).toOption.map (·.ty) = none := by decide +kernel
 
 def namedIntegerLambda : Source :=
-  .lambda (some (.var "local"))
+  .lambda (some (.var "local")) .borrow
     (.app
-      (.app (.primOp .intAdd) (.var 0))
-      (.lit (.int 1)))
+      (.app (.primOp .intAdd) (.var 0) false none)
+      (.lit (.int 1)) false none)
 
 def namedBooleanLambda : Source :=
-  .lambda (some (.var "local"))
+  .lambda (some (.var "local")) .borrow
     (.app
-      (.lambda (some boolTy) (.lit (.int 1)))
-      (.var 0))
+      (.lambda (some boolTy) .borrow (.lit (.int 1)))
+      (.var 0) false none)
 
 def independentNamedHoles : Source :=
   .letIn none namedIntegerLambda namedBooleanLambda
 
 example : (infer boolSig independentNamedHoles).toOption.map (·.ty) =
-    some (.arrow boolTy int) := by
-  decide
+    some (.arrow boolTy .borrow .pure int) := by
+  decide +kernel
 
 def reuseAfterPolyCheck : Source :=
   .letIn (some polyIdentityAnnotation) identityRhs inferredIntLambda
 
 example : (infer boolSig reuseAfterPolyCheck).toOption.map (·.ty) =
-    some (.arrow int int) := by
-  decide
+    some (.arrow int .borrow .pure int) := by
+  decide +kernel
 
 /-! ## Inference soundness canaries
 
 These declarative derivations are obtained solely from a successful run of the
 public inference function. -/
 
-example : ∃ elaboration, Typing boolSig 0 [] inferredIntLambda elaboration
-    (.arrow int int) :=
-  ⟨_, infer_typing (infer_eq_ok_of_toOption (by
-    decide : (infer boolSig inferredIntLambda).toOption = some
-      ⟨.lambda (some int) (.app (.app (.primOp .intAdd) (.var 0)) (.lit (.int 1))),
-        .arrow int int⟩))⟩
+-- CHANGED: these canaries were stated with `Typing` and proved by the removed
+-- `infer_typing`; inference's soundness theorem is now `infer_sound`, which
+-- yields `Elaborates` (and `Elaborates.typing` lives in the unbuilt
+-- `EPL.Spec`). The canaries are kept, stated with the relation `infer_sound`
+-- returns.
+example : ∃ elaboration, Elaborates boolSig 0 [] 0 .pure inferredIntLambda elaboration
+    (.arrow int .borrow .pure int) :=
+  ⟨_, infer_sound (infer_eq_ok_of_toOption (by
+    decide +kernel : (infer boolSig inferredIntLambda).toOption = some
+      ⟨.lambda (some int) .borrow
+          (.app (.app (.primOp .intAdd) (.var 0) false none) (.lit (.int 1)) false none),
+        .arrow int .borrow .pure int⟩))⟩
 
-example : ∃ elaboration, Typing boolSig 0 [] explicitPolyProgram elaboration boolTy :=
-  ⟨_, infer_typing (infer_eq_ok_of_toOption (by
-    decide : (infer boolSig explicitPolyProgram).toOption = some
-      ⟨.letIn (some ⟨1, .arrow (.rigid 0) (.rigid 0)⟩)
-          (.lambda (some (.rigid 0)) (.var 0))
-          (.letIn none (.app (.var 0) (.lit (.int 5))) (.app (.var 1) trueExpr)),
+example : ∃ elaboration, Elaborates boolSig 0 [] 0 .pure explicitPolyProgram elaboration
+    boolTy :=
+  ⟨_, infer_sound (infer_eq_ok_of_toOption (by
+    decide +kernel : (infer boolSig explicitPolyProgram).toOption = some
+      ⟨.letIn (some ⟨1, 0, .arrow (.rigid 0) .borrow .pure (.rigid 0)⟩)
+          (.lambda (some (.rigid 0)) .borrow (.var 0))
+          (.letIn (some ⟨0, 0, int⟩)
+            (.app (.var 0) (.lit (.int 5)) false none)
+            (.app (.var 1) trueExpr false none)),
         boolTy⟩))⟩
 
-example : ∃ elaboration, Typing boolSig 0 [] partlyInferredPolyProgram elaboration boolTy :=
-  ⟨_, infer_typing (infer_eq_ok_of_toOption (by
-    decide : (infer boolSig partlyInferredPolyProgram).toOption = some
-      ⟨.letIn (some ⟨1, .arrow (.rigid 0) (.rigid 0)⟩)
-          (.lambda (some (.rigid 0)) (.var 0))
-          (.app (.var 0) trueExpr),
+example : ∃ elaboration, Elaborates boolSig 0 [] 0 .pure partlyInferredPolyProgram elaboration
+    boolTy :=
+  ⟨_, infer_sound (infer_eq_ok_of_toOption (by
+    decide +kernel : (infer boolSig partlyInferredPolyProgram).toOption = some
+      ⟨.letIn (some ⟨1, 0, .arrow (.rigid 0) .borrow .pure (.rigid 0)⟩)
+          (.lambda (some (.rigid 0)) .borrow (.var 0))
+          (.app (.var 0) trueExpr false none),
         boolTy⟩))⟩
 
-example : ∃ elaboration, Typing boolSig 0 [] inferredIntegerFix elaboration int :=
-  ⟨_, infer_typing (infer_eq_ok_of_toOption (by
-    decide : (infer boolSig inferredIntegerFix).toOption = some
+example : ∃ elaboration, Elaborates boolSig 0 [] 0 .pure inferredIntegerFix elaboration int :=
+  ⟨_, infer_sound (infer_eq_ok_of_toOption (by
+    decide +kernel : (infer boolSig inferredIntegerFix).toOption = some
       ⟨.fix (some int)
-          (.app (.app (.primOp .intAdd) (.var 0)) (.lit (.int 1))),
+          (.app (.app (.primOp .intAdd) (.var 0) false none) (.lit (.int 1)) false none),
         int⟩))⟩
 
-example : ∃ elaboration, Typing boolSig 0 [] integerLoop elaboration (.arrow int int) :=
-  ⟨_, infer_typing (infer_eq_ok_of_toOption (by
-    decide : (infer boolSig integerLoop).toOption = some
-      ⟨.fix (some (.arrow int int)) (.lambda (some int) (.app (.var 1) (.var 0))),
-        .arrow int int⟩))⟩
+example : ∃ elaboration, Elaborates boolSig 0 [] 0 .pure integerLoop elaboration
+    (.arrow int .borrow .pure int) :=
+  ⟨_, infer_sound (infer_eq_ok_of_toOption (by
+    decide +kernel : (infer boolSig integerLoop).toOption = some
+      ⟨.fix (some (.arrow int .borrow .pure int))
+          (.lambda (some int) .borrow (.app (.var 1) (.var 0) false none)),
+        .arrow int .borrow .pure int⟩))⟩
 
 /-! ## Evaluator -/
 
 /-- `(fun x => x + 1) 41` -/
 def incrementApplied : Source :=
-  .app inferredIntLambda (.lit (.int 41))
+  .app inferredIntLambda (.lit (.int 41)) false none
 
 /-- `let x = 40 in x + 2` -/
 def letAdd : Source :=
   .letIn none (.lit (.int 40))
-    (.app (.app (.primOp .intAdd) (.var 0)) (.lit (.int 2)))
+    (.app (.app (.primOp .intAdd) (.var 0) false none) (.lit (.int 2)) false none)
 
 /-- Final value of `evaluate`, or `none` if inference rejected the program or
 fuel ran out. -/
@@ -582,7 +612,7 @@ def finalValue (input : Source) (fuel : Nat) : Option RuntimeExpr :=
 #guard finalValue explicitPolyProgram 50 = some trueExpr
 
 -- Divergent programs are well-typed but never finish.
-#guard finalValue (.app integerLoop (.lit (.int 0))) 100 = none
+#guard finalValue (.app integerLoop (.lit (.int 0)) false none) 100 = none
 #guard finalValue inferredIntegerFix 100 = none
 
 -- Rejected programs never run.
@@ -591,16 +621,16 @@ def finalValue (input : Source) (fuel : Nat) : Option RuntimeExpr :=
 /-! ## Data types -/
 
 /-- A field mentioning an undeclared parameter makes its declaration ill
-formed: `decl?` hides it, so none of its constructors has a scheme and no
+formed: `data?` hides it, so none of its constructors has a scheme and no
 match can name it. Other declarations are unaffected. -/
-def illScopedSig : Signature := [boolDecl, ⟨0, [.plain [.bvar 0]], false⟩]
+def illScopedSig : Signature := [.data boolDecl, .data ⟨0, [.plain [.bvar 0]], false⟩]
 
-example : illScopedSig.decl? 1 = none := by decide
-example : illScopedSig.decl? 0 = some boolDecl := by decide
-example : illScopedSig.ctorScheme ⟨1, 0⟩ = none := by decide
-example : (infer illScopedSig trueExpr).toOption.map (·.ty) = some boolTy := by decide
-example : (listSig.decl? 1).isSome := by decide
-example : (listSig.ctorScheme ⟨1, 1⟩).isSome := by decide
+example : illScopedSig.data? 1 = none := by decide +kernel
+example : illScopedSig.data? 0 = some boolDecl := by decide +kernel
+example : illScopedSig.ctorScheme ⟨1, 0⟩ = none := by decide +kernel
+example : (infer illScopedSig trueExpr).toOption.map (·.ty) = some boolTy := by decide +kernel
+example : (listSig.data? 1).isSome := by decide +kernel
+example : (listSig.ctorScheme ⟨1, 1⟩).isSome := by decide +kernel
 
 /-- `if c then a else b` as a match on `Bool`. -/
 def ifThen (c a b : Source) : Source :=
@@ -608,7 +638,7 @@ def ifThen (c a b : Source) : Source :=
 
 def nil : Source := .ctor ⟨1, 0⟩
 
-def cons (h t : Source) : Source := .app (.app (.ctor ⟨1, 1⟩) h) t
+def cons (h t : Source) : Source := .app (.app (.ctor ⟨1, 1⟩) h false none) t false none
 
 def listTy : Ty V := .app (.con 1) int
 
@@ -617,7 +647,7 @@ def ifFalse : Source :=
   ifThen falseExpr (.lit (.int 1)) (.lit (.int 2))
 
 example : (infer listSig ifFalse).toOption.map (·.ty) = some int := by
-  decide
+  decide +kernel
 
 #guard ((evaluate listSig ifFalse 50).toOption.bind (·.2.value?)) =
   some (.lit (.int 2))
@@ -630,14 +660,14 @@ def matchCons : Source :=
      (⟨⟨1, 1⟩, 2⟩, .var 1)]
 
 example : (infer listSig matchCons).toOption.map (·.ty) = some int := by
-  decide
+  decide +kernel
 
 example : (infer listSig matchCons).toOption.map (·.elaboration) =
-    some (.match (.app (.app (.ctor ⟨1, 1⟩) (.lit (.int 5)))
-          (.ctor ⟨1, 0⟩))
+    some (.match (.app (.app (.ctor ⟨1, 1⟩) (.lit (.int 5)) false none)
+          (.ctor ⟨1, 0⟩) false none)
       [(⟨⟨1, 0⟩, 0⟩, .lit (.int 0)),
        (⟨⟨1, 1⟩, 2⟩, .var 1)]) := by
-  decide
+  decide +kernel
 
 #guard ((evaluate listSig matchCons 50).toOption.bind (·.2.value?)) =
   some (.lit (.int 5))
@@ -647,15 +677,15 @@ def ifInt : Source :=
   ifThen (.lit (.int 1)) trueExpr falseExpr
 
 example : (infer listSig ifInt).toOption = none := by
-  decide
+  decide +kernel
 
 /-- A partial constructor application is a value of function type. -/
 def partialCons : Source :=
-  .app (.ctor ⟨1, 1⟩) (.lit (.int 1))
+  .app (.ctor ⟨1, 1⟩) (.lit (.int 1)) false none
 
 example : (infer listSig partialCons).toOption.map (·.ty) =
-    some (.arrow listTy listTy) := by
-  decide
+    some (.arrow listTy .borrow .pure listTy) := by
+  decide +kernel
 
 example : Eval.Value partialCons.erase :=
   Eval.Value.ctor (ref := ⟨1, 1⟩) (fields := [.lit (.int 1)]) rfl (by
@@ -664,7 +694,7 @@ example : Eval.Value partialCons.erase :=
     exact .lit)
 
 #guard ((evaluate listSig partialCons 10).toOption.bind (·.2.value?)) =
-  some (.app (.ctor ⟨1, 1⟩) (.lit (.int 1)))
+  some (.app (.ctor ⟨1, 1⟩) (.lit (.int 1)) false none)
 
 /-- Recursive list length via `fix`, over `listSig`. -/
 def listInt : Source :=
@@ -675,20 +705,20 @@ def listNilBranch : Source :=
   .lit (.int 0)
 
 def listConsBranch : Source :=
-  .app (.app (.primOp .intAdd) (.lit (.int 1)))
-    (.app (.var 3) (.var 0))
+  .app (.app (.primOp .intAdd) (.lit (.int 1)) false none)
+    (.app (.var 3) (.var 0) false none) false none
 
 def listMatch (scrutinee : Source) : Source :=
   .match scrutinee [(⟨⟨1, 0⟩, 0⟩, listNilBranch), (⟨⟨1, 1⟩, 2⟩, listConsBranch)]
 
 def listLength : Source :=
-  .fix (some (.arrow listTy int))
-    (.lambda (some listTy) (listMatch (.var 0)))
+  .fix (some (.arrow listTy .borrow .pure int))
+    (.lambda (some listTy) .borrow (listMatch (.var 0)))
 
-example : (infer listSig (.app listLength listInt)).toOption.map (·.ty) = some int := by
-  decide
+example : (infer listSig (.app listLength listInt false none)).toOption.map (·.ty) = some int := by
+  decide +kernel
 
-#guard ((evaluate listSig (.app listLength listInt) 200).toOption.bind (·.2.value?)) =
+#guard ((evaluate listSig (.app listLength listInt false none) 200).toOption.bind (·.2.value?)) =
   some (.lit (.int 3))
 
 /-! ## Partial, empty and mixed matches
@@ -701,48 +731,48 @@ def partialMatch : Source :=
   .match falseExpr [(⟨⟨0, 0⟩, 0⟩, .lit (.int 1))]
 
 example : (infer boolSig partialMatch).toOption.map (·.ty) = some int := by
-  decide
+  decide +kernel
 
-example : partialMatch.exhaustive boolSig = false := by decide
+example : partialMatch.exhaustive boolSig = false := by decide +kernel
 
 -- Inference accepts it, but `evaluate` refuses non-exhaustive programs.
 #guard (evaluate boolSig partialMatch 50).toOption.isNone
 
 -- Evaluation of the erasure stops at the match, which is not a value.
-#guard (Eval.step? (Eval.run 50 partialMatch.erase)).isNone
-#guard Eval.isValue (Eval.run 50 partialMatch.erase) = false
+#guard (Eval.step? .empty (Eval.run 50 .empty partialMatch.erase).2).isNone
+#guard Eval.isValue (Eval.run 50 .empty partialMatch.erase).2 = false
 
 /-- A match with no branches has no type to give its result. -/
 def emptyMatch : Source :=
   .match trueExpr []
 
-example : (infer boolSig emptyMatch).toOption = none := by decide
+example : (infer boolSig emptyMatch).toOption = none := by decide +kernel
 
 /-- Patterns naming two different types are rejected. -/
 def crossTypedMatch : Source :=
   .match trueExpr [(⟨⟨0, 0⟩, 0⟩, trueExpr), (⟨⟨1, 0⟩, 0⟩, nil)]
 
-example : (infer listSig crossTypedMatch).toOption = none := by decide
+example : (infer listSig crossTypedMatch).toOption = none := by decide +kernel
 
 /-- A pattern must bind one variable per field: `True` has none. -/
 def overboundMatch : Source :=
   .match trueExpr [(⟨⟨0, 0⟩, 1⟩, one), (⟨⟨0, 1⟩, 0⟩, one)]
 
-example : (infer boolSig overboundMatch).toOption = none := by decide
+example : (infer boolSig overboundMatch).toOption = none := by decide +kernel
 
 /-! ## Primitive operations -/
 
 def intSubExpr : Source :=
-  .app (.app (.primOp .intSub) (.lit (.int 1))) (.lit (.int 5))
+  .app (.app (.primOp .intSub) (.lit (.int 1)) false none) (.lit (.int 5)) false none
 
 example : (infer boolSig intSubExpr).toOption.map (·.ty) = some int := by
-  decide
+  decide +kernel
 
 #guard ((evaluate boolSig intSubExpr 50).toOption.bind (·.2.value?)) =
   some (.lit (.int (-4)))
 
 def intLtExpr (left right : Int) : Source :=
-  .app (.app (.primOp .intLt) (.lit (.int left))) (.lit (.int right))
+  .app (.app (.primOp .intLt) (.lit (.int left)) false none) (.lit (.int right)) false none
 
 def charIf : Source :=
   ifThen (intLtExpr 1 2) (.lit (.char 'y')) (.lit (.char 'n'))
@@ -751,7 +781,7 @@ def charIfFalse : Source :=
   ifThen (intLtExpr 2 1) (.lit (.char 'y')) (.lit (.char 'n'))
 
 example : (infer boolSig charIf).toOption.map (·.ty) = some charTy := by
-  decide
+  decide +kernel
 
 #guard ((evaluate boolSig charIf 50).toOption.bind (·.2.value?)) =
   some (.lit (.char 'y'))
@@ -760,53 +790,55 @@ example : (infer boolSig charIf).toOption.map (·.ty) = some charTy := by
   some (.lit (.char 'n'))
 
 def charLtExpr : Source :=
-  .app (.app (.primOp .charLt) (.lit (.char 'a'))) (.lit (.char 'b'))
+  .app (.app (.primOp .charLt) (.lit (.char 'a')) false none) (.lit (.char 'b')) false none
 
 example : (infer boolSig charLtExpr).toOption.map (·.ty) = some boolTy := by
-  decide
+  decide +kernel
 
 #guard ((evaluate boolSig charLtExpr 50).toOption.bind (·.2.value?)) =
   some (Eval.boolValue true)
 
 /-- Declaration 0 is `List`-shaped rather than `True | False`. -/
 def listShapedSig : Signature :=
-  [⟨1, [.plain [], .plain [.bvar 0, .app (.con 0) (.bvar 0)]], false⟩]
+  [.data ⟨1, [.plain [], .plain [.bvar 0, .app (.con 0) (.bvar 0)]], false⟩]
 
 example : (infer [] (intLtExpr 1 2)).toOption = none := by
-  decide
+  decide +kernel
 
 example : (infer listShapedSig (intLtExpr 1 2)).toOption = none := by
-  decide
+  decide +kernel
 
-example : (infer boolSig (.app (.app (.primOp .intAdd) (.lit (.int 1)))
-    (.lit (.char 'c')))).toOption = none := by
-  decide
+example : (infer boolSig (.app (.app (.primOp .intAdd) (.lit (.int 1)) false none)
+    (.lit (.char 'c')) false none)).toOption = none := by
+  decide +kernel
 
 def partialIntLt : Source :=
-  .app (.primOp .intLt) (.lit (.int 1))
+  .app (.primOp .intLt) (.lit (.int 1)) false none
 
 example : (infer boolSig partialIntLt).toOption.map (·.ty) =
-    some (.arrow int boolTy) := by
-  decide
+    some (.arrow int .borrow .pure boolTy) := by
+  decide +kernel
 
 example : Eval.Value partialIntLt.erase :=
-  Eval.Value.primOpPartial (op := .intLt) .lit
+  Eval.Value.primOp (op := .intLt) (arity := 2) rfl rfl (by decide)
+    (by intro operand h; rcases List.mem_singleton.mp h with rfl; exact .lit)
 
 /-- `fix f : Int -> Int. fun n => if n < 1 then 0 else n + f (n - 1)`. -/
 def primRecursive : Source :=
   .app
-    (.fix (some (.arrow int int))
-      (.lambda (some int)
+    (.fix (some (.arrow int .borrow .pure int))
+      (.lambda (some int) .borrow
         (ifThen
-          (.app (.app (.primOp .intLt) (.var 0)) (.lit (.int 1)))
+          (.app (.app (.primOp .intLt) (.var 0) false none) (.lit (.int 1)) false none)
           (.lit (.int 0))
-          (.app (.app (.primOp .intAdd) (.var 0))
+          (.app (.app (.primOp .intAdd) (.var 0) false none)
             (.app (.var 1)
-              (.app (.app (.primOp .intSub) (.var 0)) (.lit (.int 1))))))))
-    (.lit (.int 4))
+              (.app (.app (.primOp .intSub) (.var 0) false none) (.lit (.int 1)) false none)
+              false none) false none))))
+    (.lit (.int 4)) false none
 
 example : (infer boolSig primRecursive).toOption.map (·.ty) = some int := by
-  decide
+  decide +kernel
 
 #guard ((evaluate boolSig primRecursive 500).toOption.bind (·.2.value?)) =
   some (.lit (.int 10))
@@ -816,31 +848,74 @@ example : (infer boolSig primRecursive).toOption.map (·.ty) = some int := by
 Rejection by `infer` only says there is no unique elaboration. This program
 has no typing at all, in any signature, by inversion of `Typing`. -/
 
+mutual
+/-- `Ty.subst Ty.Subst.id` is the identity. -/
+private theorem ty_subst_id : (ty : Ty V) → ty.subst Ty.Subst.id = ty
+  | .prim _ => rfl
+  | .con _ => rfl
+  | .bvar _ => rfl
+  | .rigid _ => rfl
+  | .var _ => rfl
+  | .app function argument => by
+      show Ty.app (function.subst Ty.Subst.id) (argument.subst Ty.Subst.id) =
+        Ty.app function argument
+      rw [ty_subst_id function, ty_subst_id argument]
+  | .arrow domain mode effect codomain => by
+      show Ty.arrow (domain.subst Ty.Subst.id) mode (effect.subst Ty.Subst.id)
+          (codomain.subst Ty.Subst.id) = Ty.arrow domain mode effect codomain
+      rw [ty_subst_id domain, eff_subst_id effect, ty_subst_id codomain]
+
+/-- `Eff.subst Ty.Subst.id` is the identity. -/
+private theorem eff_subst_id : (effect : Eff V) → effect.subst Ty.Subst.id = effect
+  | .pure => rfl
+  | .bvar _ => rfl
+  | .rigid _ => rfl
+  | .var _ => rfl
+  | .reads version => by
+      show Eff.reads (version.subst Ty.Subst.id) = Eff.reads version
+      rw [ty_subst_id version]
+end
+
+/-- Instantiating at no arguments is the identity. -/
+private theorem instantiate_nil (ty : Ty V) : ty.instantiate [] [] = ty := ty_subst_id ty
+
+/-- A monomorphic scheme has only one instance. -/
+private theorem instanceIn_mono {sig : Signature} {k : Nat} {ty expected : SemTy}
+    (inst : (Scheme.mono expected).InstanceIn sig k ty) : ty = expected := by
+  obtain ⟨args, effects, hargs, heffs, _, _, hinst⟩ := inst
+  have hargs' : args = [] := List.eq_nil_of_length_eq_zero hargs
+  have heffs' : effects = [] := List.eq_nil_of_length_eq_zero heffs
+  subst hargs'
+  subst heffs'
+  rw [← hinst]
+  exact instantiate_nil expected
+
+/-- The identity function's type is `param -> param` for some `param`. -/
+private theorem identity_type {sig : Signature} {k : Nat} {ctx : Ctx Empty} {locals : Nat}
+    {eff : SemEff} {elaboration : Elab} {ty : SemTy}
+    (typing : Typing sig k ctx locals eff (.lambda none .borrow (.var 0)) elaboration ty) :
+    ∃ (param : SemTy) (mode : Mode) (effect : SemEff),
+      ty = .arrow param mode effect param := by
+  cases typing with
+  | lambda _ _ _ bodyTyping =>
+      cases bodyTyping with
+      | var found inst =>
+          simp only [List.getElem?_cons_zero, Option.some.injEq] at found
+          rw [← found] at inst
+          have h := instanceIn_mono inst
+          exact ⟨_, _, _, by rw [h]⟩
+
 /-- A variable whose context entry is monomorphic has that entry's type. -/
-private theorem mono_var_inv {sig : Signature} {k : Nat} {ctx : Ctx Empty} {index : Nat}
-    {expected : SemTy} {elaboration : Elab} {ty : SemTy}
-    (typing : Typing sig k ctx (.var index) elaboration ty)
+private theorem mono_var_inv {sig : Signature} {k : Nat} {ctx : Ctx Empty} {locals : Nat}
+    {eff : SemEff} {index : Nat} {expected : SemTy} {elaboration : Elab} {ty : SemTy}
+    (typing : Typing sig k ctx locals eff (.var index) elaboration ty)
     (lookup : ctx[index]? = some (Scheme.mono expected)) : ty = expected := by
   cases typing with
   | var found inst =>
       rw [lookup] at found
       injection found with hscheme
       rw [← hscheme] at inst
-      exact Scheme.instance_mono.mp inst
-
-/-- The identity function's type is `param -> param` for some `param`. -/
-private theorem identity_type {sig : Signature} {k : Nat} {ctx : Ctx Empty}
-    {elaboration : Elab} {ty : SemTy}
-    (typing : Typing sig k ctx identityRhs elaboration ty) :
-    ∃ param, ty = .arrow param param := by
-  cases typing with
-  | lambda _ _ bodyTyping =>
-      cases bodyTyping with
-      | var found inst =>
-          simp only [List.getElem?_cons_zero, Option.some.injEq] at found
-          rw [← found] at inst
-          have bodyEq : _ = _ := Scheme.instance_mono.mp inst
-          exact ⟨_, by rw [bodyEq]⟩
+      exact instanceIn_mono inst
 
 /-- A fold of type applications over `.con` is never a primitive type. -/
 private theorem foldl_app_ne_prim (head : SemTy) (xs : List SemTy) (p : PrimTy)
@@ -861,9 +936,9 @@ private theorem arrows_ne_prim (domains : List SemTy) (codomain : SemTy) (p : Pr
   | nil => exact hcod p
   | cons domain domains => intro h; cases h
 
-private theorem instantiate_apps (args : List SemTy) (xs : List SemTy) :
-    ∀ head : SemTy, (Ty.apps head xs).instantiate args =
-      Ty.apps (head.instantiate args) (xs.map (·.instantiate args)) := by
+private theorem instantiate_apps (args : List SemTy) (effects : List SemEff) (xs : List SemTy) :
+    ∀ head : SemTy, (Ty.apps head xs).instantiate args effects =
+      Ty.apps (head.instantiate args effects) (xs.map (·.instantiate args effects)) := by
   induction xs with
   | nil => intro head; rfl
   | cons x xs ih =>
@@ -872,64 +947,72 @@ private theorem instantiate_apps (args : List SemTy) (xs : List SemTy) :
       rw [ih (.app head x)]
       rfl
 
-private theorem instantiate_arrows (args : List SemTy) (codomain : SemTy) :
-    ∀ domains : List SemTy, (Ty.arrows domains codomain).instantiate args =
-      Ty.arrows (domains.map (·.instantiate args)) (codomain.instantiate args) := by
+private theorem instantiate_arrows (args : List SemTy) (effects : List SemEff) (codomain : SemTy) :
+    ∀ domains : List SemTy, (Ty.arrows domains codomain).instantiate args effects =
+      Ty.arrows (domains.map (·.instantiate args effects)) (codomain.instantiate args effects) := by
   intro domains
   induction domains with
   | nil => rfl
   | cons domain domains ih =>
-      change Ty.arrow (domain.instantiate args)
-          ((Ty.arrows domains codomain).instantiate args) =
-        Ty.arrow (domain.instantiate args)
-          (Ty.arrows (domains.map (·.instantiate args)) (codomain.instantiate args))
+      change Ty.arrow (domain.instantiate args effects) .borrow .pure
+          ((Ty.arrows domains codomain).instantiate args effects) =
+        Ty.arrow (domain.instantiate args effects) .borrow .pure
+          (Ty.arrows (domains.map (·.instantiate args effects)) (codomain.instantiate args effects))
       rw [ih]
 
 /-- The instance of a constructor's scheme is headed by its data type, so it is
 never a primitive type. -/
-private theorem ctorScheme_inst_ne_prim (decl : DataDecl) (type : Nat)
-    (ctor : CtorDecl) (args : List SemTy) (p : PrimTy) :
-    (decl.ctorScheme type ctor).inst args ≠ .prim p := by
-  unfold DataDecl.ctorScheme Scheme.inst DataDecl.selfTy
-  rw [instantiate_arrows, instantiate_apps]
-  apply arrows_ne_prim
-  intro q
-  exact apps_ne_prim (.con type) _ q (by intro r h; cases h)
+private theorem ctorScheme_inst_ne_prim (sig : Signature) (decl : DataDecl) (type : Nat)
+    (ctor : CtorDecl) (args : List SemTy) (effects : List SemEff) (p : PrimTy) :
+    (decl.ctorScheme sig type ctor).inst args effects ≠ .prim p := by
+  obtain ⟨existentials, fields⟩ := ctor
+  change (List.foldr (fun field rest => Ty.arrow field (Ty.fieldMode sig field) Eff.pure rest)
+      (Ty.apps (Ty.con type) (List.map Ty.bvar (List.range decl.params))) fields).instantiate
+        args effects ≠ .prim p
+  cases fields with
+  | nil =>
+      change (Ty.apps (Ty.con type) (List.map Ty.bvar (List.range decl.params))).instantiate
+        args effects ≠ .prim p
+      rw [instantiate_apps]
+      exact apps_ne_prim (.con type) _ p (by intro r h; cases h)
+  | cons field rest =>
+      intro h
+      cases h
 
 /-- A constructor's scheme is its declaration's `ctorScheme`. -/
 private theorem ctorScheme_eq {sig : Signature} {type index : Nat}
     {scheme : Scheme Empty} (found : sig.ctorScheme ⟨type, index⟩ = some scheme) :
     ∃ (decl : DataDecl) (ctor : CtorDecl),
-      sig.decl? type = some decl ∧ decl.ctors[index]? = some ctor ∧
-        scheme = decl.ctorScheme type ctor := by
-  cases hdecl : sig.decl? type with
+      sig.data? type = some decl ∧ decl.ctors[index]? = some ctor ∧
+        scheme = decl.ctorScheme sig type ctor := by
+  cases hdecl : sig.data? type with
   | none => simp [Signature.ctorScheme, hdecl] at found
   | some decl =>
       cases hfields : decl.ctors[index]? with
       | none => simp [Signature.ctorScheme, hdecl, hfields] at found
-      | some fields =>
-          have hsome : sig.ctorScheme ⟨type, index⟩ = some (decl.ctorScheme type fields) := by
+      | some ctor =>
+          have hsome : sig.ctorScheme ⟨type, index⟩ = some (decl.ctorScheme sig type ctor) := by
             simp [Signature.ctorScheme, hdecl, hfields]
           rw [hsome] at found
-          exact ⟨decl, fields, rfl, hfields, (Option.some.inj found).symm⟩
+          exact ⟨decl, ctor, rfl, hfields, (Option.some.inj found).symm⟩
 
 /-- A constructor constant never has a primitive type. -/
-private theorem ctor_ne_prim {sig : Signature} {k : Nat} {ctx : Ctx Empty}
-    {ref : CtorRef} {elaboration : Elab} {p : PrimTy}
-    (typing : Typing sig k ctx (.ctor ref) elaboration (.prim p)) :
+private theorem ctor_ne_prim {sig : Signature} {k : Nat} {ctx : Ctx Empty} {locals : Nat}
+    {eff : SemEff} {ref : CtorRef} {elaboration : Elab} {p : PrimTy}
+    (typing : Typing sig k ctx locals eff (.ctor ref) elaboration (.prim p)) :
     False := by
   cases typing with
   | ctor found inst =>
       obtain ⟨decl, fields, _, _, rfl⟩ := ctorScheme_eq found
-      obtain ⟨args, _, _, hinst⟩ := inst
-      exact ctorScheme_inst_ne_prim decl ref.type fields args p hinst
+      obtain ⟨args, effects, _, _, _, _, hinst⟩ := inst
+      exact ctorScheme_inst_ne_prim sig decl ref.type fields args effects p hinst
 
 theorem implicitPolyProgram_untypable {sig : Signature} :
-    ¬ ∃ elaboration ty, Typing sig 0 [] implicitPolyProgram elaboration ty := by
+    ¬ ∃ elaboration ty, Typing sig 0 [] 0 .pure implicitPolyProgram elaboration ty := by
   rintro ⟨elaboration, ty, typing⟩
   cases typing with
   | letMono rhsTyping bodyTyping =>
-      obtain ⟨param, rhsEq⟩ := identity_type rhsTyping
+      obtain ⟨param, mode, effect, rhsEq⟩ := identity_type rhsTyping
       cases rhsEq
       cases bodyTyping with
       | letMono nestedRhsTyping nestedBodyTyping =>
@@ -938,14 +1021,15 @@ theorem implicitPolyProgram_untypable {sig : Signature} :
               cases argumentTyping with
               | lit =>
                   have funEq :=
-                    mono_var_inv functionTyping (expected := .arrow param param) (by simp)
+                    mono_var_inv functionTyping
+                      (expected := .arrow param mode effect param) (by simp)
                   have paramEq : param = (.prim .int : SemTy) :=
                     ((Ty.arrow.inj funEq).1).symm
                   cases nestedBodyTyping with
                   | app finalFunctionTyping finalArgumentTyping =>
                       have finalFunEq :=
                         mono_var_inv finalFunctionTyping
-                          (expected := .arrow param param) (by simp)
+                          (expected := .arrow param mode effect param) (by simp)
                       rw [paramEq] at finalFunEq
                       cases (Ty.arrow.inj finalFunEq).1
                       exact ctor_ne_prim finalArgumentTyping
@@ -962,73 +1046,80 @@ def errorOf (sig : Signature) (src : Source) : Option InferError :=
   | .ok _ => none
 
 /-- `1 x`, with `x` unbound: the error is at the argument. -/
-example : errorOf boolSig (.app one (.var 5)) = some ⟨[.appArgument], .unboundVar⟩ := by
-  decide
+example : errorOf boolSig (.app one (.var 5) false none) =
+    some ⟨[.appArgument], .unboundVar⟩ := by
+  decide +kernel
 
-example : errorOf boolSig (.ctor ⟨7, 0⟩) = some ⟨[], .unknownCtor⟩ := by decide
+example : errorOf boolSig (.ctor ⟨7, 0⟩) = some ⟨[], .unknownCtor⟩ := by decide +kernel
 
 /-- `1 < 2` without `Bool`: the error is at the operator. -/
 example : errorOf listShapedSig (intLtExpr 1 2) =
     some ⟨[.appFunction, .appFunction], .noBool⟩ := by
-  decide
+  decide +kernel
 
 example : errorOf boolSig hiddenBadRigidAnnotation =
     some ⟨[.letRhs], .illScopedAnnotation⟩ := by
-  decide
+  decide +kernel
 
-example : errorOf boolSig emptyMatch = some ⟨[], .emptyMatch⟩ := by decide
+example : errorOf boolSig emptyMatch = some ⟨[], .emptyMatch⟩ := by decide +kernel
 
 /-- Without `Bool`, an `if` names an undeclared type. -/
-example : errorOf [] ifLt = some ⟨[.matchBranch 0], .unknownType⟩ := by decide
+example : errorOf [] ifLt = some ⟨[.matchBranch 0], .unknownType⟩ := by decide +kernel
 
 example : errorOf listSig crossTypedMatch = some ⟨[.matchBranch 1], .foreignPattern⟩ := by
-  decide
+  decide +kernel
 
 example : errorOf boolSig overboundMatch = some ⟨[.matchBranch 0], .patternArity⟩ := by
-  decide
+  decide +kernel
 
+-- CHANGED: the expected type of the argument was `Char -> ?1`; inference now
+-- reuses the known result type `Int` of `(+) 1` instead of inventing a fresh
+-- one, so it is `Char ->{pure} Int` (and the arrows gain mode/effect fields).
 /-- `1 + 'c'`: the function `(+) 1 : Int -> Int` against `Char -> ?1`. -/
-example : errorOf boolSig (.app (.app (.primOp .intAdd) one) (.lit (.char 'c'))) =
-    some ⟨[], .mismatch (.arrow (.prim .char) (.var 1))
-      (.arrow (.prim .int) (.prim .int)) (.clash (.prim .int) (.prim .char))⟩ := by
-  decide
+example : errorOf boolSig (.app (.app (.primOp .intAdd) one false none) (.lit (.char 'c')) false none) =
+    some ⟨[], .mismatch (.arrow (.prim .char) .borrow .pure (.prim .int))
+      (.arrow (.prim .int) .borrow .pure (.prim .int)) (.clash (.prim .int) (.prim .char))⟩ := by
+  decide +kernel
 
 /-- `if 1 then True else False`: the scrutinee is at fault. -/
 example : errorOf listSig ifInt =
     some ⟨[.matchScrutinee], .mismatch (.con 0) (.prim .int)
       (.clash (.prim .int) (.con 0))⟩ := by
-  decide
+  decide +kernel
 
 /-- `fix f => fun x => f f`: the occurs check, at the inner application. -/
-example : errorOf boolSig (.fix none (.lambda none (.app (.var 1) (.var 1)))) =
-    some ⟨[.fixBody, .lambdaBody], .mismatch (.arrow (.var 0) (.var 2)) (.var 0)
-      (.occurs 0 (.arrow (.var 0) (.var 2)))⟩ := by
-  decide
+example : errorOf boolSig (.fix none (.lambda none .borrow
+    (.app (.var 1) (.var 1) false none))) =
+    some ⟨[.fixBody, .lambdaBody], .mismatch
+      (.arrow (.var 0) .borrow (.var 3) (.var 4)) (.var 0)
+      (.occurs 0 (.arrow (.var 0) .borrow (.var 3) (.var 4)))⟩ := by
+  decide +kernel
 
 /-- The rigid `a` cannot escape into the outer `x`'s unknown type. -/
 example : errorOf boolSig skolemEscape =
     some ⟨[.lambdaBody], .mismatch (.rigid 0) (.var 0) (.escape 0 (.rigid 0))⟩ := by
-  decide
+  decide +kernel
 
 /-- The hole `h` of `forall a. h -> a -> a` could be `a` or `Bool`. -/
-example : errorOf boolSig ambiguous = some ⟨[], .ambiguousSignature ["h"]⟩ := by decide
+example : errorOf boolSig ambiguous = some ⟨[], .ambiguousSignature ["h"]⟩ := by decide +kernel
 
 /-- `fun x => x`: the program's type is not determined. -/
-example : errorOf [] (.lambda none (.var 0)) =
-    some ⟨[], .undeterminedType (.arrow (.var 0) (.var 0))⟩ := by
-  decide
+example : errorOf [] (.lambda none .borrow (.var 0)) =
+    some ⟨[], .undeterminedType (.arrow (.var 0) .borrow .pure (.var 0))⟩ := by
+  decide +kernel
 
 /-- `let f : _ -> Int = fun x => 1 in 0`: the annotation's hole is not
 determined. -/
-example : errorOf boolSig (.letIn (some monoHoleScheme) (.lambda none one) (.lit (.int 0))) =
-    some ⟨[], .undeterminedAnnotation (.arrow (.var 0) (.prim .int))⟩ := by
-  decide
+example : errorOf boolSig (.letIn (some monoHoleScheme) (.lambda none .borrow one)
+    (.lit (.int 0))) =
+    some ⟨[], .undeterminedAnnotation (.arrow (.var 0) .borrow .pure (.prim .int))⟩ := by
+  decide +kernel
 
 /-- A rejected program is not run. -/
 example : (match evaluate boolSig emptyMatch 10 with
     | .error error => some error
     | .ok _ => none) = some (.rejected ⟨[], .emptyMatch⟩) := by
-  decide
+  decide +kernel
 
 /-! ## Existential constructors
 
@@ -1037,25 +1128,30 @@ to turn it into an `a`. A match on `MkPack` sees `s` as a fresh rigid type
 variable, and the match's result type may not mention it. -/
 
 /-- `Pack` as declaration 1 after `Bool`. -/
-def packSig : Signature := [boolDecl, ⟨1, [⟨1, [.bvar 1, .arrow (.bvar 1) (.bvar 0)]⟩], false⟩]
+def packSig : Signature :=
+  [.data boolDecl,
+    .data ⟨1, [⟨1, [.bvar 1, .arrow (.bvar 1) .borrow .pure (.bvar 0)]⟩], false⟩]
 
 /-- `MkPack : forall a s. s -> (s -> a) -> Pack a`. -/
 example : packSig.ctorScheme ⟨1, 0⟩ =
-    some ⟨2, .arrow (.bvar 1) (.arrow (.arrow (.bvar 1) (.bvar 0)) (.app (.con 1) (.bvar 0)))⟩ := by
-  decide
+    some ⟨2, 0, .arrow (.bvar 1) .borrow .pure
+      (.arrow (.arrow (.bvar 1) .borrow .pure (.bvar 0)) .borrow .pure
+        (.app (.con 1) (.bvar 0)))⟩ := by
+  decide +kernel
 
 def mkPack : Expr A := .ctor ⟨1, 0⟩
 
 /-- A `Pack Int` hiding a `Bool`:
 `MkPack True (fun b => match b with True => 1 | False => 0)`. -/
 def packedBool : Source :=
-  .app (.app mkPack trueExpr)
-    (.lambda none (.match (.var 0) [(⟨⟨0, 0⟩, 0⟩, one), (⟨⟨0, 1⟩, 0⟩, .lit (.int 0))]))
+  .app (.app mkPack trueExpr false none)
+    (.lambda none .borrow
+      (.match (.var 0) [(⟨⟨0, 0⟩, 0⟩, one), (⟨⟨0, 1⟩, 0⟩, .lit (.int 0))])) false none
 
 /-- `match packedBool with MkPack s f => f s`: applying the function to the
 hidden value is fine. -/
 def unpackApply : Source :=
-  .match packedBool [(⟨⟨1, 0⟩, 2⟩, .app (.var 0) (.var 1))]
+  .match packedBool [(⟨⟨1, 0⟩, 2⟩, .app (.var 0) (.var 1) false none)]
 
 #guard tyOf packSig unpackApply = some int
 #guard evalOf packSig unpackApply = some (.lit (.int 1))
@@ -1067,18 +1163,17 @@ def mismatchCause (sig : Signature) (src : Source) : Option (List ExprStep × Un
   | _ => none
 
 /-- `match packedBool with MkPack s f => s`: returning the hidden value would
-let its type escape. The match's result type is `?7`, at level 0. -/
+let its type escape. The match's result type is `?6`, at level 0. -/
 def unpackEscape : Source :=
   .match packedBool [(⟨⟨1, 0⟩, 2⟩, .var 1)]
 
-#guard mismatchCause packSig unpackEscape = some ([.matchBranch 0], .escape 7 (.rigid 0))
+#guard mismatchCause packSig unpackEscape = some ([.matchBranch 0], .escape 6 (.rigid 0))
 
 /-- `(fun y => match packedBool with MkPack s f => f y) True`: the branch
 would need the outer `y : ?0` to have the hidden type. -/
 def unpackLeak : Source :=
-  .app (.lambda none
-    (.match packedBool [(⟨⟨1, 0⟩, 2⟩, .app (.var 0) (.var 2))]))
-    trueExpr
+  .app (.lambda none .borrow
+    (.match packedBool [(⟨⟨1, 0⟩, 2⟩, .app (.var 0) (.var 2) false none)])) trueExpr false none
 
 #guard mismatchCause packSig unpackLeak =
   some ([.appFunction, .lambdaBody, .matchBranch 0], .escape 0 (.rigid 0))
