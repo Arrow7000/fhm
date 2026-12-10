@@ -685,14 +685,15 @@ structure InferenceResult where
   ty : SemTy
   deriving DecidableEq, Repr
 
-/-- Infer a closed program, also returning the type of every node of `src`,
+/-- Infer `src` at depth `k` with the variables of `ctx`, all of them local,
+in a body that reads nothing; also return the type of every node of `src`,
 resolved (see `TypeTree`; parts the program leaves undetermined stay
 metavariables). It is accepted exactly when its type and every implicit type
 of its elaboration are determined, every call's notes are decided, and no
 type variable is instantiated with an affine type. -/
-def inferWithTypes (sig : Signature) (src : Source) :
+def inferIn (sig : Signature) (k : Nat) (ctx : Ctx Empty) (src : Source) :
     Except InferError (InferenceResult × TypeTree) := do
-  let result ← inferAt sig 0 [] 0 .pure src []
+  let result ← inferAt sig k (ctx.map Scheme.lift) ctx.length .pure src []
   let (store, notes) ← resolveCalls sig result.pending.calls result.store
   if let some error := firstAffineInstance sig store result.pending.instances then throw error
   let resolved := store.apply result.ty
@@ -705,8 +706,23 @@ def inferWithTypes (sig : Signature) (src : Source) :
     (throw (elaboration.firstUndetermined.getD (.here (.undeterminedType resolved))))
   pure (⟨ground, ty⟩, result.types.map store.apply)
 
+/-- Infer a closed program, also returning the type of every node (see
+`inferIn`). -/
+def inferWithTypes (sig : Signature) (src : Source) :
+    Except InferError (InferenceResult × TypeTree) :=
+  inferIn sig 0 [] src
+
 /-- Infer a closed program (see `inferWithTypes`). -/
 def infer (sig : Signature) (src : Source) : Except InferError InferenceResult :=
   (inferWithTypes sig src).map Prod.fst
+
+/-- The context of a whole program: one variable, its db, `db : !Db v0`,
+owned, with its version `v0` the rigid level 0. -/
+def programCtx : Ctx Empty := [.mono (Ty.db (.rigid 0))]
+
+/-- Infer a program that gets a db: `src` with `var 0` the program's db
+(`programCtx`), at depth 1. Its type may mention `v0` (`rigid 0`). -/
+def inferProgram (sig : Signature) (src : Source) : Except InferError InferenceResult :=
+  (inferIn sig 1 programCtx src).map Prod.fst
 
 end EPL

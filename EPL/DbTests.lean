@@ -243,5 +243,35 @@ def readAge (tag : VersionTag) : RuntimeExpr :=
 #guard (Eval.step? storeAfterWrite (readAge 1)).map (·.2) = some (.lit (.int 30))
 #guard (Eval.step? storeAfterWrite (readAge 0)).map (·.2) = none
 
+/-! ## Whole programs
+
+A whole program gets its db as `var 0`, `db : !Db v0` (`inferProgram`), and
+runs with it substituted by the db at the store's current version. -/
+
+/-- `fold db 0 (fun p acc => acc + p.age)` as a whole program. -/
+def totalProgram : Source := foldPeople (.var 0) (int 0) (lam (lam (plus (.var 0) (age (.var 1)))))
+
+#guard (inferProgram sig totalProgram).toOption.map (·.ty) = some (.prim .int)
+#guard ((inferProgram sig totalProgram).toOption.map fun result =>
+    (checkAffine sig [.affine (.owned false)] result.elaboration).toBool) = some true
+
+/-- Run a whole program on `store`. -/
+def runProgram (src : Source) : Option (DbStore × RuntimeExpr) :=
+  (inferProgram sig src).toOption.map fun result =>
+    Eval.run 1000 store (result.elaboration.erase.subst1 (.versioned (.db store.current)))
+
+#guard (runProgram totalProgram).map (·.2) = some (.lit (.int 42))
+
+-- A program that writes, then reads through the new db: `match persist
+-- (insert 40) db with MkAnyDb db1 -> fold db1 0 (fun p acc => acc + p.age)`.
+-- The match's type must not mention `db1`'s version, and does not.
+def writeThenRead : Source :=
+  .match (persist (insertAge 40) (.var 0))
+    [(⟨⟨2, 0⟩, 1⟩, foldPeople (.var 0) (int 0) (lam (lam (plus (.var 0) (age (.var 1))))))]
+
+#guard (inferProgram sig writeThenRead).toOption.map (·.ty) = some (.prim .int)
+#guard (runProgram writeThenRead).map (·.2) = some (.lit (.int 82))
+#guard (runProgram writeThenRead).map (·.1.current) = some 1
+
 end EPL.DbTests
 
