@@ -202,10 +202,10 @@ Types (`Typing`):
    a wrapper type (`MkAnyDb {w} (Db w) a`).
 3. **Effects on arrows.** `A ->{e} B`, where `e` is `pure` or a version `v`
    ("calling this reads `v`"). Since there is only ever one db (part 11),
-   an effect is a single type, not a set or row. So an effect can be
-   represented as a `Ty`: a new constant `pure`, or the version itself.
-   Effect variables, schemes, unification, levels and the escape check
-   then all carry over unchanged. _Rules out:_ `getName`, `fs`,
+   an effect is a single version, not a set or row. Effects are their own
+   small syntax (pure, reads a version, or an effect variable), so a type
+   never contains an effect except on an arrow; schemes bind effect
+   variables separately from type variables. _Rules out:_ `getName`, `fs`,
    `friendCount` called after a write.
 4. **Effects of expressions, and discharge.** Effects exist so that reads
    which run _later_ (inside a lambda) are checked where the lambda is
@@ -330,6 +330,146 @@ constrains, which are `pure`". The heaviest proof work is preservation for
 `Affine` (a substitution lemma for consumed and live variables) and the
 store invariant.
 
+## Core representation (3b–3d, written 2026-11-27, revised 2026-12-10)
+
+How the parts above become core definitions. Statements first, then
+inference and proofs for all of 3a–3d together. Revised after review: effects
+got their own syntax, ownership moved onto the arrow, entities became their
+own kind of declaration, the write became drafts and `persist`, and the
+markers became notes on applications.
+
+### Types (3b)
+
+- `Ty.arrow domain mode effect codomain` (in `EPL/Syntax.lean`):
+  - `mode : Mode` is `borrow` or `own`: whether the function takes
+    ownership of its argument. `persist`'s db parameter is `own`, written
+    `!Db v` in the surface. It only matters for affine arguments.
+  - `effect : Eff V` is `pure`, `reads version` (a version is a type), or an
+    effect variable. `Eff` is defined together with `Ty`, with its own
+    variables: `Eff.bvar` (a scheme's effect binders, separate from its type
+    binders), `Eff.rigid` (effect variables in scope, by level) and
+    `Eff.var` (metavariables and holes). So `List pure` can't be written.
+- Schemes bind `arity` types and `effects` effects. Opening one at depth
+  `k` gives its type binders levels `k, ...` and its effect binders the
+  levels after them: types and effects share the level counter, so typing
+  still has one depth `k`.
+- Built-in declarations by convention, like `Bool` at 0
+  (`Signature.HasDb`): `Db` (1) is affine with one parameter and no
+  constructors; `AnyDb = MkAnyDb {w} (Db w)` (2) is affine; `Draft` (3) is
+  not affine, with one parameter and no constructors. The db operations are
+  typed only in signatures that follow the convention.
+- A signature entry is `Decl.data` (parameters, constructors, `affine`) or
+  `Decl.entity` (columns). An entity type has one parameter, its version,
+  and no constructors; its columns mention the version as `bvar 0`
+  (`.name : String`, `.spouse : Person v`; columns and links alike) and are
+  not affine. Columns are numbered, like constructors and fields.
+- Constructor schemes own their affine fields (`MkAnyDb : {w} !Db w -> AnyDb`)
+  and borrow the rest, so `map Just xs` still works. Constructor and
+  operator arrows are pure unless their scheme says otherwise.
+- Numbers that name things have aliases: `DeclId`, `ColumnIndex`, `RowId`,
+  `VersionTag`.
+
+### Typing (3b)
+
+`TypingWith sig Det k ctx locals eff src elab ty` (in `EPL/Typing.lean`),
+with two new indices:
+
+- `locals : Nat`: how many of `ctx`'s innermost entries were bound in the
+  current function body. A lambda's body starts at 1 (its parameter); a
+  `let`, a `fix` binder or a match's fields add to it.
+- `eff : SemEff`: what evaluating the expression reads, other than through
+  a local db. Not part of the type: values never have effects, evaluating
+  does. A lambda's body's `eff` goes on its arrow.
+
+**Notes on applications.** `Expr.app function argument lent via`: typing
+writes two notes that `Affine` reads (a source program has `false` and
+`none`):
+
+- `via = some (var i)`: the call reads version `v` (its function's effect
+  is `reads v`) and variable `i` is the innermost local `Db v`, the db the
+  read goes through. Without a local `Db v`, the read is a read of the whole
+  function body (`v = eff`) and gets no note.
+- `lent = true`: the function borrows a `Db u` argument, which must be a
+  variable. If that variable is not local, lending it reads `u`
+  (`eff = reads u`); it is not a capture.
+
+"Innermost" makes the choice deterministic: only `let db = db0` gives two
+variables of the same version, and the newer one is the live one.
+
+A lambda's mode is written in the source (`fun (x : !T) => ...` owns `x`);
+typing doesn't guess it.
+
+Rules: a lambda is typed with `locals = 1` and its body's effect `e` goes
+on its arrow (`paramTy ->{e} bodyTy`); the lambda itself has any `eff`.
+`let`, `fix` and `match` keep `eff` and add their binders to `locals`. A
+match's `eff` must be well formed at the outer depth, like its type (the
+escape check). Reads come from applying operators (3d), so the rules
+themselves need no read case.
+
+### Affinity (3c)
+
+`Affine sig before elab after` (in `EPL/Affine.lean`), over the elaborated
+term, like `Exhaustive`. `before`/`after` give each variable a `Usage`:
+`unrestricted` (not affine), or `affine` with an `Access`: `borrowed`
+(kept live from outside the current function body: a borrowed parameter,
+or any affine variable from outside the body) or `owned consumed` (bound in
+the body, consumed or not yet). It knows which variables are affine from the
+recorded parameter and `let` types (an unannotated `let` now elaborates
+with its type, `some ⟨0, 0, ty⟩`) and the constructors' field types, and
+checks, in evaluation order (function, then argument, then the call; a
+let's right-hand side, then its body; a match's scrutinee, then one arm):
+
+- an owned affine variable is _consumed_ at most once: as an argument that
+  isn't lent, as a let's right-hand side, as a match scrutinee, or as a
+  result; a borrowed one never;
+- a call's `via` db and a lent db are live when the call happens;
+- a lambda or `fix` body sees every affine variable from outside as
+  borrowed (lending one there became an effect);
+- arms are alternatives: each may consume what the match hasn't.
+
+### Operators and store (3d)
+
+- `PrimOp.db op` with `DbOp.scheme sig` (`v` the version):
+  - `field E i : {v} E v ->{v} col_i[v]` (read a column or link);
+  - `id E : {v} E v -> Int` (the row id; compare across versions);
+  - `fold E : {v r} Db v -> r ->{v} (E v ->{v} r ->{v} r) ->{v} r`
+    (the entry point: go through the rows; `all`, `map`, `find`, ... are
+    library functions over it). Every arrow after the lent db reads `v`,
+    because the partial application `fold db` holds the db; a user lambda
+    gets this from typing, an operator's scheme has to say it;
+  - drafts: `assign E i : {v} E v -> col_i[v] -> Draft v`,
+    `insert E : {v} col_0[v] -> ... -> col_n[v] -> Draft v`,
+    `andThen : {v} Draft v -> Draft v -> Draft v`;
+  - `persist : {v} Draft v -> !Db v -> AnyDb` (the write).
+- Versioned values `Versioned.entity E row tag` and `Versioned.db tag`
+  (`Expr.versioned`). A **tag is a rigid level**: entity
+  `E row l : E (rigid l)`, `db l : Db (rigid l)`. A `persist` mints the next
+  level, so runtime depth grows by one per write.
+- `DbStore` (in `EPL/Runtime.lean`): current tag, fresh tag, rows per
+  entity (column values; a read re-tags the links it returns).
+  `Step : Store → RuntimeExpr → Store → RuntimeExpr → Prop`; only
+  `persist` changes the store.
+  - A `field` read steps only if the entity's tag is current, and
+    otherwise is **stuck**. So does `fold`, for its db.
+  - A draft builder applied to values is a value (the draft); `persist`
+    with the current db applies it, moves `current` to a fresh tag and
+    returns `MkAnyDb (db fresh)`.
+- Headline theorem: a program that elaborates at type
+  `Db (rigid 0) ->{own, pure} T`, is `Affine` and exhaustive, applied to
+  `db 0` with a store at tag 0, never gets stuck. So every read sees
+  current data.
+
+### Deferred, all usability rather than soundness
+
+- 3e: version generalisation of lambda `let`s. It needs inference to tell
+  versions from types, probably by kinds on binders.
+- Inference: effects that nothing constrains default to pure;
+  `infer_unique` becomes "unique up to those".
+- Surface: `!`, the caller's-effect convention for unannotated arrows in
+  signatures (one effect binder per written scheme), and query syntax over
+  `fold`.
+- A draft can't yet link a row it inserts.
+
 ## Plan
 
 1. **Existential type variables in constructors** (done 2026-11-23, proved):
@@ -347,7 +487,7 @@ inference and proofs, before the next starts. Surface syntax comes last.
     flag `affine`; a type is affine if its head is an affine declaration;
     every instantiation of type variables (`Scheme.InstanceIn`) uses
     non-affine types; a non-affine declaration has no affine fields
-    (`DataDecl.AffineClosed`, checked by `Signature.decl?`). `List (Db v)`
+    (`DataDecl.AffineClosed`, checked by `Signature.data?`). `List (Db v)`
     is not itself affine, but has no values, since `Cons` can't be
     instantiated at `Db v`.
 3b. **Effects in `Typing`.** Arrows with effects, expression effects with

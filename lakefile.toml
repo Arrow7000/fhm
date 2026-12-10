@@ -51,6 +51,7 @@ roots = [
   "EPL.Syntax",
   "EPL.Typing",
   "EPL.Runtime",
+  "EPL.Affine",
   "EPL.Unify",
   "EPL.Infer",
   "EPL.Spec.Syntax",

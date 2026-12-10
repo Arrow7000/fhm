@@ -7,26 +7,125 @@ import EPL.Typing
 Evaluation does not consult the signature: a constructor applied to values
 is a value however many fields it has (an over-applied constructor is ill
 typed), and a match dispatches on the constructor's name alone.
+
+Evaluation carries a `DbStore`: the database as the backend sees it, its
+*current* state only. Versions are tags (rigid levels, see `Versioned`); a
+`persist` mints a fresh one. A read through an entity whose tag is not the
+current one is **stuck**: it would see data from another version. That no
+well-typed, affine program gets stuck is the no-stale-reads theorem.
 -/
 
 namespace EPL
 
+/-- The database during evaluation: only its current state. -/
+structure DbStore where
+  /-- The current version. -/
+  current : VersionTag
+  /-- The version the next `persist` mints; every tag in use is below it. -/
+  fresh : VersionTag
+  /-- `rows[entity][row]` is that row's column values. Links are stored as
+  entity values whose tags are irrelevant: a read re-tags them
+  (`Expr.retag`). -/
+  rows : List (List (List RuntimeExpr))
+
+/-- A store with no rows, at version 0. -/
+def DbStore.empty : DbStore := ⟨0, 1, []⟩
+
+/-- Column `column` of row `row` of entity type `entity`. -/
+def DbStore.column? (store : DbStore) (entity : DeclId) (row : RowId) (column : ColumnIndex) :
+    Option RuntimeExpr := do
+  let row ← (← store.rows[entity]?)[row]?
+  row[column]?
+
+/-- The number of rows of entity type `entity`. -/
+def DbStore.count (store : DbStore) (entity : DeclId) : Nat :=
+  (store.rows[entity]?.map List.length).getD 0
+
+/-- The store with column `column` of row `row` set to `value` (same
+version: a draft is applied in one go, then the version moves on). -/
+def DbStore.set (store : DbStore) (entity : DeclId) (row : RowId) (column : ColumnIndex)
+    (value : RuntimeExpr) : DbStore :=
+  { store with rows := store.rows.modify entity fun rows => rows.modify row (·.set column value) }
+
+/-- The store with a new row of entity type `entity` (same version). -/
+def DbStore.insert (store : DbStore) (entity : DeclId) (values : List RuntimeExpr) : DbStore :=
+  let rows := if entity < store.rows.length then store.rows
+    else store.rows ++ List.replicate (entity + 1 - store.rows.length) []
+  { store with rows := rows.modify entity (· ++ [values]) }
+
+/-- The store after the changes of a draft value (see `DbOp`): a spine of
+`assign`, `insert` and `andThen`. `none` if it is not a draft, or assigns a
+column that does not exist. -/
+def DbStore.applyDraft (store : DbStore) : RuntimeExpr → Option DbStore
+  | .app (.app (.primOp (.db (.assign entity column))) (.versioned (.entity entity' row _)) _ _)
+      value _ _ =>
+      if entity = entity' ∧ (store.column? entity row column).isSome then
+        some (store.set entity row column value)
+      else none
+  | .app (.app (.primOp (.db .andThen)) first _ _) second _ _ => do
+      (← store.applyDraft first).applyDraft second
+  | draft =>
+      match draft.spine with
+      | (.primOp (.db (.insert entity)), values) => some (store.insert entity values)
+      | _ => none
+
+/-- Persist a draft: apply it, and move to the fresh version. -/
+def DbStore.persist (store : DbStore) (draft : RuntimeExpr) : Option DbStore := do
+  let store' ← store.applyDraft draft
+  some { store' with current := store.fresh, fresh := store.fresh + 1 }
+
+mutual
+/-- Give every entity value inside the expression the tag `tag`: a value
+read from the store belongs to the version it was read at. -/
+def Expr.retag (tag : VersionTag) : Expr A → Expr A
+  | .versioned (.entity entity row _) => .versioned (.entity entity row tag)
+  | .versioned (.db old) => .versioned (.db old)
+  | .lit literal => .lit literal
+  | .primOp op => .primOp op
+  | .ctor ref => .ctor ref
+  | .var index => .var index
+  | .lambda param mode body => .lambda param mode (body.retag tag)
+  | .app function argument lent none =>
+      .app (function.retag tag) (argument.retag tag) lent none
+  | .app function argument lent (some db) =>
+      .app (function.retag tag) (argument.retag tag) lent (some (db.retag tag))
+  | .letIn ann rhs body => .letIn ann (rhs.retag tag) (body.retag tag)
+  | .fix self body => .fix self (body.retag tag)
+  | .match scrutinee branches => .match (scrutinee.retag tag) (Expr.retagBranches tag branches)
+
+/-- `Expr.retag` on every branch body. -/
+def Expr.retagBranches (tag : VersionTag) :
+    List (Pattern × Expr A) → List (Pattern × Expr A)
+  | [] => []
+  | (pattern, body) :: rest => (pattern, body.retag tag) :: Expr.retagBranches tag rest
+end
+
 namespace Eval
 
-/-- `True` or `False`, following the `Bool` convention of `PrimOp.ty`. -/
+/-- `True` or `False`, following the `Bool` convention of `PrimOp.scheme`. -/
 def boolValue (value : Bool) : RuntimeExpr :=
   .ctor ⟨0, if value then 0 else 1⟩
 
 end Eval
 
-/-- A primitive operator on literal operands; `none` on operands of the wrong
-kind. -/
+/-- A binary operator on literal operands; `none` on operands of the wrong
+kind, and for the db operations (see `Eval.Step`). -/
 def PrimOp.eval : PrimOp → PrimLit → PrimLit → Option RuntimeExpr
   | .intAdd, .int left, .int right => some (.lit (.int (left + right)))
   | .intSub, .int left, .int right => some (.lit (.int (left - right)))
   | .intLt, .int left, .int right => some (Eval.boolValue (decide (left < right)))
   | .charLt, .char left, .char right => some (Eval.boolValue (decide (left < right)))
   | _, _, _ => none
+
+/-- How many operands an operator takes before it computes; `none` for the
+draft builders (`assign`, `insert`, `andThen`), which never compute: applied
+to values, they are a draft, a value that `persist` reads. -/
+def PrimOp.arity : PrimOp → Option Nat
+  | .intAdd | .intSub | .intLt | .charLt => some 2
+  | .db (.field ..) | .db (.id _) => some 1
+  | .db (.fold _) => some 3
+  | .db .persist => some 2
+  | .db (.assign ..) | .db (.insert _) | .db .andThen => none
 
 namespace Eval
 
@@ -36,14 +135,25 @@ inductive Value : RuntimeExpr → Prop
   /-- A literal. -/
   | lit : Value (.lit literal)
 
-  /-- An operator awaiting both operands. -/
-  | primOp : Value (.primOp op)
-
   /-- A function. -/
-  | lambda : Value (.lambda param body)
+  | lambda : Value (.lambda param mode body)
 
-  /-- A primitive operator awaiting its second operand. -/
-  | primOpPartial : Value argument → Value (.app (.primOp op) argument)
+  /-- An operator applied to fewer values than it takes (none, for the bare
+  operator). -/
+  | primOp :
+      expr.spine = (.primOp op, operands) →
+      op.arity = some arity →
+      operands.length < arity →
+      (∀ operand ∈ operands, Value operand) →
+      Value expr
+
+  /-- A draft builder applied to values: a draft (or a function that makes
+  one, if it has fewer operands than its type says). -/
+  | draft :
+      expr.spine = (.primOp op, operands) →
+      op.arity = none →
+      (∀ operand ∈ operands, Value operand) →
+      Value expr
 
   /-- A constructor applied to values: a data value if it has all its fields,
   a function if it has fewer. -/
@@ -52,34 +162,88 @@ inductive Value : RuntimeExpr → Prop
       (∀ field ∈ fields, Value field) →
       Value expr
 
-/-- One step of strict, left-to-right evaluation. -/
-inductive Step : RuntimeExpr → RuntimeExpr → Prop
+  /-- An entity or a db. -/
+  | versioned : Value (.versioned value)
+
+/-- Fold `function` over the entities `entity 0, ..., entity (count - 1)` at
+version `tag`, starting from `init`: `function e_(n-1) (... (function e_0
+init))`. The callback's calls read version `tag`, through the db at it. -/
+def foldRows (entity : DeclId) (tag : VersionTag) (count : Nat) (function init : RuntimeExpr) :
+    RuntimeExpr :=
+  let via := some (.versioned (.db tag))
+  (List.range count).foldl
+    (fun acc row => .app (.app function (.versioned (.entity entity row tag)) false via) acc
+      false via)
+    init
+
+/-- One step of strict, left-to-right evaluation, with the store before and
+after. Only `persist` changes the store. The notes on applications (see
+`Expr.app`) do not affect evaluation; they are kept until the call happens. -/
+inductive Step : DbStore → RuntimeExpr → DbStore → RuntimeExpr → Prop
 
   /-- Apply a function to a value. -/
   | beta :
       Value argument →
-      Step (.app (.lambda param body) argument) (body.subst1 argument)
+      Step store (.app (.lambda param mode body) argument lent via) store (body.subst1 argument)
 
   /-- Evaluate the function first. -/
   | appFunction :
-      Step function function' →
-      Step (.app function argument) (.app function' argument)
+      Step store function store' function' →
+      Step store (.app function argument lent via) store' (.app function' argument lent via)
 
   /-- Then the argument. -/
   | appArgument :
       Value function →
-      Step argument argument' →
-      Step (.app function argument) (.app function argument')
+      Step store argument store' argument' →
+      Step store (.app function argument lent via) store' (.app function argument' lent via)
 
-  /-- Apply an operator to both operands. -/
+  /-- Apply a binary operator to both operands. -/
   | primOp :
       op.eval left right = some result →
-      Step (.app (.app (.primOp op) (.lit left)) (.lit right)) result
+      Step store (.app (.app (.primOp op) (.lit left) lent via) (.lit right) lent' via')
+        store result
+
+  /-- Read a column of an entity, **only at the current version**. The value
+  belongs to that version. -/
+  | field :
+      tag = store.current →
+      store.column? entity row column = some value →
+      Step store
+        (.app (.primOp (.db (.field entity column))) (.versioned (.entity entity row tag))
+          lent via)
+        store (value.retag tag)
+
+  /-- An entity's row id; any version. -/
+  | id :
+      Step store
+        (.app (.primOp (.db (.id entity))) (.versioned (.entity entity row tag)) lent via)
+        store (.lit (.int row))
+
+  /-- Fold over the rows of an entity type through the lent current db. -/
+  | fold :
+      tag = store.current →
+      Value init →
+      Value function →
+      Step store
+        (.app (.app (.app (.primOp (.db (.fold entity))) (.versioned (.db tag)) lent₁ via₁)
+          init lent₂ via₂) function lent₃ via₃)
+        store (foldRows entity tag (store.count entity) function init)
+
+  /-- Persist a draft through the current db, which is consumed: the store
+  moves to the fresh version, and the result is the db at it,
+  `MkAnyDb (db fresh)`. -/
+  | persist :
+      tag = store.current →
+      Value draft →
+      store.persist draft = some store' →
+      Step store
+        (.app (.app (.primOp (.db .persist)) draft lent via) (.versioned (.db tag)) lent' via')
+        store' (.app (.ctor ⟨2, 0⟩) (.versioned (.db store.fresh)) false none)
 
   /-- Evaluate the scrutinee. Branches are not evaluated. -/
   | matchScrutinee :
-      Step scrutinee scrutinee' →
-      Step (.match scrutinee branches) (.match scrutinee' branches)
+      Step store scrutinee store' scrutinee' →
+      Step store (.match scrutinee branches) store' (.match scrutinee' branches)
 
   /-- A constructor value meets a match: the first branch for that
   constructor, with the fields substituted for its pattern's variables. -/
@@ -87,43 +251,61 @@ inductive Step : RuntimeExpr → RuntimeExpr → Prop
       Value scrutinee →
       scrutinee.spine = (.ctor ref, fields) →
       Expr.findBranch ref branches = some body →
-      Step (.match scrutinee branches) (body.substMany fields)
+      Step store (.match scrutinee branches) store (body.substMany fields)
 
   /-- Evaluate a let's right-hand side. -/
   | letRhs :
-      Step rhs rhs' →
-      Step (.letIn ann rhs body) (.letIn ann rhs' body)
+      Step store rhs store' rhs' →
+      Step store (.letIn ann rhs body) store' (.letIn ann rhs' body)
 
   /-- Substitute a let's value into its body. -/
   | letValue :
       Value rhs →
-      Step (.letIn ann rhs body) (body.subst1 rhs)
+      Step store (.letIn ann rhs body) store (body.subst1 rhs)
 
   /-- Unfold recursion once. -/
   | fixUnfold :
-      Step (.fix self body) (body.subst1 (.fix self body))
+      Step store (.fix self body) store (body.subst1 (.fix self body))
 
 /-- Any number of steps. -/
-abbrev Steps : RuntimeExpr → RuntimeExpr → Prop :=
-  Relation.ReflTransGen Step
+abbrev Steps : DbStore × RuntimeExpr → DbStore × RuntimeExpr → Prop :=
+  Relation.ReflTransGen fun before after => Step before.1 before.2 after.1 after.2
 
 /-! ## Executable evaluator -/
 
 /-- `Value`, as a check. -/
 def isValue : RuntimeExpr → Bool
-  | .lit _ | .primOp _ | .lambda _ _ | .ctor _ => true
-  | .app (.primOp _) argument => isValue argument
-  | .app function argument =>
+  | .lit _ | .lambda .. | .ctor _ | .primOp _ | .versioned _ => true
+  | .app function argument _ _ =>
       isValue function && isValue argument &&
-        match function.spine.1 with
-        | .ctor _ => true
+        match function.spine with
+        | (.ctor _, _) => true
+        | (.primOp op, operands) =>
+            match op.arity with
+            | some arity => operands.length + 1 < arity
+            | none => true
         | _ => false
   | _ => false
 
 /-- Contract an application of a value to a value, if it is a redex. -/
-def reduceApp : RuntimeExpr → RuntimeExpr → Option RuntimeExpr
-  | .lambda _ body, argument => some (body.subst1 argument)
-  | .app (.primOp op) (.lit left), .lit right => op.eval left right
+def reduceApp (store : DbStore) : RuntimeExpr → RuntimeExpr → Option (DbStore × RuntimeExpr)
+  | .lambda _ _ body, argument => some (store, body.subst1 argument)
+  | .app (.primOp op) (.lit left) _ _, .lit right => (op.eval left right).map (store, ·)
+  | .primOp (.db (.field entity column)), .versioned (.entity entity' row tag) =>
+      if entity = entity' ∧ tag = store.current then
+        (store.column? entity row column).map fun value => (store, value.retag tag)
+      else none
+  | .primOp (.db (.id entity)), .versioned (.entity entity' row _) =>
+      if entity = entity' then some (store, .lit (.int row)) else none
+  | .app (.app (.primOp (.db (.fold entity))) (.versioned (.db tag)) _ _) init _ _, function =>
+      if tag = store.current then
+        some (store, foldRows entity tag (store.count entity) function init)
+      else none
+  | .app (.primOp (.db .persist)) draft _ _, .versioned (.db tag) =>
+      if tag = store.current then
+        (store.persist draft).map fun store' =>
+          (store', .app (.ctor ⟨2, 0⟩) (.versioned (.db store.fresh)) false none)
+      else none
   | _, _ => none
 
 /-- Contract a match on a value, if it has a branch for the value's
@@ -135,35 +317,36 @@ def reduceMatch (scrutinee : RuntimeExpr) (branches : List (Pattern × RuntimeEx
   | _ => none
 
 /-- One step; `none` exactly when there is no `Step` successor. -/
-def step? : RuntimeExpr → Option RuntimeExpr
-  | .app function argument =>
-      match step? function with
-      | some function' => some (.app function' argument)
+def step? (store : DbStore) : RuntimeExpr → Option (DbStore × RuntimeExpr)
+  | .app function argument lent via =>
+      match step? store function with
+      | some (store', function') => some (store', .app function' argument lent via)
       | none =>
           if isValue function then
-            match step? argument with
-            | some argument' => some (.app function argument')
-            | none => if isValue argument then reduceApp function argument else none
+            match step? store argument with
+            | some (store', argument') => some (store', .app function argument' lent via)
+            | none => if isValue argument then reduceApp store function argument else none
           else none
   | .match scrutinee branches =>
-      match step? scrutinee with
-      | some scrutinee' => some (.match scrutinee' branches)
-      | none => if isValue scrutinee then reduceMatch scrutinee branches else none
+      match step? store scrutinee with
+      | some (store', scrutinee') => some (store', .match scrutinee' branches)
+      | none =>
+          if isValue scrutinee then (reduceMatch scrutinee branches).map (store, ·) else none
   | .letIn ann rhs body =>
-      match step? rhs with
-      | some rhs' => some (.letIn ann rhs' body)
-      | none => if isValue rhs then some (body.subst1 rhs) else none
-  | .fix self body => some (body.subst1 (.fix self body))
+      match step? store rhs with
+      | some (store', rhs') => some (store', .letIn ann rhs' body)
+      | none => if isValue rhs then some (store, body.subst1 rhs) else none
+  | .fix self body => some (store, body.subst1 (.fix self body))
   | _ => none
 
 /-- Up to `fuel` steps, stopping early where no step applies. (Fuel because
 `fix` admits divergence.) -/
-def run : Nat → RuntimeExpr → RuntimeExpr
-  | 0, expr => expr
-  | fuel + 1, expr =>
-      match step? expr with
-      | some next => run fuel next
-      | none => expr
+def run : Nat → DbStore → RuntimeExpr → DbStore × RuntimeExpr
+  | 0, store, expr => (store, expr)
+  | fuel + 1, store, expr =>
+      match step? store expr with
+      | some (store', next) => run fuel store' next
+      | none => (store, expr)
 
 end Eval
 end EPL
