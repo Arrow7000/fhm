@@ -149,9 +149,9 @@ even 4" == "1:5: mutual recursion is not supported: even, odd"
 #guard runToString "let f {a} (x : a) : Int = x\n1" ==
   "1:5: type mismatch: expected `a -> Int`, found `?0 -> ?0` (`a` is not `Int`)"
 #guard runToString "\\x -> x x" ==
-  "1:7: type mismatch: expected `?0 -> ?1`, found `?0` (`?0` would be the infinite type `?0 -> ?1`)"
+  "1:7: type mismatch: expected `?0 -> ?3`, found `?0` (`?0` would be the infinite type `?0 -> ?3`)"
 #guard runToString "let escape = \\x -> let g {a} (y : a) : a = x in g\nescape" ==
-  "1:24: type mismatch: expected `a -> a`, found `?1 -> ?0` \
+  "1:24: type mismatch: expected `a -> a`, found `?2 -> ?0` \
     (`?0` cannot be `a`: a type variable would escape its scope)"
 #guard runToString "let g (x : _) = x\ng" == "2:1: the program's type `?1 -> ?1` is not determined"
 #guard runToString "if 1 then 2 else 3" ==
@@ -240,7 +240,7 @@ def docsOf (source : String) : List String :=
 #guard runToString "type Pack a = MkPack {s} s (s -> a)\nmatch MkPack True (\\b -> if b then 1 else 0) with\n| MkPack s f -> f s" == "1 : Int"
 -- Returning the hidden value lets its type escape. The message names it `s`.
 #guard runToString "type Pack a = MkPack {s} s (s -> a)\nmatch MkPack True (\\b -> if b then 1 else 0) with\n| MkPack s f -> s" ==
-  "3:17: type mismatch: expected `?7`, found `s` (`?7` cannot be `s`: a type variable would escape its scope)"
+  "3:17: type mismatch: expected `?6`, found `s` (`?6` cannot be `s`: a type variable would escape its scope)"
 -- Different packs of one type may hide different types.
 #guard runToString "type Pack a = MkPack {s} s (s -> a)\nlet open {a} (p : Pack a) : a = match p with\n  | MkPack x f -> f x\nopen (MkPack 'x' (\\c -> 5)) + open (MkPack 2 (\\n -> n + 1))" == "8 : Int"
 -- An arm is one type variable deeper per hidden type, so a polymorphic `let`
@@ -281,7 +281,7 @@ def packPrelude : String :=
 #guard runToString (packPrelude ++ "let q =\n  let (MkPack {t} x f) = p in f x\nq") == "1 : Int"
 #guard runToString (packPrelude ++ "let (MkPack x f) = p\nf x") == "1 : Int"
 #guard runToString (packPrelude ++ "let q =\n  let (MkPack x f) = p in x\nq") ==
-  "4:27: type mismatch: expected `?7`, found `s` (`?7` cannot be `s`: a type variable would escape its scope)"
+  "4:27: type mismatch: expected `?6`, found `s` (`?6` cannot be `s`: a type variable would escape its scope)"
 -- Naming the wrong number of type variables, or one twice.
 #guard runToString (packPrelude ++ "match p with\n| MkPack {t u} x f -> 1") ==
   "4:3: `MkPack` has 1 type variable(s) of its own, but the pattern names 2"

@@ -217,7 +217,9 @@ def lowerTyWith : Ty → m (EPL.Ty V)
   | .pair _ fst snd => do
       pure (.app (.app (.con pairType) (← lowerTyWith fst)) (← lowerTyWith snd))
   | .arrow _ domain codomain => do
-      pure (.arrow (← lowerTyWith domain) (← lowerTyWith codomain))
+      -- Written arrows borrow and are pure, for now (`!` and effects come with
+      -- the db syntax).
+      pure (.arrow (← lowerTyWith domain) .borrow .pure (← lowerTyWith codomain))
   | .con span name args => do
       let lowered ← lowerTysWith args
       match primOf name with
@@ -274,7 +276,7 @@ def lowerDecls (decls : List DataDecl) : Except LowerError (Globals × Signature
         EPL.CtorDecl)
     -- No surface type is affine yet: `Db` arrives with the db primitives,
     -- and then the flag is inferred (a declaration with an affine field).
-    pure (⟨decl.params.length, ctors, false⟩ : EPL.DataDecl)
+    pure (.data ⟨decl.params.length, ctors, false⟩ : EPL.Decl)
   pure (globals, sig)
 
 /-! ## Scopes -/
@@ -360,7 +362,7 @@ def Scope.leaf (scope : Scope) (span : Span) (expr : Source) : Lowered :=
   (expr, scope.origin span [])
 
 def Scope.app (scope : Scope) (span : Span) (function argument : Lowered) : Lowered :=
-  (.app function.1 argument.1, scope.origin span [function.2, argument.2])
+  (.call function.1 argument.1, scope.origin span [function.2, argument.2])
 
 def Scope.apps (scope : Scope) (span : Span) (head : Lowered) (args : List Lowered) : Lowered :=
   args.foldl (scope.app span) head
@@ -368,7 +370,7 @@ def Scope.apps (scope : Scope) (span : Span) (head : Lowered) (args : List Lower
 /-- A lambda binding the variable with id `id`. -/
 def Scope.lambda (scope : Scope) (span : Span) (ann : Option Template) (id : Nat)
     (body : Lowered) : Lowered :=
-  (.lambda ann body.1, scope.origin span [body.2] { binder := some (id, .domain) })
+  (.lambda ann .borrow body.1, scope.origin span [body.2] { binder := some (id, .domain) })
 
 /-- A match branch for constructor `ref` whose pattern binds the variables with
 ids `fieldIds`, one per field, located at `fieldSpan`. Like inference's
@@ -872,7 +874,7 @@ def lowerChain : Nat → Scope → Span → Bool → List (Binding × Expr) → 
           else lambdas
         let rest' ← lowerChain fuel (scope.bind name letId) block topLevel rest body
         -- An error at the let itself concerns its signature: name its binders.
-        pure (.letIn (template.map (⟨binders.length, ·⟩)) rhs'.1 rest'.1,
+        pure (.letIn (template.map (⟨binders.length, 0, ·⟩)) rhs'.1 rest'.1,
           inner.origin binding.span [rhs'.2, rest'.2] { binder := some (letId, .rhs) })
     | .pattern pattern => do
         let free := rhs.freeVars
@@ -897,7 +899,7 @@ def lowerChain : Nat → Scope → Span → Bool → List (Binding × Expr) → 
         let vars := pattern.vars.length
         modify fun state => { state with names := state.names.mapIdx fun index info =>
           if named ≤ index ∧ index < named + vars then { info with binding := true } else info }
-        pure (.letIn (template.map (⟨binders.length, ·⟩)) rhs'.1 tree.1,
+        pure (.letIn (template.map (⟨binders.length, 0, ·⟩)) rhs'.1 tree.1,
           inner.origin binding.span [rhs'.2, tree.2] { binder := some (id, .rhs) })
 end
 

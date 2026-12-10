@@ -53,6 +53,7 @@ def _root_.EPL.Surface.Error.code : Error → String
   | .infer .. | .notAFunction .. => "epl.type"
   | .notExhaustive .. | .notExhaustiveUnlocated => "epl.coverage"
   | .misplacedDoc _ => "epl.doc"
+  | .notAffine .. => "epl.affine"
 
 /-- A span's fields with UTF-16 columns: `startLine`, ..., `endCol`, or
 `scopeStartLine`, ... with the prefix `scope`. -/

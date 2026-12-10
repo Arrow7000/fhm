@@ -31,6 +31,9 @@ inductive Error where
   | notExhaustiveUnlocated
   /-- A doc comment at `span` documents nothing. -/
   | misplacedDoc (span : Span)
+  /-- The program is well typed but uses a db at `span` where it is not
+  live (see `AffineErrorReason`). -/
+  | notAffine (span : Span) (reason : AffineErrorReason)
   deriving Repr
 
 /-! ## Doc comments
@@ -110,9 +113,9 @@ def frontEnd (source : String) : Except Error Lowering := do
 /-- The subterm at `path`, if it is there. -/
 def _root_.EPL.Expr.at? {A : Type} : EPL.Expr A → List ExprStep → Option (EPL.Expr A)
   | expr, [] => some expr
-  | .lambda _ body, .lambdaBody :: path
-  | .app body _, .appFunction :: path
-  | .app _ body, .appArgument :: path
+  | .lambda _ _ body, .lambdaBody :: path
+  | .app body _ _ _, .appFunction :: path
+  | .app _ body _ _, .appArgument :: path
   | .letIn _ body _, .letRhs :: path
   | .letIn _ _ body, .letBody :: path
   | .fix _ body, .fixBody :: path
@@ -131,16 +134,16 @@ def Lowering.inferError (lowering : Lowering) (error : InferError) : Error :=
   match error.reason, lowering.term.at? error.path with
   | .undeterminedType _, _ => .infer lowering.globals lowering.body [] error
   -- Inference unified the function's type `actual` with `argument -> ?result`.
-  | .mismatch (.arrow argument (.var _)) (.arrow parameter _) cause, some (.app ..) =>
+  | .mismatch (.arrow argument _ _ _) (.arrow parameter _ _ _) cause, some (.app ..) =>
       let cause := match cause with
         | .clash left right => .clash right left
         | cause => cause
       let arg := at_ 1
       .infer lowering.globals arg.span arg.tyVars
         ⟨error.path ++ [.appArgument], .mismatch parameter argument cause⟩
-  | .mismatch (.arrow _ (.var _)) (.var _) _, some (.app ..) =>
+  | .mismatch (.arrow ..) (.var _) _, some (.app ..) =>
       .infer lowering.globals origin.span origin.tyVars error
-  | .mismatch (.arrow _ (.var _)) actual _, some (.app ..) =>
+  | .mismatch (.arrow ..) actual _, some (.app ..) =>
       let function := at_ 0
       .notAFunction lowering.globals function.span function.tyVars actual
   | _, _ => .infer lowering.globals origin.span origin.tyVars error
@@ -151,11 +154,17 @@ def Lowering.notExhaustive (lowering : Lowering) : Error :=
   | (span, ctor) :: _ => .notExhaustive span ctor
   | [] => .notExhaustiveUnlocated
 
-/-- Infer the type of a program and check that its matches are exhaustive. -/
+/-- Locate an affinity error. -/
+def Lowering.affineError (lowering : Lowering) (error : AffineError) : Error :=
+  .notAffine (lowering.origin.locate error.path).span error.reason
+
+/-- Infer the type of a program and check that its matches are exhaustive and
+its use of dbs affine. -/
 def check (source : String) : Except Error (Lowering × InferenceResult) := do
   let lowering ← frontEnd source
   let result ← (infer lowering.sig lowering.term).mapError lowering.inferError
   unless lowering.uncovered.isEmpty do throw lowering.notExhaustive
+  let _ ← (checkAffine lowering.sig [] result.elaboration).mapError lowering.affineError
   pure (lowering, result)
 
 /-- `check`, also returning the type of every core node (see `TypeTree`). -/
@@ -163,6 +172,7 @@ def checkWithTypes (source : String) : Except Error (Lowering × InferenceResult
   let lowering ← frontEnd source
   let (result, types) ← (inferWithTypes lowering.sig lowering.term).mapError lowering.inferError
   unless lowering.uncovered.isEmpty do throw lowering.notExhaustive
+  let _ ← (checkAffine lowering.sig [] result.elaboration).mapError lowering.affineError
   pure (lowering, result, types)
 
 /-- Infer the type of a program and run it for at most `fuel` steps: its value
@@ -173,12 +183,14 @@ def run (source : String) (fuel : Nat := 100000) :
   match evaluate lowering.sig lowering.term fuel with
   | .error (.rejected error) => throw (lowering.inferError error)
   | .error .notExhaustive => throw lowering.notExhaustive
+  | .error (.notAffine error) => throw (lowering.affineError error)
   | .ok ⟨result, outcome⟩ => pure (lowering, outcome.value?, result.ty)
 
 /-! ## Printing -/
 
 def parens (cond : Bool) (text : String) : String := if cond then s!"({text})" else text
 
+mutual
 /-- A type, at precedence `prec` (0: anywhere, 1: function position or arrow
 domain, 2: argument). -/
 def showTy (globals : Globals) (var : V → String) (rigid : Nat → String) :
@@ -186,8 +198,11 @@ def showTy (globals : Globals) (var : V → String) (rigid : Nat → String) :
   | _, .prim .int => "Int"
   | _, .prim .char => "Char"
   | _, .prim .unit => "Unit"
-  | prec, .arrow domain codomain =>
-      parens (prec ≥ 1) s!"{showTy globals var rigid 1 domain} -> {showTy globals var rigid 0 codomain}"
+  | prec, .arrow domain mode effect codomain =>
+      let own := match mode with | .own => "!" | .borrow => ""
+      parens (prec ≥ 1)
+        s!"{own}{showTy globals var rigid 1 domain} {showArrow globals var rigid effect} \
+          {showTy globals var rigid 0 codomain}"
   | _, .app (.app (.con 2) fst) snd =>
       s!"({showTy globals var rigid 0 fst}, {showTy globals var rigid 0 snd})"
   | prec, .app function argument =>
@@ -198,6 +213,18 @@ def showTy (globals : Globals) (var : V → String) (rigid : Nat → String) :
   | _, .rigid level => rigid level
   | _, .var v => var v
 
+/-- An arrow with effect `effect`: `->` if it is pure, `->{e}` otherwise. An
+effect not inferred yet prints as `->` too: unless something decides it, it
+will be pure. -/
+def showArrow (globals : Globals) (var : V → String) (rigid : Nat → String) :
+    EPL.Eff V → String
+  | .pure => "->"
+  | .reads version => s!"->\{{showTy globals var rigid 0 version}}"
+  | .bvar index => s!"->\{#{index}}"
+  | .rigid level => s!"->\{{rigid level}}"
+  | .var _ => "->"
+end
+
 /-- The name of rigid level `level` among `tyVars`. -/
 def rigidName (tyVars : List (String × Nat)) (level : Nat) : String :=
   ((tyVars.find? (·.2 == level)).map (·.1)).getD s!"'{level}"
@@ -207,6 +234,14 @@ def showSemTy (globals : Globals) (ty : SemTy) : String :=
 
 def showInfTy (globals : Globals) (tyVars : List (String × Nat)) (ty : InfTy) : String :=
   showTy globals (fun id => s!"?{id}") (rigidName tyVars) 0 ty
+
+/-- An effect: `pure`, a version, or an effect variable. -/
+def showInfEff (globals : Globals) (tyVars : List (String × Nat)) : InfEff → String
+  | .pure => "pure"
+  | .reads version => showInfTy globals tyVars version
+  | .bvar index => s!"#{index}"
+  | .rigid level => rigidName tyVars level
+  | .var id => s!"?{id}"
 
 /-- A printed value, with what printing it inside another value needs. -/
 inductive Shown where
@@ -232,7 +267,7 @@ def Shown.arg : Shown → String
 /-- Print the head of an application spine applied to `args`. Partial
 applications and functions print as `<function>`. -/
 def showValueAux (globals : Globals) : RuntimeExpr → List Shown → Shown
-  | .app function argument, args =>
+  | .app function argument _ _, args =>
       showValueAux globals function (showValueAux globals argument [] :: args)
   | .ctor ref, args =>
       let arity := ((globals.types[ref.type]?).bind (·.ctors[ref.index]?) |>.map (·.2)).getD 0
@@ -299,7 +334,7 @@ inductive NodeFact where
 its children's. -/
 def BinderTy.of (types : TypeTree) : BinderTy → Option InfTy
   | .domain => match types.ty with
-      | .arrow param _ => some param
+      | .arrow param _ _ _ => some param
       | _ => none
   | .rhs => types.children.head?.map TypeTree.ty
   | .self => some types.ty
@@ -576,16 +611,35 @@ def LowerErrorReason.describe : LowerErrorReason → String
 def holeName (name : String) : String :=
   if name.startsWith "_" then "_" else s!"?{name}"
 
-def _root_.EPL.UnifyError.describe (showTy : InfTy → String) : UnifyError → String
+def _root_.EPL.UnifyError.describe (showTy : InfTy → String) (showEff : InfEff → String) :
+    UnifyError → String
   | .clash left right => s!"`{showTy left}` is not `{showTy right}`"
   | .occurs id ty => s!"`?{id}` would be the infinite type `{showTy ty}`"
   | .escape id ty => s!"`?{id}` cannot be `{showTy ty}`: a type variable would escape its scope"
+  | .effectClash left right => s!"`{showEff left}` is not `{showEff right}`"
+  | .effectOccurs id effect => s!"`?{id}` would be the infinite effect `{showEff effect}`"
+  | .effectEscape id effect =>
+      s!"`?{id}` cannot be `{showEff effect}`: a variable would escape its scope"
   | .outOfFuel => "unification ran out of fuel"
 
-def _root_.EPL.InferErrorReason.describe (showTy : InfTy → String) : InferErrorReason → String
+def _root_.EPL.InferErrorReason.describe (showTy : InfTy → String) (showEff : InfEff → String) :
+    InferErrorReason → String
   | .unboundVar => "unbound variable"
   | .unknownCtor => "unknown constructor"
   | .noBool => "comparisons need `Bool`"
+  | .unknownDbOp => "this database operation needs `Db`, and an entity type that has the column"
+  | .elaborationOnly => "a source program cannot contain notes or versioned values"
+  | .readWithoutDb effect =>
+      s!"this reads `{showEff effect}`, but there is no db for it here"
+  | .effectMismatch expected actual _ =>
+      s!"this reads `{showEff actual}` through a db from outside the function, \
+        but the function already reads `{showEff expected}`; a function reads at most one version"
+  | .cannotLend ty =>
+      s!"this function borrows its argument, but `{showTy ty}` is not a db variable, \
+        so it cannot be lent (mark the parameter `!` to take it)"
+  | .ambiguousRead => "which db this reads through is not determined; annotate the version"
+  | .affineInstantiation ty =>
+      s!"a type variable cannot be `{showTy ty}`: values of that type may only be used once"
   | .illScopedAnnotation => "this annotation mentions a type variable that is not in scope"
   | .emptyMatch => "a match needs an arm"
   | .unknownType => "unknown type in a pattern"
@@ -597,10 +651,10 @@ def _root_.EPL.InferErrorReason.describe (showTy : InfTy → String) : InferErro
         s!"type mismatch: expected `{showTy expected}`, found `{showTy actual}`"
       else
         s!"type mismatch: expected `{showTy expected}`, found `{showTy actual}` \
-          ({(UnifyError.clash left right).describe showTy})"
+          ({(UnifyError.clash left right).describe showTy showEff})"
   | .mismatch expected actual cause =>
       s!"type mismatch: expected `{showTy expected}`, found `{showTy actual}` \
-        ({cause.describe showTy})"
+        ({cause.describe showTy showEff})"
   | .ambiguousSignature holes =>
       s!"the definition does not determine {", ".intercalate (holes.map holeName)} in its signature"
   | .undeterminedType ty => s!"the program's type `{showTy ty}` is not determined"
@@ -614,18 +668,30 @@ def Error.span : Error → Option Span
   | .notExhaustive span _ => some span
   | .notExhaustiveUnlocated => none
   | .misplacedDoc span => some span
+  | .notAffine span _ => some span
+
+def _root_.EPL.AffineErrorReason.describe : AffineErrorReason → String
+  | .consumedTwice => "this db has already been used up (given to a function that takes it)"
+  | .consumeBorrowed =>
+      "this function only borrows this db, so it cannot give it away \
+        (mark the parameter `!` to take it)"
+  | .lendConsumed => "this db is lent here, but it has already been used up"
+  | .readConsumed => "this reads through a db that has already been used up by now; read it before the write"
+  | .malformed => "this elaboration is malformed (not expected to happen)"
 
 def Error.message : Error → String
   | .lex error => error.reason.describe
   | .parse error => error.reason.describe
   | .lower error => error.reason.describe
-  | .infer globals _ tyVars error => error.reason.describe (showInfTy globals tyVars)
+  | .infer globals _ tyVars error =>
+      error.reason.describe (showInfTy globals tyVars) (showInfEff globals tyVars)
   | .notAFunction globals _ tyVars ty =>
       s!"this is applied to an argument, but its type `{showInfTy globals tyVars ty}` \
         is not a function type"
   | .notExhaustive _ ctor => s!"this match does not cover the case `{ctor}`"
   | .notExhaustiveUnlocated => "a match does not cover every case"
   | .misplacedDoc _ => "a doc comment must come before a `let`, a `type` or a constructor"
+  | .notAffine _ reason => reason.describe
 
 /-- `line:col: message` -/
 def Error.render (error : Error) : String :=
