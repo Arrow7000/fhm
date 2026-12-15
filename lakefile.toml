@@ -1,6 +1,6 @@
 name = "FHM"
 version = "0.1.0"
-defaultTargets = ["FHM"]
+defaultTargets = ["FHM", "EPL"]
 
 [[lean_lib]]
 name = "FHM"
@@ -46,7 +46,7 @@ roots = [
 name = "EPL"
 # Cleanroom explicit-polymorphism research language. Kept independent of the
 # FHM verified stack so experimental type systems do not inherit HM machinery.
-# `lake build EPL`; see EPL/Design.md.
+# Also a default build target; see EPL/Design.md.
 roots = [
   "EPL.Syntax",
   "EPL.Typing",
