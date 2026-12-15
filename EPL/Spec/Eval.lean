@@ -709,20 +709,21 @@ theorem run_value {store : DbStore} {expr : RuntimeExpr} (value : Value expr) (f
 
 /-- Every execution reaching a value is found by `run` with enough fuel. -/
 private theorem run_complete_aux {before after : DbStore × RuntimeExpr}
-    (steps : Steps before after) (_value : Value after.2) :
-    ∃ fuel, run fuel before.1 before.2 = after := by
+    (steps : Steps before after) (value : Value after.2) :
+    ∃ fuel, ∀ extra, run (fuel + extra) before.1 before.2 = after := by
   induction steps using Relation.ReflTransGen.head_induction_on with
-  | refl => exact ⟨0, rfl⟩
+  | refl => exact ⟨0, fun extra => by rw [Nat.zero_add, run_value value]⟩
   | head step _ ih =>
       obtain ⟨fuel, found⟩ := ih
-      refine ⟨fuel + 1, ?_⟩
-      rw [run, step?_complete step]
-      exact found
+      refine ⟨fuel + 1, fun extra => ?_⟩
+      rw [Nat.add_right_comm, run, step?_complete step]
+      exact found extra
 
-/-- Every execution reaching a value is found by `run` with enough fuel. -/
+/-- Every execution reaching a value is found by `run` with enough fuel, and
+any more fuel finds the same value. -/
 theorem run_complete {store store' : DbStore} {expr result : RuntimeExpr}
     (steps : Steps (store, expr) (store', result)) (value : Value result) :
-    ∃ fuel, run fuel store expr = (store', result) :=
+    ∃ fuel, ∀ extra, run (fuel + extra) store expr = (store', result) :=
   run_complete_aux steps value
 
 end Eval
