@@ -470,3 +470,23 @@ Error recovery and formatter work remain separate from these batches.
       completeness proof (`typecheck_accepts_iff`), and whether pattern
       compilation has to know about records. Write it up as a brief with an
       estimate. Worth doing after errors as data.
+
+## EPL: versioned databases
+
+The design is in [docs/versioned-db.md](./docs/versioned-db.md).
+
+- [ ] **Frank's convention on the surface.** An arrow written without an effect
+      is currently pure, and its parameter borrowed. It should take the
+      enclosing function's effect, and now its mode too.
+- [ ] **3e: generalise lambda `let`s over versions automatically.** A
+      version-polymorphic helper currently needs an explicit annotation.
+- [ ] **Aron's review of the commits after 2026-12-10 19:21** (`c12a0f2`,
+      `de4adff`, `ab8e7e7`, `99dec61`): metavariable sorts, `checkAffine`, the
+      `inferProgram` convention and, mainly, deciding the notes in a pass after
+      inference.
+- [ ] **A draft that links to rows it inserts itself.**
+- [ ] **Variadic `persist`.**
+- [ ] **Surface syntax for effects and `!`.**
+- [ ] **Whether columns get names** in the core.
+- [ ] **Erasure theorem:** forgetting the types of an elaborated program doesn't
+      change what it computes.
