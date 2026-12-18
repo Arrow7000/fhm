@@ -477,7 +477,15 @@ The design is in [docs/versioned-db.md](./docs/versioned-db.md).
 
 - [ ] **Frank's convention on the surface.** An arrow written without an effect
       is currently pure, and its parameter borrowed. It should take the
-      enclosing function's effect, and now its mode too.
+      enclosing function's effect. Modes follow the same convention (decided
+      2026-12-18): every unwritten mode of an affine parameter in a signature,
+      callbacks and the function's own parameters alike, is the signature's
+      one implicit mode binder, so `apply : (Db v -> T) -> Db v -> T` means
+      `forall m. (!m Db v -> T) -> !m Db v -> T`. The core has mode binders
+      already.
+- [ ] **A nicer `f db0` for `f : !Db v ->{v} T`.** It is rejected
+      (`readConsumed`): the db is given before the call's read. Some rewriting
+      or hoisting could make it work. Not a priority.
 - [ ] **3e: generalise lambda `let`s over versions automatically.** A
       version-polymorphic helper currently needs an explicit annotation.
 - [ ] **Aron's review of the commits after 2026-12-10 19:21** (`c12a0f2`,
