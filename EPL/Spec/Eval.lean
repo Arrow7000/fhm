@@ -11,15 +11,17 @@ None of this mentions types.
 namespace EPL
 namespace Eval
 
+variable {A : Type}
+
 /-! ## Spine facts -/
 
 /-- The spine is its head and its arguments. -/
-private theorem spine_eta {A : Type} (expr : Expr A) : expr.spine = (expr.spine.1, expr.spine.2) := by
+private theorem spine_eta (expr : Expr A) : expr.spine = (expr.spine.1, expr.spine.2) := by
   cases expr.spine
   rfl
 
 /-- Every argument on a value's spine is itself a value. -/
-private theorem Value.mem_spine {expr : RuntimeExpr} (value : Value expr) :
+private theorem Value.mem_spine {expr : Expr A} (value : Value expr) :
     ∀ arg ∈ expr.spine.2, Value arg := by
   cases value with
   | lit => intro arg h; simp [Expr.spine] at h
@@ -40,18 +42,18 @@ private theorem Value.mem_spine {expr : RuntimeExpr} (value : Value expr) :
 
 /-- The fields of an application's constructor spine are the arguments of the
 function's spine together with the argument. -/
-private theorem mem_spine_app {f a : RuntimeExpr} {lent : Bool} {via : Option RuntimeExpr}
-    {ref : CtorRef} {fields : List RuntimeExpr}
-    (hspine : (Expr.app f a lent via).spine = (.ctor ref, fields)) :
+private theorem mem_spine_app {f a : Expr A} {passing : SemMode} {via : Via (Expr A)}
+    {ref : CtorRef} {fields : List (Expr A)}
+    (hspine : (Expr.app f a passing via).spine = (.ctor ref, fields)) :
     arg ∈ fields ↔ arg ∈ f.spine.2 ∨ arg = a := by
   have hsnd : f.spine.2 ++ [a] = fields := by simpa using congrArg Prod.snd hspine
   rw [← hsnd, List.mem_append, List.mem_singleton]
 
 /-- If an application's spine is a constructor spine whose fields are values,
 the function part is itself a value. -/
-private theorem Value.of_app_spine {f a : RuntimeExpr} {lent : Bool} {via : Option RuntimeExpr}
-    {ref : CtorRef} {fields : List RuntimeExpr}
-    (hspine : (Expr.app f a lent via).spine = (.ctor ref, fields))
+private theorem Value.of_app_spine {f a : Expr A} {passing : SemMode} {via : Via (Expr A)}
+    {ref : CtorRef} {fields : List (Expr A)}
+    (hspine : (Expr.app f a passing via).spine = (.ctor ref, fields))
     (hall : ∀ field ∈ fields, Value field) : Value f := by
   have hfst : f.spine.1 = .ctor ref := by simpa using congrArg Prod.fst hspine
   have hsnd : f.spine.2 ++ [a] = fields := by simpa using congrArg Prod.snd hspine
@@ -61,10 +63,11 @@ private theorem Value.of_app_spine {f a : RuntimeExpr} {lent : Bool} {via : Opti
     exact hall field (by rw [← hsnd]; exact List.mem_append_left _ hfield)
 
 /-- An application of a constructor-spined value to a value is a value. -/
-private theorem Value.of_app_ctor {f a : RuntimeExpr} {lent : Bool} {via : Option RuntimeExpr}
+private theorem Value.of_app_ctor {f a : Expr A} {passing : SemMode} {via : Via (Expr A)}
     {ref : CtorRef}
-    (hf : Value f) (ha : Value a) (hfst : f.spine.1 = .ctor ref) : Value (.app f a lent via) := by
-  have hspine : (Expr.app f a lent via).spine = (.ctor ref, f.spine.2 ++ [a]) := by
+    (hf : Value f) (ha : Value a) (hfst : f.spine.1 = .ctor ref) :
+    Value (.app f a passing via) := by
+  have hspine : (Expr.app f a passing via).spine = (.ctor ref, f.spine.2 ++ [a]) := by
     rw [spine_eta]
     show (f.spine.1, f.spine.2 ++ [a]) = (.ctor ref, f.spine.2 ++ [a])
     rw [hfst]
@@ -78,12 +81,12 @@ private theorem Value.of_app_ctor {f a : RuntimeExpr} {lent : Bool} {via : Optio
 
 /-- Applying a partial operator value to a value is a value, provided the
 application is still partial. -/
-private theorem Value.of_app_primOp {f a : RuntimeExpr} {lent : Bool} {via : Option RuntimeExpr}
+private theorem Value.of_app_primOp {f a : Expr A} {passing : SemMode} {via : Via (Expr A)}
     {op : PrimOp} {arity : Nat}
     (hfst : f.spine.1 = .primOp op) (harity : op.arity = some arity)
     (hlen : f.spine.2.length + 1 < arity) (hf : Value f) (ha : Value a) :
-    Value (.app f a lent via) := by
-  have hspine : (Expr.app f a lent via).spine = (.primOp op, f.spine.2 ++ [a]) := by
+    Value (.app f a passing via) := by
+  have hspine : (Expr.app f a passing via).spine = (.primOp op, f.spine.2 ++ [a]) := by
     rw [spine_eta]
     show (f.spine.1, f.spine.2 ++ [a]) = (.primOp op, f.spine.2 ++ [a])
     rw [hfst]
@@ -96,10 +99,10 @@ private theorem Value.of_app_primOp {f a : RuntimeExpr} {lent : Bool} {via : Opt
     · exact ha
 
 /-- Applying a draft-builder value to a value is a value. -/
-private theorem Value.of_app_draft {f a : RuntimeExpr} {lent : Bool} {via : Option RuntimeExpr}
+private theorem Value.of_app_draft {f a : Expr A} {passing : SemMode} {via : Via (Expr A)}
     {op : PrimOp} (hfst : f.spine.1 = .primOp op) (harity : op.arity = none)
-    (hf : Value f) (ha : Value a) : Value (.app f a lent via) := by
-  have hspine : (Expr.app f a lent via).spine = (.primOp op, f.spine.2 ++ [a]) := by
+    (hf : Value f) (ha : Value a) : Value (.app f a passing via) := by
+  have hspine : (Expr.app f a passing via).spine = (.primOp op, f.spine.2 ++ [a]) := by
     rw [spine_eta]
     show (f.spine.1, f.spine.2 ++ [a]) = (.primOp op, f.spine.2 ++ [a])
     rw [hfst]
@@ -111,8 +114,8 @@ private theorem Value.of_app_draft {f a : RuntimeExpr} {lent : Bool} {via : Opti
   · exact ha
 
 /-- The function part of a value application is a value. -/
-private theorem Value.of_app_left {f a : RuntimeExpr} {lent : Bool} {via : Option RuntimeExpr}
-    (value : Value (.app f a lent via)) : Value f := by
+private theorem Value.of_app_left {f a : Expr A} {passing : SemMode} {via : Via (Expr A)}
+    (value : Value (.app f a passing via)) : Value f := by
   cases value with
   | primOp hspine harity hlen hall =>
       rename_i operands arity op
@@ -137,16 +140,16 @@ private theorem Value.of_app_left {f a : RuntimeExpr} {lent : Bool} {via : Optio
   | ctor hspine hall => exact Value.of_app_spine hspine hall
 
 /-- The argument part of a value application is a value. -/
-private theorem Value.of_app_right {f a : RuntimeExpr} {lent : Bool} {via : Option RuntimeExpr}
-    (value : Value (.app f a lent via)) : Value a :=
+private theorem Value.of_app_right {f a : Expr A} {passing : SemMode} {via : Via (Expr A)}
+    (value : Value (.app f a passing via)) : Value a :=
   Value.mem_spine value a (by simp [Expr.spine])
 
 /-- An application whose constructor spine is known passes the `isValue` check
 as soon as its two parts do. -/
-private theorem isValue_app_of_ctor_spine {f a : RuntimeExpr} {lent : Bool}
-    {via : Option RuntimeExpr} {ref : CtorRef} {fields : List RuntimeExpr}
-    (hspine : (Expr.app f a lent via).spine = (.ctor ref, fields))
-    (hf : isValue f = true) (ha : isValue a = true) : isValue (.app f a lent via) = true := by
+private theorem isValue_app_of_ctor_spine {f a : Expr A} {passing : SemMode}
+    {via : Via (Expr A)} {ref : CtorRef} {fields : List (Expr A)}
+    (hspine : (Expr.app f a passing via).spine = (.ctor ref, fields))
+    (hf : isValue f = true) (ha : isValue a = true) : isValue (.app f a passing via) = true := by
   have hfst : f.spine.1 = .ctor ref := by simpa using congrArg Prod.fst hspine
   have hspinef : f.spine = (.ctor ref, f.spine.2) := by rw [spine_eta, hfst]
   simp only [isValue, hf, ha, Bool.true_and]
@@ -154,11 +157,11 @@ private theorem isValue_app_of_ctor_spine {f a : RuntimeExpr} {lent : Bool}
 
 /-- An application whose operator spine is a partial operator passes the
 `isValue` check as soon as its two parts do. -/
-private theorem isValue_app_of_primOp_spine {f a : RuntimeExpr} {lent : Bool}
-    {via : Option RuntimeExpr} {op : PrimOp} {arity : Nat}
+private theorem isValue_app_of_primOp_spine {f a : Expr A} {passing : SemMode}
+    {via : Via (Expr A)} {op : PrimOp} {arity : Nat}
     (hfst : f.spine.1 = .primOp op) (harity : op.arity = some arity)
     (hlen : f.spine.2.length + 1 < arity)
-    (hf : isValue f = true) (ha : isValue a = true) : isValue (.app f a lent via) = true := by
+    (hf : isValue f = true) (ha : isValue a = true) : isValue (.app f a passing via) = true := by
   have hspinef : f.spine = (.primOp op, f.spine.2) := by rw [spine_eta, hfst]
   simp only [isValue, hf, ha, Bool.true_and]
   rw [hspinef]
@@ -168,10 +171,10 @@ private theorem isValue_app_of_primOp_spine {f a : RuntimeExpr} {lent : Bool}
 
 /-- An application whose operator spine is a draft builder passes the
 `isValue` check as soon as its two parts do. -/
-private theorem isValue_app_of_draft_spine {f a : RuntimeExpr} {lent : Bool}
-    {via : Option RuntimeExpr} {op : PrimOp}
+private theorem isValue_app_of_draft_spine {f a : Expr A} {passing : SemMode}
+    {via : Via (Expr A)} {op : PrimOp}
     (hfst : f.spine.1 = .primOp op) (harity : op.arity = none)
-    (hf : isValue f = true) (ha : isValue a = true) : isValue (.app f a lent via) = true := by
+    (hf : isValue f = true) (ha : isValue a = true) : isValue (.app f a passing via) = true := by
   have hspinef : f.spine = (.primOp op, f.spine.2) := by rw [spine_eta, hfst]
   simp only [isValue, hf, ha, Bool.true_and]
   rw [hspinef]
@@ -179,7 +182,7 @@ private theorem isValue_app_of_draft_spine {f a : RuntimeExpr} {lent : Bool}
   rw [harity]
 
 /-- Values pass the `isValue` check. -/
-private theorem isValue_of_value {expr : RuntimeExpr} (value : Value expr) : isValue expr = true := by
+private theorem isValue_of_value {expr : Expr A} (value : Value expr) : isValue expr = true := by
   induction expr using Expr.induction with
   | lit _ =>
       cases value with
@@ -229,11 +232,11 @@ private theorem isValue_of_value {expr : RuntimeExpr} (value : Value expr) : isV
       | primOp hspine _ _ _ => simp [Expr.spine] at hspine
       | draft hspine _ _ => simp [Expr.spine] at hspine
       | ctor hspine _ => simp [Expr.spine] at hspine
-  | app f a lent via ihf iha ihvia =>
+  | app f a passing via ihf iha ihvia =>
       cases value with
       | primOp hspine harity hlen hall =>
           rename_i operands arity op
-          have hvalue : Value (.app f a lent via) := .primOp hspine harity hlen hall
+          have hvalue : Value (.app f a passing via) := .primOp hspine harity hlen hall
           have hfst : f.spine.1 = .primOp op := by simpa using congrArg Prod.fst hspine
           have hsnd : f.spine.2 ++ [a] = operands := by simpa using congrArg Prod.snd hspine
           have hlen' : f.spine.2.length + 1 < arity := by
@@ -244,17 +247,17 @@ private theorem isValue_of_value {expr : RuntimeExpr} (value : Value expr) : isV
             (ihf (Value.of_app_left hvalue)) (iha (Value.of_app_right hvalue))
       | draft hspine harity hall =>
           rename_i operands op
-          have hvalue : Value (.app f a lent via) := .draft hspine harity hall
+          have hvalue : Value (.app f a passing via) := .draft hspine harity hall
           have hfst : f.spine.1 = .primOp op := by simpa using congrArg Prod.fst hspine
           exact isValue_app_of_draft_spine hfst harity
             (ihf (Value.of_app_left hvalue)) (iha (Value.of_app_right hvalue))
       | ctor hspine hall =>
-          have hvalue : Value (.app f a lent via) := .ctor hspine hall
+          have hvalue : Value (.app f a passing via) := .ctor hspine hall
           exact isValue_app_of_ctor_spine hspine
             (ihf (Value.of_app_left hvalue)) (iha (Value.of_app_right hvalue))
 
 /-- An operator with a computable value has arity two. -/
-private theorem PrimOp.arity_of_eval {op : PrimOp} {left right : PrimLit} {result : RuntimeExpr}
+private theorem PrimOp.arity_of_eval {op : PrimOp} {left right : PrimLit} {result : Expr A}
     (h : op.eval left right = some result) : op.arity = some 2 := by
   cases op with
   | intAdd => rfl
@@ -275,7 +278,7 @@ private theorem PrimOp.arity_pos {op : PrimOp} {arity : Nat} (h : op.arity = som
       cases d <;> simp [PrimOp.arity] at h <;> omega
 
 /-- An expression whose spine head is a saturated operator is not a value. -/
-private theorem not_value_of_primOp_spine {expr : RuntimeExpr} {op : PrimOp} {arity : Nat}
+private theorem not_value_of_primOp_spine {expr : Expr A} {op : PrimOp} {arity : Nat}
     (value : Value expr) (hfst : expr.spine.1 = .primOp op)
     (harity : op.arity = some arity) (hlen : arity ≤ expr.spine.2.length) :
     False := by
@@ -306,24 +309,24 @@ private theorem not_value_of_primOp_spine {expr : RuntimeExpr} {op : PrimOp} {ar
       simp at hfst
 
 /-- The `isValue` check for an application with an operator head. -/
-private theorem isValue_app_primOp_iff {op : PrimOp} {a : RuntimeExpr} {lent : Bool}
-    {via : Option RuntimeExpr} {arity : Nat} (harity : op.arity = some arity) :
-    isValue (.app (.primOp op) a lent via) = true ↔ isValue a = true ∧ 1 < arity := by
+private theorem isValue_app_primOp_iff {op : PrimOp} {a : Expr A} {passing : SemMode}
+    {via : Via (Expr A)} {arity : Nat} (harity : op.arity = some arity) :
+    isValue (.app (.primOp op) a passing via) = true ↔ isValue a = true ∧ 1 < arity := by
   simp [isValue, Expr.spine, harity]
 
 /-- The `isValue` check for an application with a draft-builder head. -/
-private theorem isValue_app_primOp_none {op : PrimOp} {a : RuntimeExpr} {lent : Bool}
-    {via : Option RuntimeExpr} (harity : op.arity = none) :
-    isValue (.app (.primOp op) a lent via) = true ↔ isValue a = true := by
+private theorem isValue_app_primOp_none {op : PrimOp} {a : Expr A} {passing : SemMode}
+    {via : Via (Expr A)} (harity : op.arity = none) :
+    isValue (.app (.primOp op) a passing via) = true ↔ isValue a = true := by
   simp [isValue, Expr.spine, harity]
 
 /-- The `isValue` check for an application with a constructor head. -/
-private theorem isValue_app_ctor_iff {ref : CtorRef} {a : RuntimeExpr} {lent : Bool}
-    {via : Option RuntimeExpr} :
-    isValue (.app (.ctor ref) a lent via) = true ↔ isValue a = true := by
+private theorem isValue_app_ctor_iff {ref : CtorRef} {a : Expr A} {passing : SemMode}
+    {via : Via (Expr A)} :
+    isValue (.app (.ctor ref) a passing via) = true ↔ isValue a = true := by
   simp [isValue, Expr.spine]
 
-theorem isValue_iff : isValue expr = true ↔ Value expr := by
+theorem isValue_iff {expr : Expr A} : isValue expr = true ↔ Value expr := by
   constructor
   · intro h
     induction expr using Expr.induction with
@@ -341,7 +344,7 @@ theorem isValue_iff : isValue expr = true ↔ Value expr := by
     | fix _ _ => simp [isValue] at h
     | «match» _ _ => simp [isValue] at h
     | versioned _ => exact .versioned
-    | app f a lent via ihf iha ihvia =>
+    | app f a passing via ihf iha ihvia =>
         cases hf : f with
         | primOp op =>
             subst hf
@@ -350,7 +353,7 @@ theorem isValue_iff : isValue expr = true ↔ Value expr := by
                 have ha : isValue a = true := (isValue_app_primOp_none harity).mp h
                 exact .draft (by
                     simp [Expr.spine] :
-                    (Expr.app (.primOp op) a lent via).spine = (.primOp op, [a]))
+                    (Expr.app (.primOp op) a passing via).spine = (.primOp op, [a]))
                   harity (by
                   intro o ho
                   simp only [List.mem_singleton] at ho
@@ -360,7 +363,7 @@ theorem isValue_iff : isValue expr = true ↔ Value expr := by
                 obtain ⟨ha, hlen⟩ := (isValue_app_primOp_iff harity).mp h
                 refine .primOp (by
                     simp [Expr.spine] :
-                    (Expr.app (.primOp op) a lent via).spine = (.primOp op, [a]))
+                    (Expr.app (.primOp op) a passing via).spine = (.primOp op, [a]))
                   harity ?_ ?_
                 · simpa using hlen
                 · intro o ho
@@ -379,23 +382,23 @@ theorem isValue_iff : isValue expr = true ↔ Value expr := by
             have ha : isValue a = true := (isValue_app_ctor_iff).mp h
             exact .of_app_ctor (.ctor rfl (by intro field hfield; simp at hfield))
               (iha ha) rfl
-        | app g b lent₂ via₂ =>
+        | app g b passing₂ via₂ =>
             subst hf
             nth_rewrite 1 [isValue.eq_6] at h
             simp only [Bool.and_eq_true] at h
             obtain ⟨⟨hvf, hva⟩, hsp⟩ := h
-            cases hs : (Expr.app g b lent₂ via₂).spine.1 with
+            cases hs : (Expr.app g b passing₂ via₂).spine.1 with
             | ctor ref =>
                 exact Value.of_app_ctor (ihf hvf) (iha hva) hs
             | primOp op =>
-                have hspine : (Expr.app g b lent₂ via₂).spine =
-                    (.primOp op, (Expr.app g b lent₂ via₂).spine.2) := by
+                have hspine : (Expr.app g b passing₂ via₂).spine =
+                    (.primOp op, (Expr.app g b passing₂ via₂).spine.2) := by
                   rw [spine_eta, hs]
                 cases harity : op.arity with
                 | none =>
                     exact Value.of_app_draft hs harity (ihf hvf) (iha hva)
                 | some arity =>
-                    have hlen : (Expr.app g b lent₂ via₂).spine.2.length + 1 < arity := by
+                    have hlen : (Expr.app g b passing₂ via₂).spine.2.length + 1 < arity := by
                       have hsimp := hsp
                       rw [hspine] at hsimp
                       dsimp only at hsimp
@@ -416,16 +419,16 @@ theorem isValue_iff : isValue expr = true ↔ Value expr := by
                 rw [spine_eta] at hsp; rw [hs] at hsp; simp at hsp
             | versioned v =>
                 rw [spine_eta] at hsp; rw [hs] at hsp; simp at hsp
-            | app x y lent₃ via₃ =>
+            | app x y passing₃ via₃ =>
                 rw [spine_eta] at hsp; rw [hs] at hsp; simp at hsp
   · exact isValue_of_value
 
 /-- A successful `reduceMatch` is the scrutinee's constructor's branch with
 its fields substituted. -/
-private theorem reduceMatch_some {scrutinee result : RuntimeExpr}
-    {branches : List (Pattern × RuntimeExpr)}
+private theorem reduceMatch_some {scrutinee result : Expr A}
+    {branches : List (Pattern × Expr A)}
     (found : reduceMatch scrutinee branches = some result) :
-    ∃ (ref : CtorRef) (fields : List RuntimeExpr) (body : RuntimeExpr),
+    ∃ (ref : CtorRef) (fields : List (Expr A)) (body : Expr A),
       scrutinee.spine = (.ctor ref, fields) ∧
         Expr.findBranch ref branches = some body ∧ result = body.substMany fields := by
   unfold reduceMatch at found
@@ -440,24 +443,24 @@ private theorem reduceMatch_some {scrutinee result : RuntimeExpr}
 
 /-- A constructor scrutinee with a branch reduces to that branch with the
 scrutinee's fields substituted. -/
-private theorem reduceMatch_eq_some {scrutinee : RuntimeExpr}
-    {branches : List (Pattern × RuntimeExpr)} {ref : CtorRef} {fields : List RuntimeExpr}
-    {body : RuntimeExpr} (hspine : scrutinee.spine = (.ctor ref, fields))
+private theorem reduceMatch_eq_some {scrutinee : Expr A}
+    {branches : List (Pattern × Expr A)} {ref : CtorRef} {fields : List (Expr A)}
+    {body : Expr A} (hspine : scrutinee.spine = (.ctor ref, fields))
     (hfind : Expr.findBranch ref branches = some body) :
     reduceMatch scrutinee branches = some (body.substMany fields) := by
   simp [reduceMatch, hspine, hfind]
 
 /-- Contracting an application of two values is a step. -/
-private theorem reduceApp_sound {store store' : DbStore} {via : Option RuntimeExpr}
-    {lent : Bool} {f a next : RuntimeExpr}
+private theorem reduceApp_sound {store store' : DbStore A} {via : Via (Expr A)}
+    {passing : SemMode} {f a next : Expr A}
     (found : reduceApp store via f a = some (store', next))
-    (hf : Value f) (ha : Value a) : Step store (.app f a lent via) store' next := by
+    (hf : Value f) (ha : Value a) : Step store (.app f a passing via) store' next := by
   simp only [reduceApp] at found
   split at found
   · cases found
     exact .beta ha
-  · rename_i op left lent₁ via₁ right
-    cases heval : op.eval left right with
+  · rename_i op left passing₁ via₁ right
+    cases heval : (op.eval left right : Option (Expr A)) with
     | none => simp [heval] at found
     | some result =>
         simp only [heval, Option.map_some, Option.some.injEq] at found
@@ -483,7 +486,7 @@ private theorem reduceApp_sound {store store' : DbStore} {via : Option RuntimeEx
       exact .id
     · rw [if_neg hentity] at found
       simp at found
-  · rename_i entity tag lent₁ via₁ init lent₂ via₂
+  · rename_i entity tag passing₁ via₁ init passing₂ via₂
     by_cases htag : tag = store.current
     · rw [if_pos htag] at found
       cases found
@@ -491,7 +494,7 @@ private theorem reduceApp_sound {store store' : DbStore} {via : Option RuntimeEx
       exact .fold htag hinit ha
     · rw [if_neg htag] at found
       simp at found
-  · rename_i draft lent₁ via₁ tag
+  · rename_i draft passing₁ via₁ tag
     by_cases htag : tag = store.current
     · rw [if_pos htag] at found
       cases hpersist : store.persist draft with
@@ -506,8 +509,8 @@ private theorem reduceApp_sound {store store' : DbStore} {via : Option RuntimeEx
   · simp at found
 
 /-- Values do not step. -/
-theorem Value.irreducible {store store' : DbStore} {next : RuntimeExpr}
-    (value : Value expr) : ¬ Step store expr store' next := by
+theorem Value.irreducible {store store' : DbStore A} {next : Expr A}
+    {expr : Expr A} (value : Value expr) : ¬ Step store expr store' next := by
   intro step
   induction step with
   | beta argument =>
@@ -556,7 +559,7 @@ theorem Value.irreducible {store store' : DbStore} {next : RuntimeExpr}
       | draft hspine _ _ => simp [Expr.spine] at hspine
       | ctor hspine _ => simp [Expr.spine] at hspine
 
-theorem step?_sound {store : DbStore} {expr : RuntimeExpr} {next : DbStore × RuntimeExpr}
+theorem step?_sound {store : DbStore A} {expr : Expr A} {next : DbStore A × Expr A}
     (found : step? store expr = some next) : Step store expr next.1 next.2 := by
   induction expr using Expr.induction generalizing next with
   | lit _ | primOp _ | ctor _ | var _ | lambda _ _ _ | versioned _ => simp [step?] at found
@@ -582,7 +585,7 @@ theorem step?_sound {store : DbStore} {expr : RuntimeExpr} {next : DbStore × Ru
       simp only [step?] at found
       cases found
       exact .fixUnfold
-  | app f a lent via ihf iha ihvia =>
+  | app f a passing via ihf iha ihvia =>
       simp only [step?] at found
       cases hstepf : step? store f with
       | some pair =>
@@ -638,13 +641,13 @@ theorem step?_sound {store : DbStore} {expr : RuntimeExpr} {next : DbStore × Ru
               simp at found
 
 /-- Values do not step. -/
-theorem step?_none_of_value {store : DbStore} {expr : RuntimeExpr} (value : Value expr) :
+theorem step?_none_of_value {store : DbStore A} {expr : Expr A} (value : Value expr) :
     step? store expr = none := by
   cases h : step? store expr with
   | none => rfl
   | some next => exact absurd (step?_sound h) (Value.irreducible value)
 
-theorem step?_complete {store store' : DbStore} {expr next : RuntimeExpr}
+theorem step?_complete {store store' : DbStore A} {expr next : Expr A}
     (step : Step store expr store' next) : step? store expr = some (store', next) := by
   induction step with
   | beta valueArg =>
@@ -679,8 +682,8 @@ theorem step?_complete {store store' : DbStore} {expr next : RuntimeExpr}
   | fixUnfold =>
       simp [step?]
 
-theorem Step.deterministic {store : DbStore} {expr : RuntimeExpr} {s₁ s₂ : DbStore}
-    {e₁ e₂ : RuntimeExpr} (first : Step store expr s₁ e₁) (second : Step store expr s₂ e₂) :
+theorem Step.deterministic {store : DbStore A} {expr : Expr A} {s₁ s₂ : DbStore A}
+    {e₁ e₂ : Expr A} (first : Step store expr s₁ e₁) (second : Step store expr s₂ e₂) :
     s₁ = s₂ ∧ e₁ = e₂ := by
   have h1 := step?_complete first
   have h2 := step?_complete second
@@ -688,7 +691,7 @@ theorem Step.deterministic {store : DbStore} {expr : RuntimeExpr} {s₁ s₂ : D
   have hp : (s₁, e₁) = (s₂, e₂) := Option.some.inj h
   exact ⟨congrArg Prod.fst hp, congrArg Prod.snd hp⟩
 
-theorem run_steps (fuel : Nat) (store : DbStore) (expr : RuntimeExpr) :
+theorem run_steps (fuel : Nat) (store : DbStore A) (expr : Expr A) :
     Steps (store, expr) (run fuel store expr) := by
   induction fuel generalizing store expr with
   | zero => exact Relation.ReflTransGen.refl
@@ -701,14 +704,14 @@ theorem run_steps (fuel : Nat) (store : DbStore) (expr : RuntimeExpr) :
           exact Relation.ReflTransGen.head (step?_sound h) (ih store' next)
 
 /-- `run` stays at a value. -/
-theorem run_value {store : DbStore} {expr : RuntimeExpr} (value : Value expr) (fuel : Nat) :
+theorem run_value {store : DbStore A} {expr : Expr A} (value : Value expr) (fuel : Nat) :
     run fuel store expr = (store, expr) := by
   cases fuel with
   | zero => rfl
   | succ fuel => rw [run, step?_none_of_value value]
 
 /-- Every execution reaching a value is found by `run` with enough fuel. -/
-private theorem run_complete_aux {before after : DbStore × RuntimeExpr}
+private theorem run_complete_aux {before after : DbStore A × Expr A}
     (steps : Steps before after) (value : Value after.2) :
     ∃ fuel, ∀ extra, run (fuel + extra) before.1 before.2 = after := by
   induction steps using Relation.ReflTransGen.head_induction_on with
@@ -721,7 +724,7 @@ private theorem run_complete_aux {before after : DbStore × RuntimeExpr}
 
 /-- Every execution reaching a value is found by `run` with enough fuel, and
 any more fuel finds the same value. -/
-theorem run_complete {store store' : DbStore} {expr result : RuntimeExpr}
+theorem run_complete {store store' : DbStore A} {expr result : Expr A}
     (steps : Steps (store, expr) (store', result)) (value : Value result) :
     ∃ fuel, ∀ extra, run (fuel + extra) store expr = (store', result) :=
   run_complete_aux steps value
