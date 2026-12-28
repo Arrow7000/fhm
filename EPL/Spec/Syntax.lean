@@ -16,10 +16,13 @@ mutually defined, so each law about types comes with its effect analogue
 follow by rewriting with them (`Ty.bind`, `Ty.instantiate`, ... are all
 `subst` by definition), a few by a fresh induction where that is shorter.
 
-`Ty.vars` lists the flexible variables of a type in *both* positions (a type
+Modes are not recursive, so their analogues (`Mode.subst_subst`, ...) are
+proved by cases, ahead of the `mutual` block that uses them.
+
+`Ty.vars` lists the flexible variables of a type in *all* positions (a type
 variable of a version inside an effect counts). Where it matters which map
-replaces a variable, the lemmas use `Ty.typeVars` and `Ty.effectVars`, which
-split the variables by the position they occur in.
+replaces a variable, the lemmas use `Ty.typeVars`, `Ty.effectVars` and
+`Ty.modeVars`, which split the variables by the position they occur in.
 
 Substitution under a scheme's binders is not capture-avoiding (`bvar`s are
 not shifted), so the lemmas that push a substitution through `instantiate`
@@ -32,37 +35,72 @@ namespace EPL
 namespace Eff
 
 /-- `Ty.substRigids` on an effect. -/
-def substRigids (f : Nat → Ty V) (g : Nat → Eff V) (effect : Eff V) : Eff V :=
-  effect.subst (.rigids f g)
+def substRigids (f : Nat → Ty V) (g : Nat → Eff V) (h : Nat → Mode V) (effect : Eff V) : Eff V :=
+  effect.subst (.rigids f g h)
 
 /-- `Ty.instantiate` on an effect. -/
-def instantiate (args : List (Ty V)) (effects : List (Eff V)) (effect : Eff V) : Eff V :=
-  effect.subst (.instantiate args effects)
+def instantiate (args : List (Ty V)) (effects : List (Eff V)) (modes : List (Mode V))
+    (effect : Eff V) : Eff V :=
+  effect.subst (.instantiate args effects modes)
 
 /-- `Ty.closeRigids` on an effect. -/
-def closeRigids (k n m : Nat) (effect : Eff V) : Eff V :=
+def closeRigids (k n m p : Nat) (effect : Eff V) : Eff V :=
   effect.substRigids (fun l => if k ≤ l ∧ l < k + n then .bvar (l - k) else .rigid l)
     (fun l => if k + n ≤ l ∧ l < k + n + m then .bvar (l - k - n) else .rigid l)
+    (fun l => if k + n + m ≤ l ∧ l < k + n + m + p then .bvar (l - k - n - m) else .rigid l)
 
 end Eff
+
+namespace Mode
+
+/-- `Ty.bind` on a mode. -/
+def bind (mode : Mode V) (f : V → Ty W) (g : V → Eff W) (h : V → Mode W) : Mode W :=
+  mode.subst (.ofVars f g h)
+
+/-- `Ty.substRigids` on a mode. -/
+def substRigids (f : Nat → Ty V) (g : Nat → Eff V) (h : Nat → Mode V) (mode : Mode V) : Mode V :=
+  mode.subst (.rigids f g h)
+
+/-- `Ty.instantiate` on a mode. -/
+def instantiate (args : List (Ty V)) (effects : List (Eff V)) (modes : List (Mode V))
+    (mode : Mode V) : Mode V :=
+  mode.subst (.instantiate args effects modes)
+
+/-- `Ty.closeRigids` on a mode. -/
+def closeRigids (k n m p : Nat) (mode : Mode V) : Mode V :=
+  mode.substRigids (fun l => if k ≤ l ∧ l < k + n then .bvar (l - k) else .rigid l)
+    (fun l => if k + n ≤ l ∧ l < k + n + m then .bvar (l - k - n) else .rigid l)
+    (fun l => if k + n + m ≤ l ∧ l < k + n + m + p then .bvar (l - k - n - m) else .rigid l)
+
+end Mode
+
+/-- `Ty.BlockScoped` on a mode: mode rigid levels are below `k` or inside the
+mode block `[k + n + m, k + n + m + p)`. -/
+def Mode.BlockScoped (k n m p : Nat) : Mode V → Prop
+  | .borrow | .own | .var _ => True
+  | .bvar _ => False
+  | .rigid level => level < k ∨ (k + n + m ≤ level ∧ level < k + n + m + p)
 
 mutual
 /-- Block scoping: the form of a type obtained by opening a scheme at depth
 `k`. Type rigid levels are below `k + n`; effect rigid levels are below `k`
-or inside the effect block `[k + n, k + n + m)`. No bound variables. -/
-def Ty.BlockScoped (k n m : Nat) : Ty V → Prop
+or inside the effect block `[k + n, k + n + m)`; mode rigid levels are below
+`k` or inside the mode block `[k + n + m, k + n + m + p)`. No bound
+variables. -/
+def Ty.BlockScoped (k n m p : Nat) : Ty V → Prop
   | .prim _ | .con _ | .var _ => True
-  | .arrow domain _ effect codomain =>
-      domain.BlockScoped k n m ∧ effect.BlockScoped k n m ∧ codomain.BlockScoped k n m
+  | .arrow domain mode effect codomain =>
+      domain.BlockScoped k n m p ∧ mode.BlockScoped k n m p ∧ effect.BlockScoped k n m p ∧
+        codomain.BlockScoped k n m p
   | .app function argument =>
-      function.BlockScoped k n m ∧ argument.BlockScoped k n m
+      function.BlockScoped k n m p ∧ argument.BlockScoped k n m p
   | .bvar _ => False
   | .rigid level => level < k + n
 
 /-- `Ty.BlockScoped` on an effect. -/
-def Eff.BlockScoped (k n m : Nat) : Eff V → Prop
+def Eff.BlockScoped (k n m p : Nat) : Eff V → Prop
   | .pure | .var _ => True
-  | .reads version => version.BlockScoped k n m
+  | .reads version => version.BlockScoped k n m p
   | .bvar _ => False
   | .rigid level => level < k ∨ (k + n ≤ level ∧ level < k + n + m)
 end
@@ -82,9 +120,13 @@ private theorem getD_eq_getElem {α : Type} {l : List α} {i : Nat} {d : α} (h 
 
 /-! ### The variables of a type, by position
 
-`Ty.vars` lists all flexible variables; these two split them by the position
-they occur in, so that a lemma can say which of the two maps of a bind acts on
-a given variable. -/
+`Ty.vars` lists all flexible variables; `Ty.typeVars`, `Ty.effectVars` and
+`Ty.modeVars` split them by the position they occur in, so that a lemma can say
+which of the three maps of a bind acts on a given variable. -/
+
+theorem Mode.subst_subst (σ : Subst U V) (τ : Subst V W) (mode : Mode U) :
+    (mode.subst σ).subst τ = mode.subst (σ.comp τ) := by
+  cases mode <;> rfl
 
 mutual
 theorem subst_subst (σ : Subst U V) (τ : Subst V W) (ty : Ty U) :
@@ -92,8 +134,8 @@ theorem subst_subst (σ : Subst U V) (τ : Subst V W) (ty : Ty U) :
   cases ty with
   | prim _ | con _ | bvar _ | rigid _ | var _ => rfl
   | arrow domain mode effect codomain =>
-      simp only [Ty.subst, subst_subst σ τ domain, Eff.subst_subst σ τ effect,
-        subst_subst σ τ codomain]
+      simp only [Ty.subst, subst_subst σ τ domain, Mode.subst_subst σ τ mode,
+        Eff.subst_subst σ τ effect, subst_subst σ τ codomain]
   | app domain codomain =>
       simp only [Ty.subst, subst_subst σ τ domain, subst_subst σ τ codomain]
 
@@ -105,12 +147,16 @@ theorem Eff.subst_subst (σ : Subst U V) (τ : Subst V W) (effect : Eff U) :
       simp only [Eff.subst, subst_subst σ τ version]
 end
 
+theorem Mode.subst_id (mode : Mode V) : mode.subst Subst.id = mode := by
+  cases mode <;> rfl
+
 mutual
 theorem subst_id (ty : Ty V) : ty.subst Subst.id = ty := by
   cases ty with
   | prim _ | con _ | bvar _ | rigid _ | var _ => rfl
   | arrow domain mode effect codomain =>
-      simp only [Ty.subst, subst_id domain, Eff.subst_id effect, subst_id codomain]
+      simp only [Ty.subst, subst_id domain, Mode.subst_id mode, Eff.subst_id effect,
+        subst_id codomain]
   | app domain codomain =>
       simp only [Ty.subst, subst_id domain, subst_id codomain]
 
@@ -121,16 +167,31 @@ theorem Eff.subst_id (effect : Eff V) : effect.subst Subst.id = effect := by
       simp only [Eff.subst, subst_id version]
 end
 
+theorem Mode.subst_congr {σ τ : Subst V W} {mode : Mode V} (inScope : mode.Scoped rigids modes)
+    (onModeBvar : ∀ i < modes, σ.modeBvar i = τ.modeBvar i)
+    (onModeRigid : ∀ l < rigids, σ.modeRigid l = τ.modeRigid l)
+    (onModeVar : ∀ v ∈ mode.vars, σ.modeVar v = τ.modeVar v) :
+    mode.subst σ = mode.subst τ := by
+  cases mode with
+  | borrow | own => rfl
+  | bvar index => exact onModeBvar index inScope
+  | rigid level => exact onModeRigid level inScope
+  | var v => exact onModeVar v (by simp [Mode.vars])
+
 /- Substitutions that agree on the variables a type mentions agree on it. -/
 mutual
 -- (type law; its effect analogue follows)
-theorem subst_congr {σ τ : Subst V W} {ty : Ty V} (inScope : ty.Scoped rigids binders effects)
+theorem subst_congr {σ τ : Subst V W} {ty : Ty V}
+    (inScope : ty.Scoped rigids binders effects modes)
     (onBvar : ∀ i < binders, σ.bvar i = τ.bvar i)
     (onRigid : ∀ l < rigids, σ.rigid l = τ.rigid l)
     (onVar : ∀ v ∈ ty.vars, σ.var v = τ.var v)
     (onEffBvar : ∀ i < effects, σ.effBvar i = τ.effBvar i)
     (onEffRigid : ∀ l < rigids, σ.effRigid l = τ.effRigid l)
-    (onEffVar : ∀ v ∈ ty.vars, σ.effVar v = τ.effVar v) :
+    (onEffVar : ∀ v ∈ ty.vars, σ.effVar v = τ.effVar v)
+    (onModeBvar : ∀ i < modes, σ.modeBvar i = τ.modeBvar i)
+    (onModeRigid : ∀ l < rigids, σ.modeRigid l = τ.modeRigid l)
+    (onModeVar : ∀ v ∈ ty.vars, σ.modeVar v = τ.modeVar v) :
     ty.subst σ = ty.subst τ := by
   cases ty with
   | prim _ | con _ => rfl
@@ -144,34 +205,46 @@ theorem subst_congr {σ τ : Subst V W} {ty : Ty V} (inScope : ty.Scoped rigids 
       have hd : domain.subst σ = domain.subst τ :=
         subst_congr inScope.1 onBvar onRigid
           (fun v hv => onVar v (by simp [Ty.vars, hv])) onEffBvar onEffRigid
-          (fun v hv => onEffVar v (by simp [Ty.vars, hv]))
+          (fun v hv => onEffVar v (by simp [Ty.vars, hv])) onModeBvar onModeRigid
+          (fun v hv => onModeVar v (by simp [Ty.vars, hv]))
+      have hm : mode.subst σ = mode.subst τ :=
+        Mode.subst_congr inScope.2.1 onModeBvar onModeRigid
+          (fun v hv => onModeVar v (by simp [Ty.vars, hv]))
       have he : effect.subst σ = effect.subst τ :=
-        Eff.subst_congr inScope.2.1 onBvar onRigid
+        Eff.subst_congr inScope.2.2.1 onBvar onRigid
           (fun v hv => onVar v (by simp [Ty.vars, hv])) onEffBvar onEffRigid
-          (fun v hv => onEffVar v (by simp [Ty.vars, hv]))
+          (fun v hv => onEffVar v (by simp [Ty.vars, hv])) onModeBvar onModeRigid
+          (fun v hv => onModeVar v (by simp [Ty.vars, hv]))
       have hc : codomain.subst σ = codomain.subst τ :=
-        subst_congr inScope.2.2 onBvar onRigid
+        subst_congr inScope.2.2.2 onBvar onRigid
           (fun v hv => onVar v (by simp [Ty.vars, hv])) onEffBvar onEffRigid
-          (fun v hv => onEffVar v (by simp [Ty.vars, hv]))
-      simp only [Ty.subst, hd, he, hc]
+          (fun v hv => onEffVar v (by simp [Ty.vars, hv])) onModeBvar onModeRigid
+          (fun v hv => onModeVar v (by simp [Ty.vars, hv]))
+      simp only [Ty.subst, hd, hm, he, hc]
   | app domain codomain =>
       have hd : domain.subst σ = domain.subst τ :=
         subst_congr inScope.1 onBvar onRigid
           (fun v hv => onVar v (by simp [Ty.vars, hv])) onEffBvar onEffRigid
-          (fun v hv => onEffVar v (by simp [Ty.vars, hv]))
+          (fun v hv => onEffVar v (by simp [Ty.vars, hv])) onModeBvar onModeRigid
+          (fun v hv => onModeVar v (by simp [Ty.vars, hv]))
       have hc : codomain.subst σ = codomain.subst τ :=
         subst_congr inScope.2 onBvar onRigid
           (fun v hv => onVar v (by simp [Ty.vars, hv])) onEffBvar onEffRigid
-          (fun v hv => onEffVar v (by simp [Ty.vars, hv]))
+          (fun v hv => onEffVar v (by simp [Ty.vars, hv])) onModeBvar onModeRigid
+          (fun v hv => onModeVar v (by simp [Ty.vars, hv]))
       simp only [Ty.subst, hd, hc]
 
-theorem Eff.subst_congr {σ τ : Subst V W} {effect : Eff V} (inScope : effect.Scoped rigids binders effects)
+theorem Eff.subst_congr {σ τ : Subst V W} {effect : Eff V}
+    (inScope : effect.Scoped rigids binders effects modes)
     (onBvar : ∀ i < binders, σ.bvar i = τ.bvar i)
     (onRigid : ∀ l < rigids, σ.rigid l = τ.rigid l)
     (onVar : ∀ v ∈ effect.vars, σ.var v = τ.var v)
     (onEffBvar : ∀ i < effects, σ.effBvar i = τ.effBvar i)
     (onEffRigid : ∀ l < rigids, σ.effRigid l = τ.effRigid l)
-    (onEffVar : ∀ v ∈ effect.vars, σ.effVar v = τ.effVar v) :
+    (onEffVar : ∀ v ∈ effect.vars, σ.effVar v = τ.effVar v)
+    (onModeBvar : ∀ i < modes, σ.modeBvar i = τ.modeBvar i)
+    (onModeRigid : ∀ l < rigids, σ.modeRigid l = τ.modeRigid l)
+    (onModeVar : ∀ v ∈ effect.vars, σ.modeVar v = τ.modeVar v) :
     effect.subst σ = effect.subst τ := by
   cases effect with
   | pure => rfl
@@ -182,9 +255,21 @@ theorem Eff.subst_congr {σ τ : Subst V W} {effect : Eff V} (inScope : effect.S
       have hv : version.subst σ = version.subst τ :=
         subst_congr inScope onBvar onRigid
           (fun v hv => onVar v (by simp [Eff.vars, hv])) onEffBvar onEffRigid
-          (fun v hv => onEffVar v (by simp [Eff.vars, hv]))
+          (fun v hv => onEffVar v (by simp [Eff.vars, hv])) onModeBvar onModeRigid
+          (fun v hv => onModeVar v (by simp [Eff.vars, hv]))
       simp only [Eff.subst, hv]
 end
+
+theorem Mode.subst_ext {σ τ : Subst V W} {mode : Mode V}
+    (onModeBvar : ∀ i, σ.modeBvar i = τ.modeBvar i)
+    (onModeRigid : ∀ l, σ.modeRigid l = τ.modeRigid l)
+    (onModeVar : ∀ v ∈ mode.vars, σ.modeVar v = τ.modeVar v) :
+    mode.subst σ = mode.subst τ := by
+  cases mode with
+  | borrow | own => rfl
+  | bvar index => exact onModeBvar index
+  | rigid level => exact onModeRigid level
+  | var v => exact onModeVar v (by simp [Mode.vars])
 
 /- `subst_congr` for a type of unknown scope. -/
 mutual
@@ -193,7 +278,10 @@ theorem subst_ext {σ τ : Subst V W} {ty : Ty V}
     (onVar : ∀ v ∈ ty.vars, σ.var v = τ.var v)
     (onEffBvar : ∀ i, σ.effBvar i = τ.effBvar i)
     (onEffRigid : ∀ l, σ.effRigid l = τ.effRigid l)
-    (onEffVar : ∀ v ∈ ty.vars, σ.effVar v = τ.effVar v) :
+    (onEffVar : ∀ v ∈ ty.vars, σ.effVar v = τ.effVar v)
+    (onModeBvar : ∀ i, σ.modeBvar i = τ.modeBvar i)
+    (onModeRigid : ∀ l, σ.modeRigid l = τ.modeRigid l)
+    (onModeVar : ∀ v ∈ ty.vars, σ.modeVar v = τ.modeVar v) :
     ty.subst σ = ty.subst τ := by
   cases ty with
   | prim _ | con _ => rfl
@@ -204,20 +292,28 @@ theorem subst_ext {σ τ : Subst V W} {ty : Ty V}
       have hd : domain.subst σ = domain.subst τ :=
         subst_ext onBvar onRigid (fun v hv => onVar v (by simp [Ty.vars, hv]))
           onEffBvar onEffRigid (fun v hv => onEffVar v (by simp [Ty.vars, hv]))
+          onModeBvar onModeRigid (fun v hv => onModeVar v (by simp [Ty.vars, hv]))
+      have hm : mode.subst σ = mode.subst τ :=
+        Mode.subst_ext onModeBvar onModeRigid
+          (fun v hv => onModeVar v (by simp [Ty.vars, hv]))
       have he : effect.subst σ = effect.subst τ :=
         Eff.subst_ext onBvar onRigid (fun v hv => onVar v (by simp [Ty.vars, hv]))
           onEffBvar onEffRigid (fun v hv => onEffVar v (by simp [Ty.vars, hv]))
+          onModeBvar onModeRigid (fun v hv => onModeVar v (by simp [Ty.vars, hv]))
       have hc : codomain.subst σ = codomain.subst τ :=
         subst_ext onBvar onRigid (fun v hv => onVar v (by simp [Ty.vars, hv]))
           onEffBvar onEffRigid (fun v hv => onEffVar v (by simp [Ty.vars, hv]))
-      simp only [Ty.subst, hd, he, hc]
+          onModeBvar onModeRigid (fun v hv => onModeVar v (by simp [Ty.vars, hv]))
+      simp only [Ty.subst, hd, hm, he, hc]
   | app domain codomain =>
       have hd : domain.subst σ = domain.subst τ :=
         subst_ext onBvar onRigid (fun v hv => onVar v (by simp [Ty.vars, hv]))
           onEffBvar onEffRigid (fun v hv => onEffVar v (by simp [Ty.vars, hv]))
+          onModeBvar onModeRigid (fun v hv => onModeVar v (by simp [Ty.vars, hv]))
       have hc : codomain.subst σ = codomain.subst τ :=
         subst_ext onBvar onRigid (fun v hv => onVar v (by simp [Ty.vars, hv]))
           onEffBvar onEffRigid (fun v hv => onEffVar v (by simp [Ty.vars, hv]))
+          onModeBvar onModeRigid (fun v hv => onModeVar v (by simp [Ty.vars, hv]))
       simp only [Ty.subst, hd, hc]
 
 theorem Eff.subst_ext {σ τ : Subst V W} {effect : Eff V}
@@ -225,7 +321,10 @@ theorem Eff.subst_ext {σ τ : Subst V W} {effect : Eff V}
     (onVar : ∀ v ∈ effect.vars, σ.var v = τ.var v)
     (onEffBvar : ∀ i, σ.effBvar i = τ.effBvar i)
     (onEffRigid : ∀ l, σ.effRigid l = τ.effRigid l)
-    (onEffVar : ∀ v ∈ effect.vars, σ.effVar v = τ.effVar v) :
+    (onEffVar : ∀ v ∈ effect.vars, σ.effVar v = τ.effVar v)
+    (onModeBvar : ∀ i, σ.modeBvar i = τ.modeBvar i)
+    (onModeRigid : ∀ l, σ.modeRigid l = τ.modeRigid l)
+    (onModeVar : ∀ v ∈ effect.vars, σ.modeVar v = τ.modeVar v) :
     effect.subst σ = effect.subst τ := by
   cases effect with
   | pure => rfl
@@ -236,18 +335,33 @@ theorem Eff.subst_ext {σ τ : Subst V W} {effect : Eff V}
       have hv : version.subst σ = version.subst τ :=
         subst_ext onBvar onRigid (fun v hv => onVar v (by simp [Eff.vars, hv]))
           onEffBvar onEffRigid (fun v hv => onEffVar v (by simp [Eff.vars, hv]))
+          onModeBvar onModeRigid (fun v hv => onModeVar v (by simp [Eff.vars, hv]))
       simp only [Eff.subst, hv]
 end
 
+theorem Mode.scoped_subst {σ : Subst V W} {mode : Mode V} (inScope : mode.Scoped rigids modes)
+    (onModeBvar : ∀ i < modes, (σ.modeBvar i).Scoped rigids' modes')
+    (onModeRigid : ∀ l < rigids, (σ.modeRigid l).Scoped rigids' modes')
+    (onModeVar : ∀ v ∈ mode.vars, (σ.modeVar v).Scoped rigids' modes') :
+    (mode.subst σ).Scoped rigids' modes' := by
+  cases mode with
+  | borrow | own => trivial
+  | bvar index => exact onModeBvar index inScope
+  | rigid level => exact onModeRigid level inScope
+  | var v => exact onModeVar v (by simp [Mode.vars])
+
 mutual
-theorem scoped_subst {σ : Subst V W} {ty : Ty V} (inScope : ty.Scoped rigids binders effects)
-    (onBvar : ∀ i < binders, (σ.bvar i).Scoped rigids' binders' effects')
-    (onRigid : ∀ l < rigids, (σ.rigid l).Scoped rigids' binders' effects')
-    (onVar : ∀ v ∈ ty.vars, (σ.var v).Scoped rigids' binders' effects')
-    (onEffBvar : ∀ i < effects, (σ.effBvar i).Scoped rigids' binders' effects')
-    (onEffRigid : ∀ l < rigids, (σ.effRigid l).Scoped rigids' binders' effects')
-    (onEffVar : ∀ v ∈ ty.vars, (σ.effVar v).Scoped rigids' binders' effects') :
-    (ty.subst σ).Scoped rigids' binders' effects' := by
+theorem scoped_subst {σ : Subst V W} {ty : Ty V} (inScope : ty.Scoped rigids binders effects modes)
+    (onBvar : ∀ i < binders, (σ.bvar i).Scoped rigids' binders' effects' modes')
+    (onRigid : ∀ l < rigids, (σ.rigid l).Scoped rigids' binders' effects' modes')
+    (onVar : ∀ v ∈ ty.vars, (σ.var v).Scoped rigids' binders' effects' modes')
+    (onEffBvar : ∀ i < effects, (σ.effBvar i).Scoped rigids' binders' effects' modes')
+    (onEffRigid : ∀ l < rigids, (σ.effRigid l).Scoped rigids' binders' effects' modes')
+    (onEffVar : ∀ v ∈ ty.vars, (σ.effVar v).Scoped rigids' binders' effects' modes')
+    (onModeBvar : ∀ i < modes, (σ.modeBvar i).Scoped rigids' modes')
+    (onModeRigid : ∀ l < rigids, (σ.modeRigid l).Scoped rigids' modes')
+    (onModeVar : ∀ v ∈ ty.vars, (σ.modeVar v).Scoped rigids' modes') :
+    (ty.subst σ).Scoped rigids' binders' effects' modes' := by
   cases ty with
   | prim _ | con _ => trivial
   | bvar index => exact onBvar index inScope
@@ -256,29 +370,40 @@ theorem scoped_subst {σ : Subst V W} {ty : Ty V} (inScope : ty.Scoped rigids bi
   | arrow domain mode effect codomain =>
       exact ⟨scoped_subst inScope.1 onBvar onRigid
           (fun v hv => onVar v (by simp [Ty.vars, hv])) onEffBvar onEffRigid
-          (fun v hv => onEffVar v (by simp [Ty.vars, hv])),
-        Eff.scoped_subst inScope.2.1 onBvar onRigid
+          (fun v hv => onEffVar v (by simp [Ty.vars, hv])) onModeBvar onModeRigid
+          (fun v hv => onModeVar v (by simp [Ty.vars, hv])),
+        Mode.scoped_subst inScope.2.1 onModeBvar onModeRigid
+          (fun v hv => onModeVar v (by simp [Ty.vars, hv])),
+        Eff.scoped_subst inScope.2.2.1 onBvar onRigid
           (fun v hv => onVar v (by simp [Ty.vars, hv])) onEffBvar onEffRigid
-          (fun v hv => onEffVar v (by simp [Ty.vars, hv])),
-        scoped_subst inScope.2.2 onBvar onRigid
+          (fun v hv => onEffVar v (by simp [Ty.vars, hv])) onModeBvar onModeRigid
+          (fun v hv => onModeVar v (by simp [Ty.vars, hv])),
+        scoped_subst inScope.2.2.2 onBvar onRigid
           (fun v hv => onVar v (by simp [Ty.vars, hv])) onEffBvar onEffRigid
-          (fun v hv => onEffVar v (by simp [Ty.vars, hv]))⟩
+          (fun v hv => onEffVar v (by simp [Ty.vars, hv])) onModeBvar onModeRigid
+          (fun v hv => onModeVar v (by simp [Ty.vars, hv]))⟩
   | app domain codomain =>
       exact ⟨scoped_subst inScope.1 onBvar onRigid
           (fun v hv => onVar v (by simp [Ty.vars, hv])) onEffBvar onEffRigid
-          (fun v hv => onEffVar v (by simp [Ty.vars, hv])),
+          (fun v hv => onEffVar v (by simp [Ty.vars, hv])) onModeBvar onModeRigid
+          (fun v hv => onModeVar v (by simp [Ty.vars, hv])),
         scoped_subst inScope.2 onBvar onRigid
           (fun v hv => onVar v (by simp [Ty.vars, hv])) onEffBvar onEffRigid
-          (fun v hv => onEffVar v (by simp [Ty.vars, hv]))⟩
+          (fun v hv => onEffVar v (by simp [Ty.vars, hv])) onModeBvar onModeRigid
+          (fun v hv => onModeVar v (by simp [Ty.vars, hv]))⟩
 
-theorem Eff.scoped_subst {σ : Subst V W} {effect : Eff V} (inScope : effect.Scoped rigids binders effects)
-    (onBvar : ∀ i < binders, (σ.bvar i).Scoped rigids' binders' effects')
-    (onRigid : ∀ l < rigids, (σ.rigid l).Scoped rigids' binders' effects')
-    (onVar : ∀ v ∈ effect.vars, (σ.var v).Scoped rigids' binders' effects')
-    (onEffBvar : ∀ i < effects, (σ.effBvar i).Scoped rigids' binders' effects')
-    (onEffRigid : ∀ l < rigids, (σ.effRigid l).Scoped rigids' binders' effects')
-    (onEffVar : ∀ v ∈ effect.vars, (σ.effVar v).Scoped rigids' binders' effects') :
-    (effect.subst σ).Scoped rigids' binders' effects' := by
+theorem Eff.scoped_subst {σ : Subst V W} {effect : Eff V}
+    (inScope : effect.Scoped rigids binders effects modes)
+    (onBvar : ∀ i < binders, (σ.bvar i).Scoped rigids' binders' effects' modes')
+    (onRigid : ∀ l < rigids, (σ.rigid l).Scoped rigids' binders' effects' modes')
+    (onVar : ∀ v ∈ effect.vars, (σ.var v).Scoped rigids' binders' effects' modes')
+    (onEffBvar : ∀ i < effects, (σ.effBvar i).Scoped rigids' binders' effects' modes')
+    (onEffRigid : ∀ l < rigids, (σ.effRigid l).Scoped rigids' binders' effects' modes')
+    (onEffVar : ∀ v ∈ effect.vars, (σ.effVar v).Scoped rigids' binders' effects' modes')
+    (onModeBvar : ∀ i < modes, (σ.modeBvar i).Scoped rigids' modes')
+    (onModeRigid : ∀ l < rigids, (σ.modeRigid l).Scoped rigids' modes')
+    (onModeVar : ∀ v ∈ effect.vars, (σ.modeVar v).Scoped rigids' modes') :
+    (effect.subst σ).Scoped rigids' binders' effects' modes' := by
   cases effect with
   | pure => trivial
   | bvar index => exact onEffBvar index inScope
@@ -287,213 +412,300 @@ theorem Eff.scoped_subst {σ : Subst V W} {effect : Eff V} (inScope : effect.Sco
   | reads version =>
       exact scoped_subst inScope onBvar onRigid
         (fun v hv => onVar v (by simp [Eff.vars, hv])) onEffBvar onEffRigid
-        (fun v hv => onEffVar v (by simp [Eff.vars, hv]))
+        (fun v hv => onEffVar v (by simp [Eff.vars, hv])) onModeBvar onModeRigid
+        (fun v hv => onModeVar v (by simp [Eff.vars, hv]))
 end
 
+theorem Mode.Scoped.mono {mode : Mode V} (inScope : mode.Scoped rigids modes)
+    (rigidsLe : rigids ≤ rigids') (modesLe : modes ≤ modes') :
+    mode.Scoped rigids' modes' := by
+  cases mode with
+  | borrow | own | var _ => trivial
+  | bvar index => exact Nat.lt_of_lt_of_le inScope modesLe
+  | rigid level => exact Nat.lt_of_lt_of_le inScope rigidsLe
+
 mutual
-theorem Scoped.mono {ty : Ty V} (inScope : ty.Scoped rigids binders effects)
+theorem Scoped.mono {ty : Ty V} (inScope : ty.Scoped rigids binders effects modes)
     (rigidsLe : rigids ≤ rigids') (bindersLe : binders ≤ binders')
-    (effectsLe : effects ≤ effects') :
-    ty.Scoped rigids' binders' effects' := by
+    (effectsLe : effects ≤ effects') (modesLe : modes ≤ modes') :
+    ty.Scoped rigids' binders' effects' modes' := by
   cases ty with
   | prim _ | con _ | var _ => trivial
   | bvar index => exact Nat.lt_of_lt_of_le inScope bindersLe
   | rigid level => exact Nat.lt_of_lt_of_le inScope rigidsLe
   | arrow domain mode effect codomain =>
-      exact ⟨Scoped.mono inScope.1 rigidsLe bindersLe effectsLe,
-        Eff.Scoped.mono inScope.2.1 rigidsLe bindersLe effectsLe,
-        Scoped.mono inScope.2.2 rigidsLe bindersLe effectsLe⟩
+      exact ⟨Scoped.mono inScope.1 rigidsLe bindersLe effectsLe modesLe,
+        Mode.Scoped.mono inScope.2.1 rigidsLe modesLe,
+        Eff.Scoped.mono inScope.2.2.1 rigidsLe bindersLe effectsLe modesLe,
+        Scoped.mono inScope.2.2.2 rigidsLe bindersLe effectsLe modesLe⟩
   | app domain codomain =>
-      exact ⟨Scoped.mono inScope.1 rigidsLe bindersLe effectsLe,
-        Scoped.mono inScope.2 rigidsLe bindersLe effectsLe⟩
+      exact ⟨Scoped.mono inScope.1 rigidsLe bindersLe effectsLe modesLe,
+        Scoped.mono inScope.2 rigidsLe bindersLe effectsLe modesLe⟩
 
-theorem Eff.Scoped.mono {effect : Eff V} (inScope : effect.Scoped rigids binders effects)
+theorem Eff.Scoped.mono {effect : Eff V} (inScope : effect.Scoped rigids binders effects modes)
     (rigidsLe : rigids ≤ rigids') (bindersLe : binders ≤ binders')
-    (effectsLe : effects ≤ effects') :
-    effect.Scoped rigids' binders' effects' := by
+    (effectsLe : effects ≤ effects') (modesLe : modes ≤ modes') :
+    effect.Scoped rigids' binders' effects' modes' := by
   cases effect with
   | pure | var _ => trivial
   | bvar index => exact Nat.lt_of_lt_of_le inScope effectsLe
   | rigid level => exact Nat.lt_of_lt_of_le inScope rigidsLe
   | reads version =>
-      exact Scoped.mono inScope rigidsLe bindersLe effectsLe
+      exact Scoped.mono inScope rigidsLe bindersLe effectsLe modesLe
 end
 
+theorem Mode.mem_vars_bind {mode : Mode V} {f : V → Ty W} {g : V → Eff W} {h : V → Mode W}
+    {w : W} : w ∈ (mode.bind f g h).vars ↔ ∃ v ∈ mode.vars, w ∈ (h v).vars := by
+  cases mode <;> simp [Mode.bind, Mode.subst, Ty.Subst.ofVars, Mode.vars]
+
 mutual
-theorem mem_vars_bind {ty : Ty V} {f : V → Ty W} {g : V → Eff W} {w : W} :
-    w ∈ (ty.bind f g).vars ↔
-      (∃ v ∈ ty.typeVars, w ∈ (f v).vars) ∨ (∃ v ∈ ty.effectVars, w ∈ (g v).vars) := by
+theorem mem_vars_bind {ty : Ty V} {f : V → Ty W} {g : V → Eff W} {h : V → Mode W} {w : W} :
+    w ∈ (ty.bind f g h).vars ↔
+      (∃ v ∈ ty.typeVars, w ∈ (f v).vars) ∨ (∃ v ∈ ty.effectVars, w ∈ (g v).vars) ∨
+        (∃ v ∈ ty.modeVars, w ∈ (h v).vars) := by
   cases ty with
   | prim _ | con _ | bvar _ | rigid _ =>
-      simp [Ty.bind, Ty.subst, Ty.Subst.ofVars, Ty.vars, Ty.typeVars, Ty.effectVars]
+      simp [Ty.bind, Ty.subst, Ty.Subst.ofVars, Ty.vars, Ty.typeVars, Ty.effectVars, Ty.modeVars]
   | var v =>
-      simp [Ty.bind, Ty.subst, Ty.Subst.ofVars, Ty.vars, Ty.typeVars, Ty.effectVars]
+      simp [Ty.bind, Ty.subst, Ty.Subst.ofVars, Ty.vars, Ty.typeVars, Ty.effectVars, Ty.modeVars]
   | arrow domain mode effect codomain =>
-      change w ∈ ((domain.bind f g).vars ++ (effect.bind f g).vars ++ (codomain.bind f g).vars) ↔
+      change w ∈ ((domain.bind f g h).vars ++ (mode.bind f g h).vars ++
+          (effect.bind f g h).vars ++ (codomain.bind f g h).vars) ↔
         (∃ v ∈ domain.typeVars ++ effect.typeVars ++ codomain.typeVars, w ∈ (f v).vars) ∨
-        (∃ v ∈ domain.effectVars ++ effect.effectVars ++ codomain.effectVars, w ∈ (g v).vars)
-      rw [List.mem_append, List.mem_append, mem_vars_bind, Eff.mem_vars_bind, mem_vars_bind,
-        exists_mem_append, exists_mem_append, exists_mem_append, exists_mem_append]
-      simp only [or_assoc, or_comm, or_left_comm]
+        (∃ v ∈ domain.effectVars ++ effect.effectVars ++ codomain.effectVars, w ∈ (g v).vars) ∨
+        (∃ v ∈ domain.modeVars ++ mode.vars ++ effect.modeVars ++ codomain.modeVars,
+          w ∈ (h v).vars)
+      rw [List.mem_append, List.mem_append, List.mem_append, mem_vars_bind, Mode.mem_vars_bind,
+        Eff.mem_vars_bind, mem_vars_bind]
+      simp only [exists_mem_append]
+      exact iff_of_eq (by ac_rfl)
   | app domain codomain =>
-      change w ∈ ((domain.bind f g).vars ++ (codomain.bind f g).vars) ↔
+      change w ∈ ((domain.bind f g h).vars ++ (codomain.bind f g h).vars) ↔
         (∃ v ∈ domain.typeVars ++ codomain.typeVars, w ∈ (f v).vars) ∨
-        (∃ v ∈ domain.effectVars ++ codomain.effectVars, w ∈ (g v).vars)
-      rw [List.mem_append, mem_vars_bind, mem_vars_bind,
-        exists_mem_append, exists_mem_append]
-      simp only [or_assoc, or_comm, or_left_comm]
+        (∃ v ∈ domain.effectVars ++ codomain.effectVars, w ∈ (g v).vars) ∨
+        (∃ v ∈ domain.modeVars ++ codomain.modeVars, w ∈ (h v).vars)
+      rw [List.mem_append, mem_vars_bind, mem_vars_bind]
+      simp only [exists_mem_append]
+      exact iff_of_eq (by ac_rfl)
 
-theorem Eff.mem_vars_bind {effect : Eff V} {f : V → Ty W} {g : V → Eff W} {w : W} :
-    w ∈ (effect.bind f g).vars ↔
-      (∃ v ∈ effect.typeVars, w ∈ (f v).vars) ∨ (∃ v ∈ effect.effectVars, w ∈ (g v).vars) := by
+theorem Eff.mem_vars_bind {effect : Eff V} {f : V → Ty W} {g : V → Eff W} {h : V → Mode W}
+    {w : W} :
+    w ∈ (effect.bind f g h).vars ↔
+      (∃ v ∈ effect.typeVars, w ∈ (f v).vars) ∨ (∃ v ∈ effect.effectVars, w ∈ (g v).vars) ∨
+        (∃ v ∈ effect.modeVars, w ∈ (h v).vars) := by
   cases effect with
   | pure | bvar _ | rigid _ =>
-      simp [Eff.bind, Eff.subst, Ty.Subst.ofVars, Eff.vars, Eff.typeVars, Eff.effectVars]
+      simp [Eff.bind, Eff.subst, Ty.Subst.ofVars, Eff.vars, Eff.typeVars, Eff.effectVars,
+        Eff.modeVars]
   | var v =>
-      simp [Eff.bind, Eff.subst, Ty.Subst.ofVars, Eff.vars, Eff.typeVars, Eff.effectVars]
+      simp [Eff.bind, Eff.subst, Ty.Subst.ofVars, Eff.vars, Eff.typeVars, Eff.effectVars,
+        Eff.modeVars]
   | reads version =>
-      change w ∈ (version.bind f g).vars ↔
+      change w ∈ (version.bind f g h).vars ↔
         (∃ v ∈ version.typeVars, w ∈ (f v).vars) ∨
-        (∃ v ∈ version.effectVars, w ∈ (g v).vars)
+        (∃ v ∈ version.effectVars, w ∈ (g v).vars) ∨
+        (∃ v ∈ version.modeVars, w ∈ (h v).vars)
       exact mem_vars_bind
 end
 
-theorem bind_bind (ty : Ty U) (f : U → Ty V) (g : U → Eff V)
-    (f' : V → Ty W) (g' : V → Eff W) :
-    (ty.bind f g).bind f' g' =
-      ty.bind (fun u => (f u).bind f' g') (fun u => (g u).bind f' g') :=
-  Ty.subst_subst (.ofVars f g) (.ofVars f' g') ty
+theorem bind_bind (ty : Ty U) (f : U → Ty V) (g : U → Eff V) (h : U → Mode V)
+    (f' : V → Ty W) (g' : V → Eff W) (h' : V → Mode W) :
+    (ty.bind f g h).bind f' g' h' =
+      ty.bind (fun u => (f u).bind f' g' h') (fun u => (g u).bind f' g' h')
+        (fun u => (h u).bind f' g' h') :=
+  Ty.subst_subst (.ofVars f g h) (.ofVars f' g' h') ty
 
-theorem bind_var (ty : Ty V) : ty.bind .var .var = ty :=
+theorem bind_var (ty : Ty V) : ty.bind .var .var .var = ty :=
   Ty.subst_id ty
 
+theorem Mode.bind_congr {mode : Mode V} {f f' : V → Ty W} {g g' : V → Eff W}
+    {h h' : V → Mode W} (agreeMode : ∀ v ∈ mode.vars, h v = h' v) :
+    mode.bind f g h = mode.bind f' g' h' := by
+  cases mode with
+  | borrow | own | bvar _ | rigid _ => rfl
+  | var v => exact agreeMode v (by simp [Mode.vars])
+
 mutual
-theorem bind_congr {ty : Ty V} {f f' : V → Ty W} {g g' : V → Eff W}
+theorem bind_congr {ty : Ty V} {f f' : V → Ty W} {g g' : V → Eff W} {h h' : V → Mode W}
     (agree : ∀ v ∈ ty.typeVars, f v = f' v)
-    (agreeEff : ∀ v ∈ ty.effectVars, g v = g' v) :
-    ty.bind f g = ty.bind f' g' := by
+    (agreeEff : ∀ v ∈ ty.effectVars, g v = g' v)
+    (agreeMode : ∀ v ∈ ty.modeVars, h v = h' v) :
+    ty.bind f g h = ty.bind f' g' h' := by
   cases ty with
   | prim _ | con _ | bvar _ | rigid _ => rfl
   | var v =>
       exact agree v (by simp [Ty.typeVars])
   | arrow domain mode effect codomain =>
-      change Ty.arrow (domain.bind f g) mode (effect.bind f g) (codomain.bind f g) =
-        Ty.arrow (domain.bind f' g') mode (effect.bind f' g') (codomain.bind f' g')
-      rw [bind_congr (fun v hv => agree v (by simp [Ty.typeVars, hv]))
-          (fun v hv => agreeEff v (by simp [Ty.effectVars, hv])),
-        Eff.bind_congr (fun v hv => agree v (by simp [Ty.typeVars, hv]))
-          (fun v hv => agreeEff v (by simp [Ty.effectVars, hv])),
-        bind_congr (fun v hv => agree v (by simp [Ty.typeVars, hv]))
-          (fun v hv => agreeEff v (by simp [Ty.effectVars, hv]))]
+      change Ty.arrow (domain.bind f g h) (mode.bind f g h) (effect.bind f g h)
+          (codomain.bind f g h) =
+        Ty.arrow (domain.bind f' g' h') (mode.bind f' g' h') (effect.bind f' g' h')
+          (codomain.bind f' g' h')
+      rw [bind_congr (ty := domain) (fun v hv => agree v (by simp [Ty.typeVars, hv]))
+          (fun v hv => agreeEff v (by simp [Ty.effectVars, hv]))
+          (fun v hv => agreeMode v (by simp [Ty.modeVars, hv])),
+        Mode.bind_congr (mode := mode) (fun v hv => agreeMode v (by simp [Ty.modeVars, hv])),
+        Eff.bind_congr (effect := effect) (fun v hv => agree v (by simp [Ty.typeVars, hv]))
+          (fun v hv => agreeEff v (by simp [Ty.effectVars, hv]))
+          (fun v hv => agreeMode v (by simp [Ty.modeVars, hv])),
+        bind_congr (ty := codomain) (fun v hv => agree v (by simp [Ty.typeVars, hv]))
+          (fun v hv => agreeEff v (by simp [Ty.effectVars, hv]))
+          (fun v hv => agreeMode v (by simp [Ty.modeVars, hv]))]
   | app domain codomain =>
-      change Ty.app (domain.bind f g) (codomain.bind f g) =
-        Ty.app (domain.bind f' g') (codomain.bind f' g')
-      rw [bind_congr (fun v hv => agree v (by simp [Ty.typeVars, hv]))
-          (fun v hv => agreeEff v (by simp [Ty.effectVars, hv])),
-        bind_congr (fun v hv => agree v (by simp [Ty.typeVars, hv]))
-          (fun v hv => agreeEff v (by simp [Ty.effectVars, hv]))]
+      change Ty.app (domain.bind f g h) (codomain.bind f g h) =
+        Ty.app (domain.bind f' g' h') (codomain.bind f' g' h')
+      rw [bind_congr (ty := domain) (fun v hv => agree v (by simp [Ty.typeVars, hv]))
+          (fun v hv => agreeEff v (by simp [Ty.effectVars, hv]))
+          (fun v hv => agreeMode v (by simp [Ty.modeVars, hv])),
+        bind_congr (ty := codomain) (fun v hv => agree v (by simp [Ty.typeVars, hv]))
+          (fun v hv => agreeEff v (by simp [Ty.effectVars, hv]))
+          (fun v hv => agreeMode v (by simp [Ty.modeVars, hv]))]
 
 theorem Eff.bind_congr {effect : Eff V} {f f' : V → Ty W} {g g' : V → Eff W}
+    {h h' : V → Mode W}
     (agree : ∀ v ∈ effect.typeVars, f v = f' v)
-    (agreeEff : ∀ v ∈ effect.effectVars, g v = g' v) :
-    effect.bind f g = effect.bind f' g' := by
+    (agreeEff : ∀ v ∈ effect.effectVars, g v = g' v)
+    (agreeMode : ∀ v ∈ effect.modeVars, h v = h' v) :
+    effect.bind f g h = effect.bind f' g' h' := by
   cases effect with
   | pure | bvar _ | rigid _ => rfl
   | var v =>
       exact agreeEff v (by simp [Eff.effectVars])
   | reads version =>
-      change Eff.reads (version.bind f g) = Eff.reads (version.bind f' g')
-      rw [bind_congr (fun v hv => agree v (by simp [Eff.typeVars, hv]))
-        (fun v hv => agreeEff v (by simp [Eff.effectVars, hv]))]
+      change Eff.reads (version.bind f g h) = Eff.reads (version.bind f' g' h')
+      rw [bind_congr (ty := version) (fun v hv => agree v (by simp [Eff.typeVars, hv]))
+        (fun v hv => agreeEff v (by simp [Eff.effectVars, hv]))
+        (fun v hv => agreeMode v (by simp [Eff.modeVars, hv]))]
 end
 
+theorem Mode.scoped_bind {mode : Mode V} {f : V → Ty W} {g : V → Eff W} {h : V → Mode W}
+    (inScope : mode.Scoped rigids modes)
+    (modeImages : ∀ v ∈ mode.vars, (h v).Scoped rigids modes) :
+    (mode.bind f g h).Scoped rigids modes := by
+  cases mode with
+  | borrow | own | bvar _ | rigid _ => exact inScope
+  | var v => exact modeImages v (by simp [Mode.vars])
+
 mutual
-theorem scoped_bind {ty : Ty V} {f : V → Ty W} {g : V → Eff W}
-    (inScope : ty.Scoped rigids binders effects)
-    (images : ∀ v ∈ ty.typeVars, (f v).Scoped rigids binders effects)
-    (effectImages : ∀ v ∈ ty.effectVars, (g v).Scoped rigids binders effects) :
-    (ty.bind f g).Scoped rigids binders effects := by
+theorem scoped_bind {ty : Ty V} {f : V → Ty W} {g : V → Eff W} {h : V → Mode W}
+    (inScope : ty.Scoped rigids binders effects modes)
+    (images : ∀ v ∈ ty.typeVars, (f v).Scoped rigids binders effects modes)
+    (effectImages : ∀ v ∈ ty.effectVars, (g v).Scoped rigids binders effects modes)
+    (modeImages : ∀ v ∈ ty.modeVars, (h v).Scoped rigids modes) :
+    (ty.bind f g h).Scoped rigids binders effects modes := by
   cases ty with
   | prim _ | con _ | bvar _ | rigid _ => exact inScope
   | var v => exact images v (by simp [Ty.typeVars])
   | arrow domain mode effect codomain =>
       exact ⟨scoped_bind inScope.1 (fun v hv => images v (by simp [Ty.typeVars, hv]))
-          (fun v hv => effectImages v (by simp [Ty.effectVars, hv])),
-        Eff.scoped_bind inScope.2.1 (fun v hv => images v (by simp [Ty.typeVars, hv]))
-          (fun v hv => effectImages v (by simp [Ty.effectVars, hv])),
-        scoped_bind inScope.2.2 (fun v hv => images v (by simp [Ty.typeVars, hv]))
-          (fun v hv => effectImages v (by simp [Ty.effectVars, hv]))⟩
+          (fun v hv => effectImages v (by simp [Ty.effectVars, hv]))
+          (fun v hv => modeImages v (by simp [Ty.modeVars, hv])),
+        Mode.scoped_bind inScope.2.1 (fun v hv => modeImages v (by simp [Ty.modeVars, hv])),
+        Eff.scoped_bind inScope.2.2.1 (fun v hv => images v (by simp [Ty.typeVars, hv]))
+          (fun v hv => effectImages v (by simp [Ty.effectVars, hv]))
+          (fun v hv => modeImages v (by simp [Ty.modeVars, hv])),
+        scoped_bind inScope.2.2.2 (fun v hv => images v (by simp [Ty.typeVars, hv]))
+          (fun v hv => effectImages v (by simp [Ty.effectVars, hv]))
+          (fun v hv => modeImages v (by simp [Ty.modeVars, hv]))⟩
   | app domain codomain =>
       exact ⟨scoped_bind inScope.1 (fun v hv => images v (by simp [Ty.typeVars, hv]))
-          (fun v hv => effectImages v (by simp [Ty.effectVars, hv])),
+          (fun v hv => effectImages v (by simp [Ty.effectVars, hv]))
+          (fun v hv => modeImages v (by simp [Ty.modeVars, hv])),
         scoped_bind inScope.2 (fun v hv => images v (by simp [Ty.typeVars, hv]))
-          (fun v hv => effectImages v (by simp [Ty.effectVars, hv]))⟩
+          (fun v hv => effectImages v (by simp [Ty.effectVars, hv]))
+          (fun v hv => modeImages v (by simp [Ty.modeVars, hv]))⟩
 
-theorem Eff.scoped_bind {effect : Eff V} {f : V → Ty W} {g : V → Eff W}
-    (inScope : effect.Scoped rigids binders effects)
-    (images : ∀ v ∈ effect.typeVars, (f v).Scoped rigids binders effects)
-    (effectImages : ∀ v ∈ effect.effectVars, (g v).Scoped rigids binders effects) :
-    (effect.bind f g).Scoped rigids binders effects := by
+theorem Eff.scoped_bind {effect : Eff V} {f : V → Ty W} {g : V → Eff W} {h : V → Mode W}
+    (inScope : effect.Scoped rigids binders effects modes)
+    (images : ∀ v ∈ effect.typeVars, (f v).Scoped rigids binders effects modes)
+    (effectImages : ∀ v ∈ effect.effectVars, (g v).Scoped rigids binders effects modes)
+    (modeImages : ∀ v ∈ effect.modeVars, (h v).Scoped rigids modes) :
+    (effect.bind f g h).Scoped rigids binders effects modes := by
   cases effect with
   | pure | bvar _ | rigid _ => exact inScope
   | var v => exact effectImages v (by simp [Eff.effectVars])
   | reads version =>
       exact scoped_bind inScope (fun v hv => images v (by simp [Eff.typeVars, hv]))
         (fun v hv => effectImages v (by simp [Eff.effectVars, hv]))
+        (fun v hv => modeImages v (by simp [Eff.modeVars, hv]))
 end
+
+theorem Mode.scoped_of_bind {mode : Mode V} {f : V → Ty W} {g : V → Eff W} {h : V → Mode W}
+    (inScope : (mode.bind f g h).Scoped rigids modes) :
+    mode.Scoped rigids modes ∧ (∀ v ∈ mode.vars, (h v).Scoped rigids modes) := by
+  cases mode with
+  | borrow | own => exact ⟨trivial, fun v hv => by simp [Mode.vars] at hv⟩
+  | bvar _ | rigid _ => exact ⟨inScope, fun v hv => by simp [Mode.vars] at hv⟩
+  | var v =>
+      refine ⟨trivial, fun w hw => ?_⟩
+      simp [Mode.vars] at hw
+      subst hw
+      exact inScope
 
 mutual
 /-- A bind keeps bound and rigid variables and embeds every image, so the
 scope of the result bounds the scope of the type and of every image. -/
-theorem scoped_of_bind {ty : Ty V} {f : V → Ty W} {g : V → Eff W}
-    (inScope : (ty.bind f g).Scoped rigids binders effects) :
-    ty.Scoped rigids binders effects ∧
-      (∀ v ∈ ty.typeVars, (f v).Scoped rigids binders effects) ∧
-      (∀ v ∈ ty.effectVars, (g v).Scoped rigids binders effects) := by
+theorem scoped_of_bind {ty : Ty V} {f : V → Ty W} {g : V → Eff W} {h : V → Mode W}
+    (inScope : (ty.bind f g h).Scoped rigids binders effects modes) :
+    ty.Scoped rigids binders effects modes ∧
+      (∀ v ∈ ty.typeVars, (f v).Scoped rigids binders effects modes) ∧
+      (∀ v ∈ ty.effectVars, (g v).Scoped rigids binders effects modes) ∧
+      (∀ v ∈ ty.modeVars, (h v).Scoped rigids modes) := by
   cases ty with
   | prim _ | con _ =>
-      refine ⟨trivial, ?_, ?_⟩
+      refine ⟨trivial, ?_, ?_, ?_⟩
       · intro v hv
         simp [Ty.typeVars] at hv
       · intro v hv
         simp [Ty.effectVars] at hv
+      · intro v hv
+        simp [Ty.modeVars] at hv
   | bvar _ | rigid _ =>
-      refine ⟨inScope, ?_, ?_⟩
+      refine ⟨inScope, ?_, ?_, ?_⟩
       · intro v hv
         simp [Ty.typeVars] at hv
       · intro v hv
         simp [Ty.effectVars] at hv
+      · intro v hv
+        simp [Ty.modeVars] at hv
   | var v =>
-      refine ⟨trivial, ?_, ?_⟩
+      refine ⟨trivial, ?_, ?_, ?_⟩
       · intro w hw
         simp [Ty.typeVars] at hw
         subst hw
         exact inScope
       · intro w hw
         simp [Ty.effectVars] at hw
+      · intro w hw
+        simp [Ty.modeVars] at hw
   | arrow domain mode effect codomain =>
-      obtain ⟨hd1, hd2, hd3⟩ := scoped_of_bind inScope.1
-      obtain ⟨he1, he2, he3⟩ := Eff.scoped_of_bind inScope.2.1
-      obtain ⟨hc1, hc2, hc3⟩ := scoped_of_bind inScope.2.2
-      refine ⟨⟨hd1, he1, hc1⟩, ?_, ?_⟩
+      obtain ⟨hd1, hd2, hd3, hd4⟩ := scoped_of_bind inScope.1
+      obtain ⟨hm1, hm2⟩ := Mode.scoped_of_bind inScope.2.1
+      obtain ⟨he1, he2, he3, he4⟩ := Eff.scoped_of_bind inScope.2.2.1
+      obtain ⟨hc1, hc2, hc3, hc4⟩ := scoped_of_bind inScope.2.2.2
+      refine ⟨⟨hd1, hm1, he1, hc1⟩, ?_, ?_, ?_⟩
       · intro v hv
         simp only [Ty.typeVars, List.mem_append] at hv
-        rcases hv with hv | hv
-        · rcases hv with hv | hv
-          · exact hd2 v hv
-          · exact he2 v hv
+        rcases hv with (hv | hv) | hv
+        · exact hd2 v hv
+        · exact he2 v hv
         · exact hc2 v hv
       · intro v hv
         simp only [Ty.effectVars, List.mem_append] at hv
-        rcases hv with hv | hv
-        · rcases hv with hv | hv
-          · exact hd3 v hv
-          · exact he3 v hv
+        rcases hv with (hv | hv) | hv
+        · exact hd3 v hv
+        · exact he3 v hv
         · exact hc3 v hv
+      · intro v hv
+        simp only [Ty.modeVars, List.mem_append] at hv
+        rcases hv with ((hv | hv) | hv) | hv
+        · exact hd4 v hv
+        · exact hm2 v hv
+        · exact he4 v hv
+        · exact hc4 v hv
   | app domain codomain =>
-      obtain ⟨hd1, hd2, hd3⟩ := scoped_of_bind inScope.1
-      obtain ⟨hc1, hc2, hc3⟩ := scoped_of_bind inScope.2
-      refine ⟨⟨hd1, hc1⟩, ?_, ?_⟩
+      obtain ⟨hd1, hd2, hd3, hd4⟩ := scoped_of_bind inScope.1
+      obtain ⟨hc1, hc2, hc3, hc4⟩ := scoped_of_bind inScope.2
+      refine ⟨⟨hd1, hc1⟩, ?_, ?_, ?_⟩
       · intro v hv
         simp only [Ty.typeVars, List.mem_append] at hv
         rcases hv with hv | hv
@@ -504,83 +716,122 @@ theorem scoped_of_bind {ty : Ty V} {f : V → Ty W} {g : V → Eff W}
         rcases hv with hv | hv
         · exact hd3 v hv
         · exact hc3 v hv
+      · intro v hv
+        simp only [Ty.modeVars, List.mem_append] at hv
+        rcases hv with hv | hv
+        · exact hd4 v hv
+        · exact hc4 v hv
 
-theorem Eff.scoped_of_bind {effect : Eff V} {f : V → Ty W} {g : V → Eff W}
-    (inScope : (effect.bind f g).Scoped rigids binders effects) :
-    effect.Scoped rigids binders effects ∧
-      (∀ v ∈ effect.typeVars, (f v).Scoped rigids binders effects) ∧
-      (∀ v ∈ effect.effectVars, (g v).Scoped rigids binders effects) := by
+theorem Eff.scoped_of_bind {effect : Eff V} {f : V → Ty W} {g : V → Eff W} {h : V → Mode W}
+    (inScope : (effect.bind f g h).Scoped rigids binders effects modes) :
+    effect.Scoped rigids binders effects modes ∧
+      (∀ v ∈ effect.typeVars, (f v).Scoped rigids binders effects modes) ∧
+      (∀ v ∈ effect.effectVars, (g v).Scoped rigids binders effects modes) ∧
+      (∀ v ∈ effect.modeVars, (h v).Scoped rigids modes) := by
   cases effect with
   | pure =>
-      refine ⟨trivial, ?_, ?_⟩
+      refine ⟨trivial, ?_, ?_, ?_⟩
       · intro v hv
         simp [Eff.typeVars] at hv
       · intro v hv
         simp [Eff.effectVars] at hv
+      · intro v hv
+        simp [Eff.modeVars] at hv
   | bvar _ | rigid _ =>
-      refine ⟨inScope, ?_, ?_⟩
+      refine ⟨inScope, ?_, ?_, ?_⟩
       · intro v hv
         simp [Eff.typeVars] at hv
       · intro v hv
         simp [Eff.effectVars] at hv
+      · intro v hv
+        simp [Eff.modeVars] at hv
   | var v =>
-      refine ⟨trivial, ?_, ?_⟩
+      refine ⟨trivial, ?_, ?_, ?_⟩
       · intro w hw
         simp [Eff.typeVars] at hw
       · intro w hw
         simp [Eff.effectVars] at hw
         subst hw
         exact inScope
+      · intro w hw
+        simp [Eff.modeVars] at hw
   | reads version =>
-      obtain ⟨hv1, hv2, hv3⟩ := scoped_of_bind inScope
-      exact ⟨hv1, hv2, hv3⟩
+      obtain ⟨hv1, hv2, hv3, hv4⟩ := scoped_of_bind inScope
+      exact ⟨hv1, hv2, hv3, hv4⟩
 end
+
+theorem Mode.bind_eq_bind_vars {mode : Mode V} {f f' : V → Ty W} {g g' : V → Eff W}
+    {h h' : V → Mode W} (equal : mode.bind f g h = mode.bind f' g' h') :
+    ∀ v ∈ mode.vars, h v = h' v := by
+  cases mode with
+  | borrow | own | bvar _ | rigid _ => intro v hv; simp [Mode.vars] at hv
+  | var v =>
+      intro w hw
+      simp [Mode.vars] at hw
+      subst hw
+      exact equal
 
 mutual
 /-- If two binds agree, the maps agree on every variable of the type. -/
 theorem bind_eq_bind_vars {ty : Ty V} {f f' : V → Ty W} {g g' : V → Eff W}
-    (equal : ty.bind f g = ty.bind f' g') :
-    (∀ v ∈ ty.typeVars, f v = f' v) ∧ (∀ v ∈ ty.effectVars, g v = g' v) := by
+    {h h' : V → Mode W} (equal : ty.bind f g h = ty.bind f' g' h') :
+    (∀ v ∈ ty.typeVars, f v = f' v) ∧ (∀ v ∈ ty.effectVars, g v = g' v) ∧
+      (∀ v ∈ ty.modeVars, h v = h' v) := by
   cases ty with
   | prim _ | con _ | bvar _ | rigid _ =>
-      refine ⟨?_, ?_⟩
+      refine ⟨?_, ?_, ?_⟩
       · intro v hv; simp [Ty.typeVars] at hv
       · intro v hv; simp [Ty.effectVars] at hv
+      · intro v hv; simp [Ty.modeVars] at hv
   | var v =>
-      refine ⟨?_, ?_⟩
+      refine ⟨?_, ?_, ?_⟩
       · intro w hw
         simp [Ty.typeVars] at hw
         subst hw
         exact equal
       · intro w hw
         simp [Ty.effectVars] at hw
+      · intro w hw
+        simp [Ty.modeVars] at hw
   | arrow domain mode effect codomain =>
       simp only [Ty.bind, Ty.subst] at equal
-      injection equal with hd _ he hc
-      obtain ⟨hd1, hd2⟩ := bind_eq_bind_vars (f := f) (f' := f') (g := g) (g' := g') hd
-      obtain ⟨he1, he2⟩ := Eff.bind_eq_bind_vars (f := f) (f' := f') (g := g) (g' := g') he
-      obtain ⟨hc1, hc2⟩ := bind_eq_bind_vars (f := f) (f' := f') (g := g) (g' := g') hc
-      refine ⟨?_, ?_⟩
+      injection equal with hd hm he hc
+      obtain ⟨hd1, hd2, hd3⟩ := bind_eq_bind_vars (ty := domain) (f := f) (f' := f') (g := g)
+        (g' := g') (h := h) (h' := h') hd
+      have hm1 := Mode.bind_eq_bind_vars (mode := mode) (f := f) (f' := f') (g := g)
+        (g' := g') (h := h) (h' := h') hm
+      obtain ⟨he1, he2, he3⟩ := Eff.bind_eq_bind_vars (effect := effect) (f := f) (f' := f')
+        (g := g) (g' := g') (h := h) (h' := h') he
+      obtain ⟨hc1, hc2, hc3⟩ := bind_eq_bind_vars (ty := codomain) (f := f) (f' := f') (g := g)
+        (g' := g') (h := h) (h' := h') hc
+      refine ⟨?_, ?_, ?_⟩
       · intro v hv
         simp only [Ty.typeVars, List.mem_append] at hv
-        rcases hv with hv | hv
-        · rcases hv with hv | hv
-          · exact hd1 v hv
-          · exact he1 v hv
+        rcases hv with (hv | hv) | hv
+        · exact hd1 v hv
+        · exact he1 v hv
         · exact hc1 v hv
       · intro v hv
         simp only [Ty.effectVars, List.mem_append] at hv
-        rcases hv with hv | hv
-        · rcases hv with hv | hv
-          · exact hd2 v hv
-          · exact he2 v hv
+        rcases hv with (hv | hv) | hv
+        · exact hd2 v hv
+        · exact he2 v hv
         · exact hc2 v hv
+      · intro v hv
+        simp only [Ty.modeVars, List.mem_append] at hv
+        rcases hv with ((hv | hv) | hv) | hv
+        · exact hd3 v hv
+        · exact hm1 v hv
+        · exact he3 v hv
+        · exact hc3 v hv
   | app domain codomain =>
       simp only [Ty.bind, Ty.subst] at equal
       injection equal with hd hc
-      obtain ⟨hd1, hd2⟩ := bind_eq_bind_vars (f := f) (f' := f') (g := g) (g' := g') hd
-      obtain ⟨hc1, hc2⟩ := bind_eq_bind_vars (f := f) (f' := f') (g := g) (g' := g') hc
-      refine ⟨?_, ?_⟩
+      obtain ⟨hd1, hd2, hd3⟩ := bind_eq_bind_vars (ty := domain) (f := f) (f' := f') (g := g)
+        (g' := g') (h := h) (h' := h') hd
+      obtain ⟨hc1, hc2, hc3⟩ := bind_eq_bind_vars (ty := codomain) (f := f) (f' := f') (g := g)
+        (g' := g') (h := h) (h' := h') hc
+      refine ⟨?_, ?_, ?_⟩
       · intro v hv
         simp only [Ty.typeVars, List.mem_append] at hv
         rcases hv with hv | hv
@@ -591,27 +842,48 @@ theorem bind_eq_bind_vars {ty : Ty V} {f f' : V → Ty W} {g g' : V → Eff W}
         rcases hv with hv | hv
         · exact hd2 v hv
         · exact hc2 v hv
+      · intro v hv
+        simp only [Ty.modeVars, List.mem_append] at hv
+        rcases hv with hv | hv
+        · exact hd3 v hv
+        · exact hc3 v hv
 
 theorem Eff.bind_eq_bind_vars {effect : Eff V} {f f' : V → Ty W} {g g' : V → Eff W}
-    (equal : effect.bind f g = effect.bind f' g') :
-    (∀ v ∈ effect.typeVars, f v = f' v) ∧ (∀ v ∈ effect.effectVars, g v = g' v) := by
+    {h h' : V → Mode W} (equal : effect.bind f g h = effect.bind f' g' h') :
+    (∀ v ∈ effect.typeVars, f v = f' v) ∧ (∀ v ∈ effect.effectVars, g v = g' v) ∧
+      (∀ v ∈ effect.modeVars, h v = h' v) := by
   cases effect with
   | pure | bvar _ | rigid _ =>
-      refine ⟨?_, ?_⟩
+      refine ⟨?_, ?_, ?_⟩
       · intro v hv; simp [Eff.typeVars] at hv
       · intro v hv; simp [Eff.effectVars] at hv
+      · intro v hv; simp [Eff.modeVars] at hv
   | var v =>
-      refine ⟨?_, ?_⟩
+      refine ⟨?_, ?_, ?_⟩
       · intro w hw; simp [Eff.typeVars] at hw
       · intro w hw
         simp [Eff.effectVars] at hw
         subst hw
         exact equal
+      · intro w hw; simp [Eff.modeVars] at hw
   | reads version =>
       simp only [Eff.bind, Eff.subst] at equal
       injection equal with hv
-      exact bind_eq_bind_vars (f := f) (f' := f') (g := g) (g' := g') hv
+      exact bind_eq_bind_vars (ty := version) (f := f) (f' := f') (g := g) (g' := g')
+        (h := h) (h' := h') hv
 end
+
+theorem Mode.vars_lift (mode : SemMode) : (mode.lift : Mode V).vars = [] := by
+  cases mode with
+  | var v => exact Empty.elim v
+  | _ => rfl
+
+/-- Binding a semantic mode's (absent) variables is `Mode.lift`. -/
+theorem Mode.bind_empty (mode : SemMode) :
+    (mode.bind Empty.elim Empty.elim Empty.elim : Mode V) = mode.lift := by
+  cases mode with
+  | var v => exact Empty.elim v
+  | _ => rfl
 
 mutual
 theorem vars_lift (ty : SemTy) : (ty.lift : Ty V).vars = [] := by
@@ -619,9 +891,11 @@ theorem vars_lift (ty : SemTy) : (ty.lift : Ty V).vars = [] := by
   | prim _ | con _ | bvar _ | rigid _ => rfl
   | var v => exact Empty.elim v
   | arrow domain mode effect codomain =>
-      change (domain.lift : Ty V).vars ++ (effect.lift : Eff V).vars ++
-        (codomain.lift : Ty V).vars = []
-      rw [vars_lift domain, Eff.vars_lift effect, vars_lift codomain]
+      change (domain.lift : Ty V).vars ++
+        (mode.bind Empty.elim Empty.elim Empty.elim : Mode V).vars ++
+        (effect.lift : Eff V).vars ++ (codomain.lift : Ty V).vars = []
+      rw [vars_lift domain, Mode.bind_empty, Mode.vars_lift, Eff.vars_lift effect,
+        vars_lift codomain]
       rfl
   | app domain codomain =>
       change (domain.lift : Ty V).vars ++ (codomain.lift : Ty V).vars = []
@@ -637,50 +911,72 @@ theorem Eff.vars_lift (effect : SemEff) : (effect.lift : Eff V).vars = [] := by
       exact vars_lift version
 end
 
-theorem lift_bind (ty : SemTy) (f : V → Ty W) (g : V → Eff W) :
-    (ty.lift : Ty V).bind f g = ty.lift := by
-  change (ty.bind Empty.elim Empty.elim).bind f g =
+theorem lift_bind (ty : SemTy) (f : V → Ty W) (g : V → Eff W) (h : V → Mode W) :
+    (ty.lift : Ty V).bind f g h = ty.lift := by
+  change (ty.bind Empty.elim Empty.elim Empty.elim).bind f g h =
     ty.bind (Empty.elim : Empty → Ty W) (Empty.elim : Empty → Eff W)
+      (Empty.elim : Empty → Mode W)
   rw [Ty.bind_bind]
   exact Ty.bind_congr (fun v _ => Empty.elim v) (fun v _ => Empty.elim v)
+    (fun v _ => Empty.elim v)
 
 theorem lift_self (ty : SemTy) : (ty.lift : SemTy) = ty := by
-  change ty.bind (Empty.elim : Empty → Ty Empty) Empty.elim = ty
-  have h : ty.bind (Empty.elim : Empty → Ty Empty) (Empty.elim : Empty → Eff Empty) =
-      ty.bind (fun v => .var v) (fun v => .var v) :=
+  change ty.bind (Empty.elim : Empty → Ty Empty) Empty.elim Empty.elim = ty
+  have h : ty.bind (Empty.elim : Empty → Ty Empty) (Empty.elim : Empty → Eff Empty)
+      (Empty.elim : Empty → Mode Empty) =
+      ty.bind (fun v => .var v) (fun v => .var v) (fun v => .var v) :=
     Ty.bind_congr (fun v _ => Empty.elim v) (fun v _ => Empty.elim v)
+      (fun v _ => Empty.elim v)
   rw [h, Ty.bind_var]
+
+theorem Mode.scoped_lift {mode : SemMode} :
+    (mode.lift : Mode V).Scoped rigids modes ↔ mode.Scoped rigids modes := by
+  cases mode with
+  | var v => exact Empty.elim v
+  | _ => rfl
 
 mutual
 theorem scoped_lift {ty : SemTy} :
-    (ty.lift : Ty V).Scoped rigids binders effects ↔ ty.Scoped rigids binders effects := by
+    (ty.lift : Ty V).Scoped rigids binders effects modes ↔
+      ty.Scoped rigids binders effects modes := by
   cases ty with
   | prim _ | con _ | bvar _ | rigid _ => rfl
   | var v => exact Empty.elim v
   | arrow domain mode effect codomain =>
-      change ((domain.lift : Ty V).Scoped rigids binders effects ∧
-        (effect.lift : Eff V).Scoped rigids binders effects ∧
-        (codomain.lift : Ty V).Scoped rigids binders effects) ↔
-        (domain.Scoped rigids binders effects ∧ effect.Scoped rigids binders effects ∧
-          codomain.Scoped rigids binders effects)
+      change ((domain.lift : Ty V).Scoped rigids binders effects modes ∧
+        (mode.bind Empty.elim Empty.elim Empty.elim : Mode V).Scoped rigids modes ∧
+        (effect.lift : Eff V).Scoped rigids binders effects modes ∧
+        (codomain.lift : Ty V).Scoped rigids binders effects modes) ↔
+        (domain.Scoped rigids binders effects modes ∧ mode.Scoped rigids modes ∧
+          effect.Scoped rigids binders effects modes ∧
+          codomain.Scoped rigids binders effects modes)
+      rw [Mode.bind_empty]
       exact and_congr (scoped_lift (ty := domain))
-        (and_congr (Eff.scoped_lift (effect := effect)) (scoped_lift (ty := codomain)))
+        (and_congr Mode.scoped_lift
+          (and_congr (Eff.scoped_lift (effect := effect)) (scoped_lift (ty := codomain))))
   | app domain codomain =>
-      change ((domain.lift : Ty V).Scoped rigids binders effects ∧
-        (codomain.lift : Ty V).Scoped rigids binders effects) ↔
-        (domain.Scoped rigids binders effects ∧ codomain.Scoped rigids binders effects)
+      change ((domain.lift : Ty V).Scoped rigids binders effects modes ∧
+        (codomain.lift : Ty V).Scoped rigids binders effects modes) ↔
+        (domain.Scoped rigids binders effects modes ∧
+          codomain.Scoped rigids binders effects modes)
       exact and_congr (scoped_lift (ty := domain)) (scoped_lift (ty := codomain))
 
 theorem Eff.scoped_lift {effect : SemEff} :
-    (effect.lift : Eff V).Scoped rigids binders effects ↔ effect.Scoped rigids binders effects := by
+    (effect.lift : Eff V).Scoped rigids binders effects modes ↔
+      effect.Scoped rigids binders effects modes := by
   cases effect with
   | pure | bvar _ | rigid _ => rfl
   | var v => exact Empty.elim v
   | reads version =>
-      change (version.lift : Ty V).Scoped rigids binders effects ↔
-        version.Scoped rigids binders effects
+      change (version.lift : Ty V).Scoped rigids binders effects modes ↔
+        version.Scoped rigids binders effects modes
       exact scoped_lift (ty := version)
 end
+
+private theorem Mode.lift_ground (sem : SemMode) : (sem.lift : Mode V).ground = some sem := by
+  cases sem with
+  | var v => exact Empty.elim v
+  | _ => rfl
 
 mutual
 private theorem lift_ground (sem : SemTy) : (sem.lift : Ty V).ground = some sem := by
@@ -692,10 +988,11 @@ private theorem lift_ground (sem : SemTy) : (sem.lift : Ty V).ground = some sem 
   | var v => exact Empty.elim v
   | arrow d mode e c =>
       change ((d.lift : Ty V).ground >>= fun x =>
-        ((e.lift : Eff V).ground >>= fun y =>
-          ((c.lift : Ty V).ground >>= fun z =>
-            some (Ty.arrow x mode y z)))) = some (Ty.arrow d mode e c)
-      rw [lift_ground d, Eff.lift_ground e, lift_ground c]
+        ((mode.bind Empty.elim Empty.elim Empty.elim : Mode V).ground >>= fun m =>
+          ((e.lift : Eff V).ground >>= fun y =>
+            ((c.lift : Ty V).ground >>= fun z =>
+              some (Ty.arrow x m y z))))) = some (Ty.arrow d mode e c)
+      rw [lift_ground d, Mode.bind_empty, Mode.lift_ground, Eff.lift_ground e, lift_ground c]
       rfl
   | app fn arg =>
       change ((fn.lift : Ty V).ground >>= fun x =>
@@ -731,6 +1028,16 @@ private theorem option_bind3_none {α β γ δ : Type} {o1 : Option α} {o2 : Op
       o1 = none ∨ o2 = none ∨ o3 = none := by
   cases o1 <;> cases o2 <;> cases o3 <;> simp
 
+private theorem option_bind4_none {α β γ δ ε : Type} {o1 : Option α} {o2 : Option β}
+    {o3 : Option γ} {o4 : Option δ} {g : α → β → γ → δ → ε} :
+    (o1 >>= fun x => o2 >>= fun y => o3 >>= fun z => o4 >>= fun w => some (g x y z w)) = none ↔
+      o1 = none ∨ o2 = none ∨ o3 = none ∨ o4 = none := by
+  cases o1 <;> cases o2 <;> cases o3 <;> cases o4 <;> simp
+
+private theorem Mode.ground_eq_some_aux (mode : Mode V) (sem : SemMode) :
+    mode.ground = some sem ↔ mode = sem.lift := by
+  cases mode <;> rcases sem with _ | _ | _ | _ | ⟨⟨⟩⟩ <;> simp [Mode.ground, Mode.lift]
+
 mutual
 private theorem ground_eq_some_aux (ty : Ty V) :
     ∀ sem : SemTy, ty.ground = some sem ↔ ty = sem.lift := by
@@ -752,12 +1059,14 @@ private theorem ground_eq_some_aux (ty : Ty V) :
       · intro h
         simp only [Ty.ground] at h
         obtain ⟨ds, hd, h2⟩ := Option.bind_eq_some_iff.mp h
-        obtain ⟨es, he, h3⟩ := Option.bind_eq_some_iff.mp h2
-        obtain ⟨cs, hc, h4⟩ := Option.bind_eq_some_iff.mp h3
-        obtain rfl := Option.some.inj h4
-        rw [(ground_eq_some_aux d ds).mp hd, (Eff.ground_eq_some_aux e es).mp he,
-          (ground_eq_some_aux c cs).mp hc]
-        rfl
+        obtain ⟨ms, hm, h3⟩ := Option.bind_eq_some_iff.mp h2
+        obtain ⟨es, he, h4⟩ := Option.bind_eq_some_iff.mp h3
+        obtain ⟨cs, hc, h5⟩ := Option.bind_eq_some_iff.mp h4
+        obtain rfl := Option.some.inj h5
+        rw [(ground_eq_some_aux d ds).mp hd, (Mode.ground_eq_some_aux mode ms).mp hm,
+          (Eff.ground_eq_some_aux e es).mp he, (ground_eq_some_aux c cs).mp hc]
+        change _ = Ty.arrow (ds.lift) (ms.bind Empty.elim Empty.elim Empty.elim) es.lift cs.lift
+        rw [Mode.bind_empty]
       · intro h; rw [h]; exact lift_ground sem
   | app fn arg =>
       intro sem
@@ -797,16 +1106,23 @@ private theorem Eff.ground_eq_some_aux (effect : Eff V) :
       · intro h; rw [h]; exact Eff.lift_ground sem
 end
 
+theorem Mode.ground_eq_some {mode : Mode V} {sem : SemMode} :
+    mode.ground = some sem ↔ mode = sem.lift :=
+  Mode.ground_eq_some_aux mode sem
+
 theorem ground_eq_some {ty : Ty V} {sem : SemTy} : ty.ground = some sem ↔ ty = sem.lift :=
   ground_eq_some_aux ty sem
+
+theorem Mode.ground_eq_none {mode : Mode V} : mode.ground = none ↔ mode.vars ≠ [] := by
+  cases mode <;> simp [Mode.ground, Mode.vars]
 
 mutual
 theorem ground_eq_none {ty : Ty V} : ty.ground = none ↔ ty.vars ≠ [] := by
   cases ty with
   | prim _ | con _ | bvar _ | rigid _ | var _ => simp [Ty.ground, Ty.vars]
   | arrow d mode e c =>
-      simp only [Ty.ground, Ty.vars, option_bind3_none, ground_eq_none, Eff.ground_eq_none,
-        ne_eq, List.append_eq_nil_iff, not_and_or]
+      simp only [Ty.ground, Ty.vars, option_bind4_none, ground_eq_none, Mode.ground_eq_none,
+        Eff.ground_eq_none, ne_eq, List.append_eq_nil_iff, not_and_or]
       tauto
   | app d c =>
       simp only [Ty.ground, Ty.vars, option_bind2_none, ground_eq_none, ne_eq,
@@ -819,245 +1135,314 @@ theorem Eff.ground_eq_none {effect : Eff V} : effect.ground = none ↔ effect.va
       simp only [Eff.ground, Eff.vars, option_bind_some_eq_none, ground_eq_none]
 end
 
-theorem instantiate_nil (ty : Ty V) : ty.instantiate [] [] = ty := by
+theorem instantiate_nil (ty : Ty V) : ty.instantiate [] [] [] = ty := by
   change ty.subst ⟨fun i => ([] : List (Ty V)).getD i (.bvar i), .rigid, .var,
-    fun i => ([] : List (Eff V)).getD i (.bvar i), .rigid, .var⟩ = ty
+    fun i => ([] : List (Eff V)).getD i (.bvar i), .rigid, .var,
+    fun i => ([] : List (Mode V)).getD i (.bvar i), .rigid, .var⟩ = ty
   exact Ty.subst_id ty
+
+/-- A mode with no bound variables is unchanged by `instantiate`. -/
+private theorem Mode.instantiate_closed {mode : Mode V} {args : List (Ty V)}
+    {effects : List (Eff V)} {modes : List (Mode V)} {rigids : Nat}
+    (h : mode.Scoped rigids 0) : mode.instantiate args effects modes = mode := by
+  cases mode with
+  | borrow | own | rigid _ | var _ => rfl
+  | bvar i => exact absurd h (Nat.not_lt_zero i)
 
 mutual
 /-- A type with no bound variables is unchanged by `instantiate`. -/
 private theorem instantiate_closed {ty : Ty V} {args : List (Ty V)} {effects : List (Eff V)}
-    {rigids : Nat} (h : ty.Scoped rigids 0 0) : ty.instantiate args effects = ty := by
+    {modes : List (Mode V)} {rigids : Nat} (h : ty.Scoped rigids 0 0 0) :
+    ty.instantiate args effects modes = ty := by
   cases ty with
   | prim _ | con _ | rigid _ | var _ => rfl
   | bvar i => exact absurd h (Nat.not_lt_zero i)
   | arrow d mode e c =>
-      change Ty.arrow (d.instantiate args effects) mode
-        (e.instantiate args effects) (c.instantiate args effects) = Ty.arrow d mode e c
-      rw [instantiate_closed h.1, Eff.instantiate_closed h.2.1, instantiate_closed h.2.2]
+      change Ty.arrow (d.instantiate args effects modes) (mode.instantiate args effects modes)
+        (e.instantiate args effects modes) (c.instantiate args effects modes) =
+        Ty.arrow d mode e c
+      rw [instantiate_closed h.1, Mode.instantiate_closed h.2.1, Eff.instantiate_closed h.2.2.1,
+        instantiate_closed h.2.2.2]
   | app fn arg =>
-      change Ty.app (fn.instantiate args effects) (arg.instantiate args effects) = Ty.app fn arg
+      change Ty.app (fn.instantiate args effects modes) (arg.instantiate args effects modes) =
+        Ty.app fn arg
       rw [instantiate_closed h.1, instantiate_closed h.2]
 
 private theorem Eff.instantiate_closed {effect : Eff V} {args : List (Ty V)}
-    {effects : List (Eff V)} {rigids : Nat} (h : effect.Scoped rigids 0 0) :
-    effect.instantiate args effects = effect := by
+    {effects : List (Eff V)} {modes : List (Mode V)} {rigids : Nat}
+    (h : effect.Scoped rigids 0 0 0) : effect.instantiate args effects modes = effect := by
   cases effect with
   | pure | rigid _ | var _ => rfl
   | bvar i => exact absurd h (Nat.not_lt_zero i)
   | reads version =>
-      change Eff.reads (version.instantiate args effects) = Eff.reads version
+      change Eff.reads (version.instantiate args effects modes) = Eff.reads version
       rw [instantiate_closed h]
 end
 
-private theorem getD_map_bind (args : List (Ty V)) (f : V → Ty W) (g : V → Eff W) (i : Nat) :
-    (args.getD i (.bvar i)).bind f g = (args.map (·.bind f g)).getD i (.bvar i) := by
+private theorem getD_map_bind (args : List (Ty V)) (f : V → Ty W) (g : V → Eff W)
+    (h : V → Mode W) (i : Nat) :
+    (args.getD i (.bvar i)).bind f g h = (args.map (·.bind f g h)).getD i (.bvar i) := by
   rw [List.getD_eq_getElem?_getD, List.getD_eq_getElem?_getD, List.getElem?_map]
   cases args[i]? <;> simp [Ty.bind, Ty.subst, Ty.Subst.ofVars]
 
 private theorem getD_map_bind_eff (effects : List (Eff V)) (f : V → Ty W) (g : V → Eff W)
-    (i : Nat) :
-    (effects.getD i (.bvar i)).bind f g = (effects.map (·.bind f g)).getD i (.bvar i) := by
+    (h : V → Mode W) (i : Nat) :
+    (effects.getD i (.bvar i)).bind f g h = (effects.map (·.bind f g h)).getD i (.bvar i) := by
   rw [List.getD_eq_getElem?_getD, List.getD_eq_getElem?_getD, List.getElem?_map]
   cases effects[i]? <;> simp [Eff.bind, Eff.subst, Ty.Subst.ofVars]
 
-theorem instantiate_bind (args : List (Ty V)) (effects : List (Eff V)) {ty : Ty V}
-    {f : V → Ty W} {g : V → Eff W}
-    (closed : ∀ v ∈ ty.vars, (f v).Scoped rigids 0 0)
-    (closedEff : ∀ v ∈ ty.vars, (g v).Scoped rigids 0 0) :
-    (ty.instantiate args effects).bind f g =
-      (ty.bind f g).instantiate (args.map (·.bind f g)) (effects.map (·.bind f g)) := by
+private theorem getD_map_bind_mode (modes : List (Mode V)) (f : V → Ty W) (g : V → Eff W)
+    (h : V → Mode W) (i : Nat) :
+    (modes.getD i (.bvar i)).bind f g h = (modes.map (·.bind f g h)).getD i (.bvar i) := by
+  rw [List.getD_eq_getElem?_getD, List.getD_eq_getElem?_getD, List.getElem?_map]
+  cases modes[i]? <;> simp [Mode.bind, Mode.subst, Ty.Subst.ofVars]
+
+theorem instantiate_bind (args : List (Ty V)) (effects : List (Eff V)) (modes : List (Mode V))
+    {ty : Ty V} {f : V → Ty W} {g : V → Eff W} {h : V → Mode W}
+    (closed : ∀ v ∈ ty.vars, (f v).Scoped rigids 0 0 0)
+    (closedEff : ∀ v ∈ ty.vars, (g v).Scoped rigids 0 0 0)
+    (closedMode : ∀ v ∈ ty.vars, (h v).Scoped rigids 0) :
+    (ty.instantiate args effects modes).bind f g h =
+      (ty.bind f g h).instantiate (args.map (·.bind f g h)) (effects.map (·.bind f g h))
+        (modes.map (·.bind f g h)) := by
   rw [Ty.bind, Ty.bind, Ty.instantiate, Ty.instantiate, Ty.subst_subst, Ty.subst_subst]
-  refine Ty.subst_ext (fun i => getD_map_bind args f g i) (fun _ => rfl) ?_
-    (fun i => getD_map_bind_eff effects f g i) (fun _ => rfl) ?_
+  refine Ty.subst_ext (fun i => getD_map_bind args f g h i) (fun _ => rfl) ?_
+    (fun i => getD_map_bind_eff effects f g h i) (fun _ => rfl) ?_
+    (fun i => getD_map_bind_mode modes f g h i) (fun _ => rfl) ?_
   · intro v hv
-    show f v = (f v).instantiate (args.map (fun a => a.bind f g))
-      (effects.map (fun e => e.bind f g))
+    show f v = (f v).instantiate (args.map (fun a => a.bind f g h))
+      (effects.map (fun e => e.bind f g h)) (modes.map (fun m => m.bind f g h))
     exact (instantiate_closed (closed v hv)).symm
   · intro v hv
-    show g v = (g v).instantiate (args.map (fun a => a.bind f g))
-      (effects.map (fun e => e.bind f g))
+    show g v = (g v).instantiate (args.map (fun a => a.bind f g h))
+      (effects.map (fun e => e.bind f g h)) (modes.map (fun m => m.bind f g h))
     exact (Eff.instantiate_closed (closedEff v hv)).symm
+  · intro v hv
+    show h v = (h v).instantiate (args.map (fun a => a.bind f g h))
+      (effects.map (fun e => e.bind f g h)) (modes.map (fun m => m.bind f g h))
+    exact (Mode.instantiate_closed (closedMode v hv)).symm
+
+theorem Mode.instantiate_scoped {mode : Mode V} {args : List (Ty V)} {effects : List (Eff V)}
+    {modes : List (Mode V)} (inScope : mode.Scoped rigids modes.length)
+    (modesScoped : ∀ mode ∈ modes, mode.Scoped rigids modes') :
+    (mode.instantiate args effects modes).Scoped rigids modes' := by
+  cases mode with
+  | borrow | own | var _ => trivial
+  | bvar i =>
+      show (modes.getD i (.bvar i)).Scoped rigids modes'
+      rw [getD_eq_getElem inScope]
+      exact modesScoped _ (List.getElem_mem inScope)
+  | rigid _ => exact inScope
 
 mutual
 theorem instantiate_scoped {ty : Ty V} {args : List (Ty V)} {effects : List (Eff V)}
-    (inScope : ty.Scoped rigids args.length effects.length)
-    (argsScoped : ∀ arg ∈ args, arg.Scoped rigids binders' effects')
-    (effectsScoped : ∀ effect ∈ effects, effect.Scoped rigids binders' effects') :
-    (ty.instantiate args effects).Scoped rigids binders' effects' := by
+    {modes : List (Mode V)}
+    (inScope : ty.Scoped rigids args.length effects.length modes.length)
+    (argsScoped : ∀ arg ∈ args, arg.Scoped rigids binders' effects' modes')
+    (effectsScoped : ∀ effect ∈ effects, effect.Scoped rigids binders' effects' modes')
+    (modesScoped : ∀ mode ∈ modes, mode.Scoped rigids modes') :
+    (ty.instantiate args effects modes).Scoped rigids binders' effects' modes' := by
   cases ty with
   | prim _ | con _ | var _ => trivial
   | bvar i =>
-      show (args.getD i (.bvar i)).Scoped rigids binders' effects'
+      show (args.getD i (.bvar i)).Scoped rigids binders' effects' modes'
       rw [getD_eq_getElem inScope]
       exact argsScoped _ (List.getElem_mem inScope)
   | rigid _ => exact inScope
   | arrow d mode e c =>
-      exact ⟨instantiate_scoped inScope.1 argsScoped effectsScoped,
-        Eff.instantiate_scoped inScope.2.1 argsScoped effectsScoped,
-        instantiate_scoped inScope.2.2 argsScoped effectsScoped⟩
+      exact ⟨instantiate_scoped inScope.1 argsScoped effectsScoped modesScoped,
+        Mode.instantiate_scoped inScope.2.1 modesScoped,
+        Eff.instantiate_scoped inScope.2.2.1 argsScoped effectsScoped modesScoped,
+        instantiate_scoped inScope.2.2.2 argsScoped effectsScoped modesScoped⟩
   | app d c =>
-      exact ⟨instantiate_scoped inScope.1 argsScoped effectsScoped,
-        instantiate_scoped inScope.2 argsScoped effectsScoped⟩
+      exact ⟨instantiate_scoped inScope.1 argsScoped effectsScoped modesScoped,
+        instantiate_scoped inScope.2 argsScoped effectsScoped modesScoped⟩
 
 theorem Eff.instantiate_scoped {effect : Eff V} {args : List (Ty V)} {effects : List (Eff V)}
-    (inScope : effect.Scoped rigids args.length effects.length)
-    (argsScoped : ∀ arg ∈ args, arg.Scoped rigids binders' effects')
-    (effectsScoped : ∀ effect ∈ effects, effect.Scoped rigids binders' effects') :
-    (effect.instantiate args effects).Scoped rigids binders' effects' := by
+    {modes : List (Mode V)}
+    (inScope : effect.Scoped rigids args.length effects.length modes.length)
+    (argsScoped : ∀ arg ∈ args, arg.Scoped rigids binders' effects' modes')
+    (effectsScoped : ∀ effect ∈ effects, effect.Scoped rigids binders' effects' modes')
+    (modesScoped : ∀ mode ∈ modes, mode.Scoped rigids modes') :
+    (effect.instantiate args effects modes).Scoped rigids binders' effects' modes' := by
   cases effect with
   | pure | var _ => trivial
   | bvar i =>
-      show (effects.getD i (.bvar i)).Scoped rigids binders' effects'
+      show (effects.getD i (.bvar i)).Scoped rigids binders' effects' modes'
       rw [getD_eq_getElem inScope]
       exact effectsScoped _ (List.getElem_mem inScope)
   | rigid _ => exact inScope
   | reads version =>
-      exact instantiate_scoped inScope argsScoped effectsScoped
+      exact instantiate_scoped inScope argsScoped effectsScoped modesScoped
 end
 
+theorem Mode.vars_closeRigids (k n m p : Nat) (mode : Mode V) :
+    (mode.closeRigids k n m p).vars = mode.vars := by
+  cases mode with
+  | borrow | own | bvar _ | var _ => rfl
+  | rigid level =>
+      by_cases h : k + n + m ≤ level ∧ level < k + n + m + p <;>
+        simp [Mode.closeRigids, Mode.substRigids, Ty.Subst.rigids, Mode.subst, Mode.vars, h]
+
 mutual
-theorem vars_closeRigids (k n m : Nat) (ty : Ty V) :
-    (ty.closeRigids k n m).vars = ty.vars := by
+theorem vars_closeRigids (k n m p : Nat) (ty : Ty V) :
+    (ty.closeRigids k n m p).vars = ty.vars := by
   cases ty with
   | prim _ | con _ | bvar _ | var _ => rfl
   | rigid level =>
       by_cases h : k ≤ level ∧ level < k + n <;>
         simp [Ty.closeRigids, Ty.substRigids, Ty.Subst.rigids, Ty.subst, Ty.vars, h]
   | arrow d mode e c =>
-      change ((d.closeRigids k n m).vars ++ (e.closeRigids k n m).vars ++
-        (c.closeRigids k n m).vars) = d.vars ++ e.vars ++ c.vars
-      rw [vars_closeRigids, Eff.vars_closeRigids, vars_closeRigids]
+      change ((d.closeRigids k n m p).vars ++ (mode.closeRigids k n m p).vars ++
+        (e.closeRigids k n m p).vars ++ (c.closeRigids k n m p).vars) =
+        d.vars ++ mode.vars ++ e.vars ++ c.vars
+      rw [vars_closeRigids, Mode.vars_closeRigids, Eff.vars_closeRigids, vars_closeRigids]
   | app d c =>
-      change ((d.closeRigids k n m).vars ++ (c.closeRigids k n m).vars) = d.vars ++ c.vars
+      change ((d.closeRigids k n m p).vars ++ (c.closeRigids k n m p).vars) = d.vars ++ c.vars
       rw [vars_closeRigids, vars_closeRigids]
 
-theorem Eff.vars_closeRigids (k n m : Nat) (effect : Eff V) :
-    (effect.closeRigids k n m).vars = effect.vars := by
+theorem Eff.vars_closeRigids (k n m p : Nat) (effect : Eff V) :
+    (effect.closeRigids k n m p).vars = effect.vars := by
   cases effect with
   | pure | bvar _ | var _ => rfl
   | rigid level =>
       by_cases h : k + n ≤ level ∧ level < k + n + m <;>
         simp [Eff.closeRigids, Eff.substRigids, Ty.Subst.rigids, Eff.subst, Eff.vars, h]
   | reads version =>
-      change (version.closeRigids k n m).vars = version.vars
-      exact vars_closeRigids k n m version
+      change (version.closeRigids k n m p).vars = version.vars
+      exact vars_closeRigids k n m p version
 end
 
-theorem substRigids_wf {ty : Ty V} {f : Nat → Ty V} {g : Nat → Eff V} (wf : ty.WF k)
-    (images : ∀ l < k, (f l).WF k') (effectImages : ∀ l < k, (g l).WF k') :
-    (ty.substRigids f g).WF k' :=
-  Ty.scoped_subst (rigids := k) (binders := 0) (effects := 0)
-    (rigids' := k') (binders' := 0) (effects' := 0)
+theorem substRigids_wf {ty : Ty V} {f : Nat → Ty V} {g : Nat → Eff V} {h : Nat → Mode V}
+    (wf : ty.WF k) (images : ∀ l < k, (f l).WF k') (effectImages : ∀ l < k, (g l).WF k')
+    (modeImages : ∀ l < k, (h l).WF k') :
+    (ty.substRigids f g h).WF k' :=
+  Ty.scoped_subst (rigids := k) (binders := 0) (effects := 0) (modes := 0)
+    (rigids' := k') (binders' := 0) (effects' := 0) (modes' := 0)
     wf (fun i hi => absurd hi (Nat.not_lt_zero i)) images (fun _ _ => trivial)
     (fun i hi => absurd hi (Nat.not_lt_zero i)) effectImages (fun _ _ => trivial)
+    (fun i hi => absurd hi (Nat.not_lt_zero i)) modeImages (fun _ _ => trivial)
+
+/-- Closing rigid levels absent from a mode leaves it unchanged. -/
+private theorem Mode.closeRigids_closed {mode : Mode V} (h : mode.WF k) (n m p : Nat) :
+    mode.closeRigids k n m p = mode := by
+  cases mode with
+  | borrow | own | bvar _ | var _ => rfl
+  | rigid level =>
+      have hlt : level < k := h
+      have hnot : ¬ (k + n + m ≤ level ∧ level < k + n + m + p) := by omega
+      simp [Mode.closeRigids, Mode.substRigids, Ty.Subst.rigids, Mode.subst, hnot]
 
 mutual
 /-- Closing rigid levels absent from a type leaves it unchanged. -/
-private theorem closeRigids_closed {ty : Ty V} (h : ty.WF k) (n m : Nat) :
-    ty.closeRigids k n m = ty := by
-  change ty.subst ⟨.bvar, (fun l => if k ≤ l ∧ l < k + n then .bvar (l - k) else .rigid l),
-    .var, .bvar, (fun l => if k + n ≤ l ∧ l < k + n + m then .bvar (l - k - n) else .rigid l),
-    .var⟩ = ty
-  have hcongr : ty.subst ⟨.bvar,
-      (fun l => if k ≤ l ∧ l < k + n then .bvar (l - k) else .rigid l), .var,
-      .bvar, (fun l => if k + n ≤ l ∧ l < k + n + m then .bvar (l - k - n) else .rigid l),
-      .var⟩ = ty.subst Subst.id := by
-    refine Ty.subst_congr h ?_ ?_ ?_ ?_ ?_ ?_
-    · intro i hi; exact absurd hi (Nat.not_lt_zero i)
-    · intro l hl
-      have hnot : ¬ (k ≤ l ∧ l < k + n) := by omega
-      change (if k ≤ l ∧ l < k + n then Ty.bvar (l - k) else Ty.rigid l) = Ty.rigid l
-      rw [if_neg hnot]
-    · intro v hv; rfl
-    · intro i hi; exact absurd hi (Nat.not_lt_zero i)
-    · intro l hl
-      have hnot : ¬ (k + n ≤ l ∧ l < k + n + m) := by omega
-      change (if k + n ≤ l ∧ l < k + n + m then Eff.bvar (l - k - n) else Eff.rigid l) =
-        Eff.rigid l
-      rw [if_neg hnot]
-    · intro v hv; rfl
-  rw [hcongr, Ty.subst_id]
+private theorem closeRigids_closed {ty : Ty V} (h : ty.WF k) (n m p : Nat) :
+    ty.closeRigids k n m p = ty := by
+  cases ty with
+  | prim _ | con _ | bvar _ | var _ => rfl
+  | rigid level =>
+      have hlt : level < k := h
+      have hnot : ¬ (k ≤ level ∧ level < k + n) := by omega
+      simp [Ty.closeRigids, Ty.substRigids, Ty.Subst.rigids, Ty.subst, hnot]
+  | arrow d mode e c =>
+      change Ty.arrow (d.closeRigids k n m p) (mode.closeRigids k n m p)
+        (e.closeRigids k n m p) (c.closeRigids k n m p) = Ty.arrow d mode e c
+      rw [closeRigids_closed h.1, Mode.closeRigids_closed h.2.1, Eff.closeRigids_closed h.2.2.1,
+        closeRigids_closed h.2.2.2]
+  | app d c =>
+      change Ty.app (d.closeRigids k n m p) (c.closeRigids k n m p) = Ty.app d c
+      rw [closeRigids_closed h.1, closeRigids_closed h.2]
 
-private theorem Eff.closeRigids_closed {effect : Eff V} (h : effect.WF k) (n m : Nat) :
-    effect.closeRigids k n m = effect := by
-  change effect.subst ⟨.bvar, (fun l => if k ≤ l ∧ l < k + n then .bvar (l - k) else .rigid l),
-    .var, .bvar, (fun l => if k + n ≤ l ∧ l < k + n + m then .bvar (l - k - n) else .rigid l),
-    .var⟩ = effect
-  have hcongr : effect.subst ⟨.bvar,
-      (fun l => if k ≤ l ∧ l < k + n then .bvar (l - k) else .rigid l), .var,
-      .bvar, (fun l => if k + n ≤ l ∧ l < k + n + m then .bvar (l - k - n) else .rigid l),
-      .var⟩ = effect.subst Subst.id := by
-    refine Eff.subst_congr h ?_ ?_ ?_ ?_ ?_ ?_
-    · intro i hi; exact absurd hi (Nat.not_lt_zero i)
-    · intro l hl
-      have hnot : ¬ (k ≤ l ∧ l < k + n) := by omega
-      change (if k ≤ l ∧ l < k + n then Ty.bvar (l - k) else Ty.rigid l) = Ty.rigid l
-      rw [if_neg hnot]
-    · intro v hv; rfl
-    · intro i hi; exact absurd hi (Nat.not_lt_zero i)
-    · intro l hl
-      have hnot : ¬ (k + n ≤ l ∧ l < k + n + m) := by omega
-      change (if k + n ≤ l ∧ l < k + n + m then Eff.bvar (l - k - n) else Eff.rigid l) =
-        Eff.rigid l
-      rw [if_neg hnot]
-    · intro v hv; rfl
-  rw [hcongr, Eff.subst_id]
+private theorem Eff.closeRigids_closed {effect : Eff V} (h : effect.WF k) (n m p : Nat) :
+    effect.closeRigids k n m p = effect := by
+  cases effect with
+  | pure | bvar _ | var _ => rfl
+  | rigid level =>
+      have hlt : level < k := h
+      have hnot : ¬ (k + n ≤ level ∧ level < k + n + m) := by omega
+      simp [Eff.closeRigids, Eff.substRigids, Ty.Subst.rigids, Eff.subst, hnot]
+  | reads version =>
+      change Eff.reads (version.closeRigids k n m p) = Eff.reads version
+      rw [closeRigids_closed h]
 end
+
+/-- `Ty.closeRigids_bind` on a mode. -/
+theorem Mode.closeRigids_bind {mode : Mode V} {f : V → Ty W} {g : V → Eff W} {h : V → Mode W}
+    (modeImages : ∀ v ∈ mode.vars, (h v).WF k) :
+    (mode.closeRigids k n m p).bind f g h = (mode.bind f g h).closeRigids k n m p := by
+  cases mode with
+  | borrow | own | bvar _ => rfl
+  | rigid level =>
+      by_cases hl : k + n + m ≤ level ∧ level < k + n + m + p <;>
+        simp [Mode.closeRigids, Mode.substRigids, Mode.bind, Mode.subst, Ty.Subst.rigids,
+          Ty.Subst.ofVars, hl]
+  | var v =>
+      show h v = (h v).closeRigids k n m p
+      exact (Mode.closeRigids_closed (modeImages v (by simp [Mode.vars])) n m p).symm
 
 mutual
 /-- Closing a block commutes with a bind whose images do not mention the
 block. -/
-theorem closeRigids_bind {ty : Ty V} {f : V → Ty W} {g : V → Eff W}
+theorem closeRigids_bind {ty : Ty V} {f : V → Ty W} {g : V → Eff W} {h : V → Mode W}
     (images : ∀ v ∈ ty.typeVars, (f v).WF k)
-    (effectImages : ∀ v ∈ ty.effectVars, (g v).WF k) :
-    (ty.closeRigids k n m).bind f g = (ty.bind f g).closeRigids k n m := by
+    (effectImages : ∀ v ∈ ty.effectVars, (g v).WF k)
+    (modeImages : ∀ v ∈ ty.modeVars, (h v).WF k) :
+    (ty.closeRigids k n m p).bind f g h = (ty.bind f g h).closeRigids k n m p := by
   cases ty with
   | prim _ | con _ | bvar _ => rfl
   | rigid level =>
-      by_cases h : k ≤ level ∧ level < k + n <;>
+      by_cases hl : k ≤ level ∧ level < k + n <;>
         simp [Ty.closeRigids, Ty.substRigids, Ty.bind, Ty.subst, Ty.Subst.rigids,
-          Ty.Subst.ofVars, h]
+          Ty.Subst.ofVars, hl]
   | var v =>
-      show f v = (f v).closeRigids k n m
-      exact (closeRigids_closed (images v (by simp [Ty.typeVars])) n m).symm
+      show f v = (f v).closeRigids k n m p
+      exact (closeRigids_closed (images v (by simp [Ty.typeVars])) n m p).symm
   | arrow d mode e c =>
-      change Ty.arrow ((d.closeRigids k n m).bind f g) mode
-        ((e.closeRigids k n m).bind f g) ((c.closeRigids k n m).bind f g) =
-        Ty.arrow ((d.bind f g).closeRigids k n m) mode
-          ((e.bind f g).closeRigids k n m) ((c.bind f g).closeRigids k n m)
-      rw [closeRigids_bind (fun v hv => images v (by simp [Ty.typeVars, hv]))
-          (fun v hv => effectImages v (by simp [Ty.effectVars, hv])),
-        Eff.closeRigids_bind (fun v hv => images v (by simp [Ty.typeVars, hv]))
-          (fun v hv => effectImages v (by simp [Ty.effectVars, hv])),
-        closeRigids_bind (fun v hv => images v (by simp [Ty.typeVars, hv]))
-          (fun v hv => effectImages v (by simp [Ty.effectVars, hv]))]
+      change Ty.arrow ((d.closeRigids k n m p).bind f g h)
+        ((mode.closeRigids k n m p).bind f g h) ((e.closeRigids k n m p).bind f g h)
+        ((c.closeRigids k n m p).bind f g h) =
+        Ty.arrow ((d.bind f g h).closeRigids k n m p) ((mode.bind f g h).closeRigids k n m p)
+          ((e.bind f g h).closeRigids k n m p) ((c.bind f g h).closeRigids k n m p)
+      rw [closeRigids_bind (ty := d) (fun v hv => images v (by simp [Ty.typeVars, hv]))
+          (fun v hv => effectImages v (by simp [Ty.effectVars, hv]))
+          (fun v hv => modeImages v (by simp [Ty.modeVars, hv])),
+        Mode.closeRigids_bind (mode := mode)
+          (fun v hv => modeImages v (by simp [Ty.modeVars, hv])),
+        Eff.closeRigids_bind (effect := e) (fun v hv => images v (by simp [Ty.typeVars, hv]))
+          (fun v hv => effectImages v (by simp [Ty.effectVars, hv]))
+          (fun v hv => modeImages v (by simp [Ty.modeVars, hv])),
+        closeRigids_bind (ty := c) (fun v hv => images v (by simp [Ty.typeVars, hv]))
+          (fun v hv => effectImages v (by simp [Ty.effectVars, hv]))
+          (fun v hv => modeImages v (by simp [Ty.modeVars, hv]))]
   | app d c =>
-      change Ty.app ((d.closeRigids k n m).bind f g) ((c.closeRigids k n m).bind f g) =
-        Ty.app ((d.bind f g).closeRigids k n m) ((c.bind f g).closeRigids k n m)
-      rw [closeRigids_bind (fun v hv => images v (by simp [Ty.typeVars, hv]))
-          (fun v hv => effectImages v (by simp [Ty.effectVars, hv])),
-        closeRigids_bind (fun v hv => images v (by simp [Ty.typeVars, hv]))
-          (fun v hv => effectImages v (by simp [Ty.effectVars, hv]))]
+      change Ty.app ((d.closeRigids k n m p).bind f g h) ((c.closeRigids k n m p).bind f g h) =
+        Ty.app ((d.bind f g h).closeRigids k n m p) ((c.bind f g h).closeRigids k n m p)
+      rw [closeRigids_bind (ty := d) (fun v hv => images v (by simp [Ty.typeVars, hv]))
+          (fun v hv => effectImages v (by simp [Ty.effectVars, hv]))
+          (fun v hv => modeImages v (by simp [Ty.modeVars, hv])),
+        closeRigids_bind (ty := c) (fun v hv => images v (by simp [Ty.typeVars, hv]))
+          (fun v hv => effectImages v (by simp [Ty.effectVars, hv]))
+          (fun v hv => modeImages v (by simp [Ty.modeVars, hv]))]
 
-theorem Eff.closeRigids_bind {effect : Eff V} {f : V → Ty W} {g : V → Eff W}
+theorem Eff.closeRigids_bind {effect : Eff V} {f : V → Ty W} {g : V → Eff W} {h : V → Mode W}
     (images : ∀ v ∈ effect.typeVars, (f v).WF k)
-    (effectImages : ∀ v ∈ effect.effectVars, (g v).WF k) :
-    (effect.closeRigids k n m).bind f g = (effect.bind f g).closeRigids k n m := by
+    (effectImages : ∀ v ∈ effect.effectVars, (g v).WF k)
+    (modeImages : ∀ v ∈ effect.modeVars, (h v).WF k) :
+    (effect.closeRigids k n m p).bind f g h = (effect.bind f g h).closeRigids k n m p := by
   cases effect with
   | pure | bvar _ => rfl
   | rigid level =>
-      by_cases h : k + n ≤ level ∧ level < k + n + m <;>
+      by_cases hl : k + n ≤ level ∧ level < k + n + m <;>
         simp [Eff.closeRigids, Eff.substRigids, Eff.bind, Eff.subst, Ty.Subst.rigids,
-          Ty.Subst.ofVars, h]
+          Ty.Subst.ofVars, hl]
   | var v =>
-      show g v = (g v).closeRigids k n m
-      exact (Eff.closeRigids_closed (effectImages v (by simp [Eff.effectVars])) n m).symm
+      show g v = (g v).closeRigids k n m p
+      exact (Eff.closeRigids_closed (effectImages v (by simp [Eff.effectVars])) n m p).symm
   | reads version =>
-      change Eff.reads ((version.closeRigids k n m).bind f g) =
-        Eff.reads ((version.bind f g).closeRigids k n m)
-      rw [closeRigids_bind (fun w hw => images w (by simp [Eff.typeVars, hw]))
-        (fun w hw => effectImages w (by simp [Eff.effectVars, hw]))]
+      change Eff.reads ((version.closeRigids k n m p).bind f g h) =
+        Eff.reads ((version.bind f g h).closeRigids k n m p)
+      rw [closeRigids_bind (ty := version) (fun w hw => images w (by simp [Eff.typeVars, hw]))
+        (fun w hw => effectImages w (by simp [Eff.effectVars, hw]))
+        (fun w hw => modeImages w (by simp [Eff.modeVars, hw]))]
 end
 
 end Ty
@@ -1067,9 +1452,16 @@ def blockSubst (k : Nat) (args : List (Ty V)) : Nat → Ty V :=
   fun l => if l < k then .rigid l else args.getD (l - k) (.rigid l)
 
 /-- Effect analogue of `blockSubst`: effect levels below `k` are kept, level
-`k + i` becomes `effects[i]`. -/
+`k + i` becomes `effects[i]`. For a scheme opened at depth `d`, its effect
+levels start at `k = d + arity`. -/
 def blockSubstEff (k : Nat) (effects : List (Eff V)) : Nat → Eff V :=
   fun l => if l < k then .rigid l else effects.getD (l - k) (.rigid l)
+
+/-- Mode analogue of `blockSubst`: mode levels below `k` are kept, level
+`k + i` becomes `modes[i]`. For a scheme opened at depth `d`, its mode levels
+start at `k = d + arity + effects`. -/
+def blockSubstMode (k : Nat) (modes : List (Mode V)) : Nat → Mode V :=
+  fun l => if l < k then .rigid l else modes.getD (l - k) (.rigid l)
 
 /-- A level of the block is replaced by the corresponding argument; the value
 substituted below `k` is irrelevant. -/
@@ -1088,6 +1480,14 @@ private theorem blockSubstEff_add {k i : Nat} {effects : List (Eff V)} {g : Nat 
   rw [if_neg (by omega : ¬ k + i < k), show k + i - k = i by omega,
     Ty.getD_eq_getElem h, Ty.getD_eq_getElem h]
 
+/-- The mode analogue of `blockSubst_add`. -/
+private theorem blockSubstMode_add {k i : Nat} {modes : List (Mode V)} {g : Nat → Mode V}
+    (h : i < modes.length) :
+    (if k + i < k then g (k + i) else modes.getD (k + i - k) (.rigid (k + i))) =
+      modes.getD i (.bvar i) := by
+  rw [if_neg (by omega : ¬ k + i < k), show k + i - k = i by omega,
+    Ty.getD_eq_getElem h, Ty.getD_eq_getElem h]
+
 /-- Levels below `k` are untouched by `blockSubst`. -/
 private theorem blockSubst_lt {k l : Nat} {args : List (Ty V)} (h : l < k) :
     blockSubst k args l = .rigid l := by
@@ -1098,6 +1498,12 @@ private theorem blockSubst_lt {k l : Nat} {args : List (Ty V)} (h : l < k) :
 private theorem blockSubstEff_lt {k l : Nat} {effects : List (Eff V)} (h : l < k) :
     blockSubstEff k effects l = .rigid l := by
   unfold blockSubstEff
+  rw [if_pos h]
+
+/-- Levels below `k` are untouched by `blockSubstMode`. -/
+private theorem blockSubstMode_lt {k l : Nat} {modes : List (Mode V)} (h : l < k) :
+    blockSubstMode k modes l = .rigid l := by
+  unfold blockSubstMode
   rw [if_pos h]
 
 private theorem rigidBlock_length (k n : Nat) : (rigidBlock k n : List (Ty V)).length = n := by
@@ -1121,8 +1527,8 @@ private theorem rigidBlock_wf {k n : Nat} {arg : Ty V} (harg : arg ∈ rigidBloc
   show k + i < k + n
   omega
 
-private theorem rigidBlock_bind (k n : Nat) (f : V → Ty W) (g : V → Eff W) :
-    (rigidBlock k n).map (·.bind f g) = (rigidBlock k n : List (Ty W)) := by
+private theorem rigidBlock_bind (k n : Nat) (f : V → Ty W) (g : V → Eff W) (h : V → Mode W) :
+    (rigidBlock k n).map (·.bind f g h) = (rigidBlock k n : List (Ty W)) := by
   simp [rigidBlock, Ty.bind, Ty.subst, Ty.Subst.ofVars]
 
 private theorem effRigidBlock_length (k n : Nat) :
@@ -1147,113 +1553,169 @@ private theorem effRigidBlock_wf {k n : Nat} {effect : Eff V} (h : effect ∈ ef
   show k + i < k + n
   omega
 
-private theorem effRigidBlock_bind (k n : Nat) (f : V → Ty W) (g : V → Eff W) :
-    (effRigidBlock k n).map (·.bind f g) = (effRigidBlock k n : List (Eff W)) := by
+private theorem effRigidBlock_bind (k n : Nat) (f : V → Ty W) (g : V → Eff W) (h : V → Mode W) :
+    (effRigidBlock k n).map (·.bind f g h) = (effRigidBlock k n : List (Eff W)) := by
   simp [effRigidBlock, Eff.bind, Eff.subst, Ty.Subst.ofVars]
+
+private theorem modeRigidBlock_length (k n : Nat) :
+    (modeRigidBlock k n : List (Mode V)).length = n := by
+  simp [modeRigidBlock]
+
+private theorem modeRigidBlock_getD {k n i : Nat} {d : Mode V} (h : i < n) :
+    (modeRigidBlock k n).getD i d = .rigid (k + i) := by
+  simp only [modeRigidBlock, List.getD_eq_getElem?_getD, List.getElem?_map, List.getElem?_range h]
+  rfl
+
+private theorem modeRigidBlock_mem {k n : Nat} {mode : Mode V} :
+    mode ∈ modeRigidBlock k n ↔ ∃ i, i < n ∧ mode = .rigid (k + i) := by
+  simp only [modeRigidBlock, List.mem_map, List.mem_range]
+  constructor <;> rintro ⟨i, hi, rfl⟩ <;> exact ⟨i, hi, rfl⟩
+
+/-- Every member of a mode rigid block is a rigid variable below `k + n`. -/
+private theorem modeRigidBlock_wf {k n : Nat} {mode : Mode V} (h : mode ∈ modeRigidBlock k n) :
+    mode.WF (k + n) := by
+  rw [modeRigidBlock_mem] at h
+  obtain ⟨i, hi, rfl⟩ := h
+  show k + i < k + n
+  omega
+
+private theorem modeRigidBlock_bind (k n : Nat) (f : V → Ty W) (g : V → Eff W)
+    (h : V → Mode W) :
+    (modeRigidBlock k n).map (·.bind f g h) = (modeRigidBlock k n : List (Mode W)) := by
+  simp [modeRigidBlock, Mode.bind, Mode.subst, Ty.Subst.ofVars]
 
 namespace Scheme
 
 theorem skolemize_wf {scheme : Scheme V} (wf : scheme.WF k) :
     (scheme.skolemize k).WF (k + scheme.depth) := by
   show (scheme.body.instantiate (rigidBlock k scheme.arity)
-    (effRigidBlock (k + scheme.arity) scheme.effects)).Scoped (k + scheme.depth) 0 0
+    (effRigidBlock (k + scheme.arity) scheme.effects)
+    (modeRigidBlock (k + scheme.arity + scheme.effects) scheme.modes)).Scoped
+      (k + scheme.depth) 0 0 0
   refine Ty.instantiate_scoped (rigids := k + scheme.depth) (binders' := 0) (effects' := 0)
-    ?_ ?_ ?_
-  · rw [rigidBlock_length, effRigidBlock_length, Scheme.depth]
-    exact Ty.Scoped.mono wf (by omega) (by omega) (by omega)
+    (modes' := 0) ?_ ?_ ?_ ?_
+  · rw [rigidBlock_length, effRigidBlock_length, modeRigidBlock_length, Scheme.depth]
+    exact Ty.Scoped.mono wf (by omega) (by omega) (by omega) (by omega)
   · exact fun _ harg => Ty.Scoped.mono (rigidBlock_wf (n := scheme.arity) harg)
-      (by simp only [Scheme.depth]; omega) (le_refl _) (le_refl _)
+      (by simp only [Scheme.depth]; omega) (le_refl _) (le_refl _) (le_refl _)
   · exact fun _ heff => Ty.Eff.Scoped.mono
       (effRigidBlock_wf (k := k + scheme.arity) (n := scheme.effects) heff)
-      (by simp only [Scheme.depth]; omega) (le_refl _) (le_refl _)
+      (by simp only [Scheme.depth]; omega) (le_refl _) (le_refl _) (le_refl _)
+  · exact fun _ hmode => Ty.Mode.Scoped.mono
+      (modeRigidBlock_wf (k := k + scheme.arity + scheme.effects) (n := scheme.modes) hmode)
+      (by simp only [Scheme.depth]; omega) (le_refl _)
 
 theorem inst_wf {scheme : Scheme V} (args : List (Ty V)) (effects : List (Eff V))
-    (wf : scheme.WF k) (le : k ≤ k')
+    (modes : List (Mode V)) (wf : scheme.WF k) (le : k ≤ k')
     (length : args.length = scheme.arity) (effectsLength : effects.length = scheme.effects)
-    (argsWF : ∀ arg ∈ args, arg.WF k') (effectsWF : ∀ effect ∈ effects, effect.WF k') :
-    (scheme.inst args effects).WF k' := by
-  show (scheme.body.instantiate args effects).Scoped k' 0 0
-  refine Ty.instantiate_scoped (rigids := k') (binders' := 0) (effects' := 0) ?_ ?_ ?_
-  · rw [length, effectsLength]
-    exact Ty.Scoped.mono wf le (le_refl _) (le_refl _)
+    (modesLength : modes.length = scheme.modes)
+    (argsWF : ∀ arg ∈ args, arg.WF k') (effectsWF : ∀ effect ∈ effects, effect.WF k')
+    (modesWF : ∀ mode ∈ modes, mode.WF k') :
+    (scheme.inst args effects modes).WF k' := by
+  show (scheme.body.instantiate args effects modes).Scoped k' 0 0 0
+  refine Ty.instantiate_scoped (rigids := k') (binders' := 0) (effects' := 0) (modes' := 0)
+    ?_ ?_ ?_ ?_
+  · rw [length, effectsLength, modesLength]
+    exact Ty.Scoped.mono wf le (le_refl _) (le_refl _) (le_refl _)
   · exact argsWF
   · exact effectsWF
+  · exact modesWF
 
 /-- The generic instance is an instance, one block deeper. -/
 theorem skolemize_instance (scheme : Scheme V) (k : Nat) :
     scheme.Instance (k + scheme.depth) (scheme.skolemize k) :=
   ⟨rigidBlock k scheme.arity, effRigidBlock (k + scheme.arity) scheme.effects,
+    modeRigidBlock (k + scheme.arity + scheme.effects) scheme.modes,
     rigidBlock_length k scheme.arity, effRigidBlock_length (k + scheme.arity) scheme.effects,
+    modeRigidBlock_length (k + scheme.arity + scheme.effects) scheme.modes,
     fun _ harg => Ty.Scoped.mono (rigidBlock_wf (k := k) (n := scheme.arity) harg)
-      (by simp only [Scheme.depth]; omega) (le_refl _) (le_refl _),
+      (by simp only [Scheme.depth]; omega) (le_refl _) (le_refl _) (le_refl _),
     fun _ heff => Ty.Eff.Scoped.mono
       (effRigidBlock_wf (k := k + scheme.arity) (n := scheme.effects) heff)
-      (by simp only [Scheme.depth]; omega) (le_refl _) (le_refl _),
+      (by simp only [Scheme.depth]; omega) (le_refl _) (le_refl _) (le_refl _),
+    fun _ hmode => Ty.Mode.Scoped.mono
+      (modeRigidBlock_wf (k := k + scheme.arity + scheme.effects) (n := scheme.modes) hmode)
+      (by simp only [Scheme.depth]; omega) (le_refl _),
     rfl⟩
 
 theorem Instance.mono {scheme : Scheme V} {ty : Ty V} (inst : scheme.Instance k ty)
     (le : k ≤ k') : scheme.Instance k' ty := by
-  obtain ⟨args, effects, length, effectsLength, wf, effectsWF, h⟩ := inst
-  exact ⟨args, effects, length, effectsLength,
-    fun arg harg => Ty.Scoped.mono (wf arg harg) le (le_refl _) (le_refl _),
-    fun effect heffect => Ty.Eff.Scoped.mono (effectsWF effect heffect) le (le_refl _) (le_refl _),
+  obtain ⟨args, effects, modes, length, effectsLength, modesLength, wf, effectsWF, modesWF,
+    h⟩ := inst
+  exact ⟨args, effects, modes, length, effectsLength, modesLength,
+    fun arg harg => Ty.Scoped.mono (wf arg harg) le (le_refl _) (le_refl _) (le_refl _),
+    fun effect heffect => Ty.Eff.Scoped.mono (effectsWF effect heffect) le (le_refl _)
+      (le_refl _) (le_refl _),
+    fun mode hmode => Ty.Mode.Scoped.mono (modesWF mode hmode) le (le_refl _),
     h⟩
 
 /-- A monomorphic scheme's only instance is its type. -/
 theorem instance_mono {ty ty' : Ty V} : (Scheme.mono ty').Instance k ty ↔ ty = ty' := by
   constructor
-  · rintro ⟨args, effects, length, effectsLength, _, _, h⟩
+  · rintro ⟨args, effects, modes, length, effectsLength, modesLength, _, _, _, h⟩
     cases args with
     | nil =>
         cases effects with
-        | nil => simpa [Scheme.inst, Scheme.mono, Ty.instantiate_nil] using h.symm
+        | nil =>
+            cases modes with
+            | nil => simpa [Scheme.inst, Scheme.mono, Ty.instantiate_nil] using h.symm
+            | cons m ms => simp [Scheme.mono] at modesLength
         | cons e es => simp [Scheme.mono] at effectsLength
     | cons a as => simp [Scheme.mono] at length
   · rintro rfl
-    exact ⟨[], [], rfl, rfl, by simp, by simp,
+    exact ⟨[], [], [], rfl, rfl, rfl, by simp, by simp, by simp,
       by simp [Scheme.inst, Scheme.mono, Ty.instantiate_nil]⟩
 
-theorem skolemize_bind (scheme : Scheme V) {f : V → Ty W} {g : V → Eff W} (k : Nat)
-    (closed : ∀ v ∈ scheme.body.vars, (f v).Scoped rigids 0 0)
-    (closedEff : ∀ v ∈ scheme.body.vars, (g v).Scoped rigids 0 0) :
-    (scheme.bind f g).skolemize k = (scheme.skolemize k).bind f g := by
-  show (scheme.body.bind f g).instantiate (rigidBlock k scheme.arity)
-      (effRigidBlock (k + scheme.arity) scheme.effects) =
+theorem skolemize_bind (scheme : Scheme V) {f : V → Ty W} {g : V → Eff W} {h : V → Mode W}
+    (k : Nat)
+    (closed : ∀ v ∈ scheme.body.vars, (f v).Scoped rigids 0 0 0)
+    (closedEff : ∀ v ∈ scheme.body.vars, (g v).Scoped rigids 0 0 0)
+    (closedMode : ∀ v ∈ scheme.body.vars, (h v).Scoped rigids 0) :
+    (scheme.bind f g h).skolemize k = (scheme.skolemize k).bind f g h := by
+  show (scheme.body.bind f g h).instantiate (rigidBlock k scheme.arity)
+      (effRigidBlock (k + scheme.arity) scheme.effects)
+      (modeRigidBlock (k + scheme.arity + scheme.effects) scheme.modes) =
     (scheme.body.instantiate (rigidBlock k scheme.arity)
-      (effRigidBlock (k + scheme.arity) scheme.effects)).bind f g
+      (effRigidBlock (k + scheme.arity) scheme.effects)
+      (modeRigidBlock (k + scheme.arity + scheme.effects) scheme.modes)).bind f g h
   rw [Ty.instantiate_bind (args := rigidBlock k scheme.arity)
-    (effects := effRigidBlock (k + scheme.arity) scheme.effects) (ty := scheme.body)
-    (f := f) (g := g) closed closedEff]
-  rw [rigidBlock_bind, effRigidBlock_bind]
+    (effects := effRigidBlock (k + scheme.arity) scheme.effects)
+    (modes := modeRigidBlock (k + scheme.arity + scheme.effects) scheme.modes)
+    (ty := scheme.body) (f := f) (g := g) (h := h) closed closedEff closedMode]
+  rw [rigidBlock_bind, effRigidBlock_bind, modeRigidBlock_bind]
 
 theorem inst_bind (scheme : Scheme V) (args : List (Ty V)) (effects : List (Eff V))
-    {f : V → Ty W} {g : V → Eff W}
-    (closed : ∀ v ∈ scheme.body.vars, (f v).Scoped rigids 0 0)
-    (closedEff : ∀ v ∈ scheme.body.vars, (g v).Scoped rigids 0 0) :
-    (scheme.inst args effects).bind f g =
-      (scheme.bind f g).inst (args.map (·.bind f g)) (effects.map (·.bind f g)) := by
-  show (scheme.body.instantiate args effects).bind f g =
-    (scheme.body.bind f g).instantiate (args.map (·.bind f g)) (effects.map (·.bind f g))
-  exact Ty.instantiate_bind args effects closed closedEff
+    (modes : List (Mode V)) {f : V → Ty W} {g : V → Eff W} {h : V → Mode W}
+    (closed : ∀ v ∈ scheme.body.vars, (f v).Scoped rigids 0 0 0)
+    (closedEff : ∀ v ∈ scheme.body.vars, (g v).Scoped rigids 0 0 0)
+    (closedMode : ∀ v ∈ scheme.body.vars, (h v).Scoped rigids 0) :
+    (scheme.inst args effects modes).bind f g h =
+      (scheme.bind f g h).inst (args.map (·.bind f g h)) (effects.map (·.bind f g h))
+        (modes.map (·.bind f g h)) := by
+  show (scheme.body.instantiate args effects modes).bind f g h =
+    (scheme.body.bind f g h).instantiate (args.map (·.bind f g h)) (effects.map (·.bind f g h))
+      (modes.map (·.bind f g h))
+  exact Ty.instantiate_bind args effects modes closed closedEff closedMode
 
 /-- Every instance is a type substitution of the generic instance. -/
 theorem skolemize_substRigids {scheme : Scheme V} (args : List (Ty V)) (effects : List (Eff V))
-    (wf : scheme.WF k)
-    (length : args.length = scheme.arity) (effectsLength : effects.length = scheme.effects) :
+    (modes : List (Mode V)) (wf : scheme.WF k)
+    (length : args.length = scheme.arity) (effectsLength : effects.length = scheme.effects)
+    (modesLength : modes.length = scheme.modes) :
     (scheme.skolemize k).substRigids (blockSubst k args)
-        (blockSubstEff (k + scheme.arity) effects) = scheme.inst args effects := by
-  show (scheme.body.subst ⟨fun i => (rigidBlock k scheme.arity).getD i (.bvar i), .rigid, .var,
-      fun i => (effRigidBlock (k + scheme.arity) scheme.effects).getD i (.bvar i), .rigid,
-      .var⟩).subst
-      ⟨.bvar, blockSubst k args, .var, .bvar, blockSubstEff (k + scheme.arity) effects, .var⟩ =
-    scheme.body.subst ⟨fun i => args.getD i (.bvar i), .rigid, .var,
-      fun i => effects.getD i (.bvar i), .rigid, .var⟩
+        (blockSubstEff (k + scheme.arity) effects)
+        (blockSubstMode (k + scheme.arity + scheme.effects) modes) =
+      scheme.inst args effects modes := by
+  let τ : Ty.Subst V V := .rigids (blockSubst k args) (blockSubstEff (k + scheme.arity) effects)
+    (blockSubstMode (k + scheme.arity + scheme.effects) modes)
+  show (scheme.body.subst (.instantiate (rigidBlock k scheme.arity)
+      (effRigidBlock (k + scheme.arity) scheme.effects)
+      (modeRigidBlock (k + scheme.arity + scheme.effects) scheme.modes))).subst τ =
+    scheme.body.subst (.instantiate args effects modes)
   rw [Ty.subst_subst]
-  refine Ty.subst_congr wf ?_ ?_ ?_ ?_ ?_ ?_
+  refine Ty.subst_congr wf ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
   · intro i hi
-    show ((rigidBlock k scheme.arity).getD i (.bvar i)).subst
-      ⟨.bvar, blockSubst k args, .var, .bvar, blockSubstEff (k + scheme.arity) effects, .var⟩ =
-      args.getD i (.bvar i)
+    show ((rigidBlock k scheme.arity).getD i (.bvar i)).subst τ = args.getD i (.bvar i)
     rw [rigidBlock_getD (k := k) (n := scheme.arity) (i := i) (d := .bvar i) (by omega)]
     show blockSubst k args (k + i) = args.getD i (.bvar i)
     exact blockSubst_add (by omega)
@@ -1262,8 +1724,7 @@ theorem skolemize_substRigids {scheme : Scheme V} (args : List (Ty V)) (effects 
     exact blockSubst_lt hl
   · intro v hv; rfl
   · intro i hi
-    show ((effRigidBlock (k + scheme.arity) scheme.effects).getD i (.bvar i)).subst
-      ⟨.bvar, blockSubst k args, .var, .bvar, blockSubstEff (k + scheme.arity) effects, .var⟩ =
+    show ((effRigidBlock (k + scheme.arity) scheme.effects).getD i (.bvar i)).subst τ =
       effects.getD i (.bvar i)
     rw [effRigidBlock_getD (k := k + scheme.arity) (n := scheme.effects) (i := i) (d := .bvar i)
       (by omega)]
@@ -1274,173 +1735,237 @@ theorem skolemize_substRigids {scheme : Scheme V} (args : List (Ty V)) (effects 
     show blockSubstEff (k + scheme.arity) effects l = Eff.rigid l
     exact blockSubstEff_lt (by omega)
   · intro v hv; rfl
+  · intro i hi
+    show ((modeRigidBlock (k + scheme.arity + scheme.effects) scheme.modes).getD i
+      (.bvar i)).subst τ = modes.getD i (.bvar i)
+    rw [modeRigidBlock_getD (k := k + scheme.arity + scheme.effects) (n := scheme.modes)
+      (i := i) (d := .bvar i) (by omega)]
+    show blockSubstMode (k + scheme.arity + scheme.effects) modes
+      (k + scheme.arity + scheme.effects + i) = modes.getD i (.bvar i)
+    exact blockSubstMode_add (by omega)
+  · intro l hl
+    show blockSubstMode (k + scheme.arity + scheme.effects) modes l = Mode.rigid l
+    exact blockSubstMode_lt (by omega)
+  · intro v hv; rfl
 
 /-- Every instance of a type substitution of a scheme is one type
 substitution of the generic instance: `f` below `k`, the instance's arguments
 on the block. (`skolemize_substRigids` is the case `f = .rigid`.) -/
 theorem skolemize_substRigids_inst {scheme : Scheme V} (args : List (Ty V))
-    (effects : List (Eff V)) {f : Nat → Ty V} {g : Nat → Eff V}
+    (effects : List (Eff V)) (modes : List (Mode V)) {f : Nat → Ty V} {g : Nat → Eff V}
+    {h : Nat → Mode V}
     (wf : scheme.WF k) (length : args.length = scheme.arity)
     (effectsLength : effects.length = scheme.effects)
-    (closed : ∀ l < k, (f l).Scoped rigids 0 0)
-    (closedEff : ∀ l < k, (g l).Scoped rigids 0 0) :
+    (modesLength : modes.length = scheme.modes)
+    (closed : ∀ l < k, (f l).Scoped rigids 0 0 0)
+    (closedEff : ∀ l < k, (g l).Scoped rigids 0 0 0)
+    (closedMode : ∀ l < k, (h l).Scoped rigids 0) :
     (scheme.skolemize k).substRigids
         (fun l => if l < k then f l else args.getD (l - k) (.rigid l))
         (fun l => if l < k + scheme.arity then g l else effects.getD (l - k - scheme.arity)
-          (.rigid l)) =
-      (scheme.substRigids f g).inst args effects := by
-  show (scheme.body.subst ⟨fun i => (rigidBlock k scheme.arity).getD i (.bvar i), .rigid, .var,
-      fun i => (effRigidBlock (k + scheme.arity) scheme.effects).getD i (.bvar i), .rigid,
-      .var⟩).subst
-      ⟨.bvar, (fun l => if l < k then f l else args.getD (l - k) (.rigid l)), .var,
-      .bvar, (fun l => if l < k + scheme.arity then g l
-        else effects.getD (l - k - scheme.arity) (.rigid l)), .var⟩ =
-    (scheme.body.subst ⟨.bvar, f, .var, .bvar, g, .var⟩).subst
-      ⟨fun i => args.getD i (.bvar i), .rigid, .var,
-      fun i => effects.getD i (.bvar i), .rigid, .var⟩
+          (.rigid l))
+        (fun l => if l < k + scheme.arity + scheme.effects then h l
+          else modes.getD (l - k - scheme.arity - scheme.effects) (.rigid l)) =
+      (scheme.substRigids f g h).inst args effects modes := by
+  let τ : Ty.Subst V V := .rigids
+    (fun l => if l < k then f l else args.getD (l - k) (.rigid l))
+    (fun l => if l < k + scheme.arity then g l else effects.getD (l - k - scheme.arity)
+      (.rigid l))
+    (fun l => if l < k + scheme.arity + scheme.effects then h l
+      else modes.getD (l - k - scheme.arity - scheme.effects) (.rigid l))
+  show (scheme.body.subst (.instantiate (rigidBlock k scheme.arity)
+      (effRigidBlock (k + scheme.arity) scheme.effects)
+      (modeRigidBlock (k + scheme.arity + scheme.effects) scheme.modes))).subst τ =
+    (scheme.body.subst (.rigids f g h)).subst (.instantiate args effects modes)
   rw [Ty.subst_subst, Ty.subst_subst]
-  refine Ty.subst_congr wf ?_ ?_ ?_ ?_ ?_ ?_
+  refine Ty.subst_congr wf ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
   · intro i hi
-    show ((rigidBlock k scheme.arity).getD i (.bvar i)).subst
-      ⟨.bvar, (fun l => if l < k then f l else args.getD (l - k) (.rigid l)), .var,
-      .bvar, (fun l => if l < k + scheme.arity then g l
-        else effects.getD (l - k - scheme.arity) (.rigid l)), .var⟩ =
-      args.getD i (.bvar i)
+    show ((rigidBlock k scheme.arity).getD i (.bvar i)).subst τ = args.getD i (.bvar i)
     rw [rigidBlock_getD (k := k) (n := scheme.arity) (i := i) (d := .bvar i) (by omega)]
     show (if k + i < k then f (k + i) else args.getD (k + i - k) (.rigid (k + i))) =
       args.getD i (.bvar i)
     exact blockSubst_add (by omega)
   · intro l hl
     show (if l < k then f l else args.getD (l - k) (.rigid l)) =
-      (f l).instantiate args effects
+      (f l).instantiate args effects modes
     rw [if_pos hl]
-    exact (Ty.instantiate_closed (args := args) (effects := effects) (closed l hl)).symm
+    exact (Ty.instantiate_closed (args := args) (effects := effects) (modes := modes)
+      (closed l hl)).symm
   · intro v hv; rfl
   · intro i hi
-    show ((effRigidBlock (k + scheme.arity) scheme.effects).getD i (.bvar i)).subst
-      ⟨.bvar, (fun l => if l < k then f l else args.getD (l - k) (.rigid l)), .var,
-      .bvar, (fun l => if l < k + scheme.arity then g l
-        else effects.getD (l - k - scheme.arity) (.rigid l)), .var⟩ =
+    show ((effRigidBlock (k + scheme.arity) scheme.effects).getD i (.bvar i)).subst τ =
       effects.getD i (.bvar i)
     rw [effRigidBlock_getD (k := k + scheme.arity) (n := scheme.effects) (i := i) (d := .bvar i)
       (by omega)]
-    simp only [Eff.subst]
+    simp only [Eff.subst, τ, Ty.Subst.rigids]
     rw [if_neg (by omega), show k + scheme.arity + i - k - scheme.arity = i by omega]
     exact (Ty.getD_eq_getElem (l := effects) (i := i)
       (d := Eff.rigid (k + scheme.arity + i)) (by omega)).trans
       (Ty.getD_eq_getElem (l := effects) (i := i) (d := Eff.bvar i) (by omega)).symm
   · intro l hl
     show (if l < k + scheme.arity then g l
-      else effects.getD (l - k - scheme.arity) (.rigid l)) = (g l).instantiate args effects
+      else effects.getD (l - k - scheme.arity) (.rigid l)) =
+      (g l).instantiate args effects modes
     rw [if_pos (by omega)]
-    exact (Ty.Eff.instantiate_closed (args := args) (effects := effects) (closedEff l hl)).symm
+    exact (Ty.Eff.instantiate_closed (args := args) (effects := effects) (modes := modes)
+      (closedEff l hl)).symm
+  · intro v hv; rfl
+  · intro i hi
+    show ((modeRigidBlock (k + scheme.arity + scheme.effects) scheme.modes).getD i
+      (.bvar i)).subst τ = modes.getD i (.bvar i)
+    rw [modeRigidBlock_getD (k := k + scheme.arity + scheme.effects) (n := scheme.modes)
+      (i := i) (d := .bvar i) (by omega)]
+    simp only [Mode.subst, τ, Ty.Subst.rigids]
+    rw [if_neg (by omega),
+      show k + scheme.arity + scheme.effects + i - k - scheme.arity - scheme.effects = i by omega]
+    exact (Ty.getD_eq_getElem (l := modes) (i := i)
+      (d := Mode.rigid (k + scheme.arity + scheme.effects + i)) (by omega)).trans
+      (Ty.getD_eq_getElem (l := modes) (i := i) (d := Mode.bvar i) (by omega)).symm
+  · intro l hl
+    show (if l < k + scheme.arity + scheme.effects then h l
+      else modes.getD (l - k - scheme.arity - scheme.effects) (.rigid l)) =
+      (h l).instantiate args effects modes
+    rw [if_pos (by omega)]
+    exact (Ty.Mode.instantiate_closed (args := args) (effects := effects) (modes := modes)
+      (closedMode l hl)).symm
   · intro v hv; rfl
 
 theorem substRigids_congr {scheme : Scheme V} {f f' : Nat → Ty V} {g g' : Nat → Eff V}
+    {h h' : Nat → Mode V}
     (wf : scheme.WF k) (agree : ∀ l < k, f l = f' l)
-    (agreeEff : ∀ l < k, g l = g' l) :
-    scheme.substRigids f g = scheme.substRigids f' g' := by
-  have h : scheme.body.substRigids f g = scheme.body.substRigids f' g' := by
-    show scheme.body.subst ⟨.bvar, f, .var, .bvar, g, .var⟩ =
-      scheme.body.subst ⟨.bvar, f', .var, .bvar, g', .var⟩
+    (agreeEff : ∀ l < k, g l = g' l) (agreeMode : ∀ l < k, h l = h' l) :
+    scheme.substRigids f g h = scheme.substRigids f' g' h' := by
+  have hb : scheme.body.substRigids f g h = scheme.body.substRigids f' g' h' := by
+    show scheme.body.subst (.rigids f g h) = scheme.body.subst (.rigids f' g' h')
     exact Ty.subst_congr wf (fun _ _ => rfl) (fun l hl => agree l hl) (fun _ _ => rfl)
       (fun _ _ => rfl) (fun l hl => agreeEff l hl) (fun _ _ => rfl)
+      (fun _ _ => rfl) (fun l hl => agreeMode l hl) (fun _ _ => rfl)
   cases scheme with
-  | mk arity effects body => simp only [Scheme.substRigids, h]
+  | mk arity effects modes body => simp only [Scheme.substRigids, hb]
 
 theorem substRigids_wf {scheme : Scheme V} {f : Nat → Ty V} {g : Nat → Eff V}
+    {h : Nat → Mode V}
     (wf : scheme.WF k) (images : ∀ l < k, (f l).WF k')
-    (effectImages : ∀ l < k, (g l).WF k') : (scheme.substRigids f g).WF k' := by
-  show (scheme.body.subst ⟨.bvar, f, .var, .bvar, g, .var⟩).Scoped k' scheme.arity scheme.effects
+    (effectImages : ∀ l < k, (g l).WF k') (modeImages : ∀ l < k, (h l).WF k') :
+    (scheme.substRigids f g h).WF k' := by
+  show (scheme.body.subst (.rigids f g h)).Scoped k' scheme.arity scheme.effects scheme.modes
   refine Ty.scoped_subst (rigids := k) (binders := scheme.arity) (effects := scheme.effects)
-    (rigids' := k') (binders' := scheme.arity) (effects' := scheme.effects) wf ?_ ?_ ?_ ?_ ?_ ?_
+    (modes := scheme.modes) (rigids' := k') (binders' := scheme.arity)
+    (effects' := scheme.effects) (modes' := scheme.modes) wf ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
   · intro i hi; exact hi
   · intro l hl
     exact Ty.Scoped.mono (images l hl) (le_refl k') (Nat.zero_le scheme.arity)
-      (Nat.zero_le scheme.effects)
+      (Nat.zero_le scheme.effects) (Nat.zero_le scheme.modes)
   · intro v hv; trivial
   · intro i hi; exact hi
   · intro l hl
     exact Ty.Eff.Scoped.mono (effectImages l hl) (le_refl k') (Nat.zero_le scheme.arity)
-      (Nat.zero_le scheme.effects)
+      (Nat.zero_le scheme.effects) (Nat.zero_le scheme.modes)
+  · intro v hv; trivial
+  · intro i hi; exact hi
+  · intro l hl
+    exact Ty.Mode.Scoped.mono (modeImages l hl) (le_refl k') (Nat.zero_le scheme.modes)
   · intro v hv; trivial
 
 /-- A scheme well-formed at `k` is untouched by a type substitution that is
 the identity below `k`. -/
 theorem substRigids_eq_self {scheme : Scheme V} (wf : scheme.WF k)
-    (identity : ∀ l < k, f l = .rigid l) (identityEff : ∀ l < k, g l = .rigid l) :
-    scheme.substRigids f g = scheme := by
-  have h : scheme.body.substRigids f g = scheme.body := by
-    show scheme.body.subst ⟨.bvar, f, .var, .bvar, g, .var⟩ = scheme.body
-    have hc : scheme.body.subst ⟨.bvar, f, .var, .bvar, g, .var⟩ =
-        scheme.body.subst Ty.Subst.id :=
+    (identity : ∀ l < k, f l = .rigid l) (identityEff : ∀ l < k, g l = .rigid l)
+    (identityMode : ∀ l < k, h l = .rigid l) :
+    scheme.substRigids f g h = scheme := by
+  have hb : scheme.body.substRigids f g h = scheme.body := by
+    show scheme.body.subst (.rigids f g h) = scheme.body
+    have hc : scheme.body.subst (.rigids f g h) = scheme.body.subst Ty.Subst.id :=
       Ty.subst_congr wf (fun _ _ => rfl) (fun l hl => identity l hl) (fun _ _ => rfl)
         (fun _ _ => rfl) (fun l hl => identityEff l hl) (fun _ _ => rfl)
+        (fun _ _ => rfl) (fun l hl => identityMode l hl) (fun _ _ => rfl)
     rw [hc, Ty.subst_id]
   cases scheme with
-  | mk arity effects body => simp only [Scheme.substRigids, h]
+  | mk arity effects modes body => simp only [Scheme.substRigids, hb]
 
 private theorem getD_map_substRigids (args : List (Ty V)) (f : Nat → Ty V) (g : Nat → Eff V)
-    (i : Nat) :
-    (args.getD i (.bvar i)).substRigids f g =
-      (args.map (·.substRigids f g)).getD i (.bvar i) := by
+    (h : Nat → Mode V) (i : Nat) :
+    (args.getD i (.bvar i)).substRigids f g h =
+      (args.map (·.substRigids f g h)).getD i (.bvar i) := by
   rw [List.getD_eq_getElem?_getD, List.getD_eq_getElem?_getD, List.getElem?_map]
   cases args[i]? <;> simp [Ty.substRigids, Ty.subst, Ty.Subst.rigids]
 
 private theorem getD_map_substRigids_eff (effects : List (Eff V)) (f : Nat → Ty V)
-    (g : Nat → Eff V) (i : Nat) :
-    (effects.getD i (.bvar i)).substRigids f g =
-      (effects.map (·.substRigids f g)).getD i (.bvar i) := by
+    (g : Nat → Eff V) (h : Nat → Mode V) (i : Nat) :
+    (effects.getD i (.bvar i)).substRigids f g h =
+      (effects.map (·.substRigids f g h)).getD i (.bvar i) := by
   rw [List.getD_eq_getElem?_getD, List.getD_eq_getElem?_getD, List.getElem?_map]
   cases effects[i]? <;> simp [Eff.substRigids, Eff.subst, Ty.Subst.rigids]
 
+private theorem getD_map_substRigids_mode (modes : List (Mode V)) (f : Nat → Ty V)
+    (g : Nat → Eff V) (h : Nat → Mode V) (i : Nat) :
+    (modes.getD i (.bvar i)).substRigids f g h =
+      (modes.map (·.substRigids f g h)).getD i (.bvar i) := by
+  rw [List.getD_eq_getElem?_getD, List.getD_eq_getElem?_getD, List.getElem?_map]
+  cases modes[i]? <;> simp [Mode.substRigids, Mode.subst, Ty.Subst.rigids]
+
 theorem inst_substRigids {scheme : Scheme V} (args : List (Ty V)) (effects : List (Eff V))
-    {f : Nat → Ty V} {g : Nat → Eff V} (wf : scheme.WF k)
-    (closed : ∀ l < k, (f l).Scoped rigids 0 0)
-    (closedEff : ∀ l < k, (g l).Scoped rigids 0 0) :
-    (scheme.inst args effects).substRigids f g =
-      (scheme.substRigids f g).inst (args.map (·.substRigids f g))
-        (effects.map (·.substRigids f g)) := by
-  show (scheme.body.subst ⟨fun i => args.getD i (.bvar i), .rigid, .var,
-      fun i => effects.getD i (.bvar i), .rigid, .var⟩).subst ⟨.bvar, f, .var, .bvar, g, .var⟩ =
-    (scheme.body.subst ⟨.bvar, f, .var, .bvar, g, .var⟩).subst
-      ⟨fun i => (args.map (·.substRigids f g)).getD i (.bvar i), .rigid, .var,
-      fun i => (effects.map (·.substRigids f g)).getD i (.bvar i), .rigid, .var⟩
+    (modes : List (Mode V)) {f : Nat → Ty V} {g : Nat → Eff V} {h : Nat → Mode V}
+    (wf : scheme.WF k)
+    (closed : ∀ l < k, (f l).Scoped rigids 0 0 0)
+    (closedEff : ∀ l < k, (g l).Scoped rigids 0 0 0)
+    (closedMode : ∀ l < k, (h l).Scoped rigids 0) :
+    (scheme.inst args effects modes).substRigids f g h =
+      (scheme.substRigids f g h).inst (args.map (·.substRigids f g h))
+        (effects.map (·.substRigids f g h)) (modes.map (·.substRigids f g h)) := by
+  show (scheme.body.subst (.instantiate args effects modes)).subst (.rigids f g h) =
+    (scheme.body.subst (.rigids f g h)).subst
+      (.instantiate (args.map (·.substRigids f g h)) (effects.map (·.substRigids f g h))
+        (modes.map (·.substRigids f g h)))
   rw [Ty.subst_subst, Ty.subst_subst]
-  refine Ty.subst_congr wf ?_ ?_ ?_ ?_ ?_ ?_
+  refine Ty.subst_congr wf ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
   · intro i hi
-    show (args.getD i (.bvar i)).substRigids f g =
-      (args.map (·.substRigids f g)).getD i (.bvar i)
-    exact getD_map_substRigids args f g i
+    show (args.getD i (.bvar i)).substRigids f g h =
+      (args.map (·.substRigids f g h)).getD i (.bvar i)
+    exact getD_map_substRigids args f g h i
   · intro l hl
-    show f l = (f l).instantiate (args.map (·.substRigids f g))
-      (effects.map (·.substRigids f g))
-    exact (Ty.instantiate_closed (args := args.map (·.substRigids f g))
-      (effects := effects.map (·.substRigids f g)) (closed l hl)).symm
+    show f l = (f l).instantiate (args.map (·.substRigids f g h))
+      (effects.map (·.substRigids f g h)) (modes.map (·.substRigids f g h))
+    exact (Ty.instantiate_closed (args := args.map (·.substRigids f g h))
+      (effects := effects.map (·.substRigids f g h))
+      (modes := modes.map (·.substRigids f g h)) (closed l hl)).symm
   · intro v hv; rfl
   · intro i hi
-    show (effects.getD i (.bvar i)).substRigids f g =
-      (effects.map (·.substRigids f g)).getD i (.bvar i)
-    exact getD_map_substRigids_eff effects f g i
+    show (effects.getD i (.bvar i)).substRigids f g h =
+      (effects.map (·.substRigids f g h)).getD i (.bvar i)
+    exact getD_map_substRigids_eff effects f g h i
   · intro l hl
-    show g l = (g l).instantiate (args.map (·.substRigids f g))
-      (effects.map (·.substRigids f g))
-    exact (Ty.Eff.instantiate_closed (args := args.map (·.substRigids f g))
-      (effects := effects.map (·.substRigids f g)) (closedEff l hl)).symm
+    show g l = (g l).instantiate (args.map (·.substRigids f g h))
+      (effects.map (·.substRigids f g h)) (modes.map (·.substRigids f g h))
+    exact (Ty.Eff.instantiate_closed (args := args.map (·.substRigids f g h))
+      (effects := effects.map (·.substRigids f g h))
+      (modes := modes.map (·.substRigids f g h)) (closedEff l hl)).symm
+  · intro v hv; rfl
+  · intro i hi
+    show (modes.getD i (.bvar i)).substRigids f g h =
+      (modes.map (·.substRigids f g h)).getD i (.bvar i)
+    exact getD_map_substRigids_mode modes f g h i
+  · intro l hl
+    show h l = (h l).instantiate (args.map (·.substRigids f g h))
+      (effects.map (·.substRigids f g h)) (modes.map (·.substRigids f g h))
+    exact (Ty.Mode.instantiate_closed (args := args.map (·.substRigids f g h))
+      (effects := effects.map (·.substRigids f g h))
+      (modes := modes.map (·.substRigids f g h)) (closedMode l hl)).symm
   · intro v hv; rfl
 
 /-- Closing a generic type and reopening it at the same depth is the identity. -/
-theorem skolemize_closeRigids {ty : Ty V} (wf : ty.WF (k + n + m)) :
-    (⟨n, m, ty.closeRigids k n m⟩ : Scheme V).skolemize k = ty := by
+theorem skolemize_closeRigids {ty : Ty V} (wf : ty.WF (k + n + m + p)) :
+    (⟨n, m, p, ty.closeRigids k n m p⟩ : Scheme V).skolemize k = ty := by
   let σ : Ty.Subst V V :=
-    ⟨.bvar, (fun l => if k ≤ l ∧ l < k + n then .bvar (l - k) else .rigid l), .var,
-      .bvar, (fun l => if k + n ≤ l ∧ l < k + n + m then .bvar (l - k - n) else .rigid l), .var⟩
-  let τ : Ty.Subst V V := ⟨fun i => (rigidBlock k n).getD i (.bvar i), .rigid, .var,
-    fun i => (effRigidBlock (k + n) m).getD i (.bvar i), .rigid, .var⟩
+    .rigids (fun l => if k ≤ l ∧ l < k + n then .bvar (l - k) else .rigid l)
+      (fun l => if k + n ≤ l ∧ l < k + n + m then .bvar (l - k - n) else .rigid l)
+      (fun l => if k + n + m ≤ l ∧ l < k + n + m + p then .bvar (l - k - n - m) else .rigid l)
+  let τ : Ty.Subst V V := .instantiate (rigidBlock k n) (effRigidBlock (k + n) m)
+    (modeRigidBlock (k + n + m) p)
   show (ty.subst σ).subst τ = ty
   rw [Ty.subst_subst]
   have h : ty.subst (σ.comp τ) = ty.subst Ty.Subst.id := by
-    refine Ty.subst_congr wf ?_ ?_ ?_ ?_ ?_ ?_
+    refine Ty.subst_congr wf ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
     · intro i hi; exact absurd hi (Nat.not_lt_zero i)
     · intro l hl
       show ((if k ≤ l ∧ l < k + n then Ty.bvar (l - k) else Ty.rigid l) : Ty V).subst τ =
@@ -1453,8 +1978,8 @@ theorem skolemize_closeRigids {ty : Ty V} (wf : ty.WF (k + n + m)) :
     · intro v hv; rfl
     · intro i hi; exact absurd hi (Nat.not_lt_zero i)
     · intro l hl
-      show ((if k + n ≤ l ∧ l < k + n + m then Eff.bvar (l - k - n) else Eff.rigid l) : Eff V).subst τ =
-        Eff.rigid l
+      show ((if k + n ≤ l ∧ l < k + n + m then Eff.bvar (l - k - n)
+        else Eff.rigid l) : Eff V).subst τ = Eff.rigid l
       split_ifs with hcond
       · show (effRigidBlock (k + n) m).getD (l - k - n) (.bvar (l - k - n)) = Eff.rigid l
         rw [effRigidBlock_getD (k := k + n) (n := m) (i := l - k - n)
@@ -1462,23 +1987,57 @@ theorem skolemize_closeRigids {ty : Ty V} (wf : ty.WF (k + n + m)) :
           show k + n + (l - k - n) = l by omega]
       · rfl
     · intro v hv; rfl
+    · intro i hi; exact absurd hi (Nat.not_lt_zero i)
+    · intro l hl
+      show ((if k + n + m ≤ l ∧ l < k + n + m + p then Mode.bvar (l - k - n - m)
+        else Mode.rigid l) : Mode V).subst τ = Mode.rigid l
+      split_ifs with hcond
+      · show (modeRigidBlock (k + n + m) p).getD (l - k - n - m) (.bvar (l - k - n - m)) =
+          Mode.rigid l
+        rw [modeRigidBlock_getD (k := k + n + m) (n := p) (i := l - k - n - m)
+          (d := .bvar (l - k - n - m)) (by omega),
+          show k + n + m + (l - k - n - m) = l by omega]
+      · rfl
+    · intro v hv; rfl
   rw [h, Ty.subst_id]
+
+/-- Closing a block-scoped mode gives a well-formed mode. -/
+theorem Mode.closeRigids_wf {mode : Mode V} (wf : mode.BlockScoped k n m p) :
+    (mode.closeRigids k n m p).Scoped k p := by
+  cases mode with
+  | borrow | own | var _ => trivial
+  | bvar _ => exact wf.elim
+  | rigid level =>
+      by_cases h : k + n + m ≤ level ∧ level < k + n + m + p
+      · have hc : (Mode.closeRigids k n m p (Mode.rigid level) : Mode V) =
+            Mode.bvar (level - k - n - m) := by
+          simp [Mode.closeRigids, Mode.substRigids, Ty.Subst.rigids, Mode.subst, h]
+        rw [hc]
+        show level - k - n - m < p
+        omega
+      · have hc : (Mode.closeRigids k n m p (Mode.rigid level) : Mode V) = Mode.rigid level := by
+          simp [Mode.closeRigids, Mode.substRigids, Ty.Subst.rigids, Mode.subst, h]
+        rw [hc]
+        show level < k
+        rcases wf with hlt | hlt
+        · omega
+        · omega
 
 mutual
 /-- Closing a block-scoped type gives a well-formed scheme. -/
-theorem closeRigids_wf {ty : Ty V} (wf : ty.BlockScoped k n m) :
-    (⟨n, m, ty.closeRigids k n m⟩ : Scheme V).WF k := by
+theorem closeRigids_wf {ty : Ty V} (wf : ty.BlockScoped k n m p) :
+    (⟨n, m, p, ty.closeRigids k n m p⟩ : Scheme V).WF k := by
   cases ty with
   | prim _ | con _ | var _ => trivial
   | bvar _ => exact wf.elim
   | rigid level =>
       by_cases h : k ≤ level ∧ level < k + n
-      · have hc : (Ty.closeRigids k n m (Ty.rigid level) : Ty V) = Ty.bvar (level - k) := by
+      · have hc : (Ty.closeRigids k n m p (Ty.rigid level) : Ty V) = Ty.bvar (level - k) := by
           simp [Ty.closeRigids, Ty.substRigids, Ty.Subst.rigids, Ty.subst, h]
         rw [hc]
         show level - k < n
         omega
-      · have hc : (Ty.closeRigids k n m (Ty.rigid level) : Ty V) = Ty.rigid level := by
+      · have hc : (Ty.closeRigids k n m p (Ty.rigid level) : Ty V) = Ty.rigid level := by
           have hnot : ¬ (k ≤ level ∧ level < k + n) := h
           simp [Ty.closeRigids, Ty.substRigids, Ty.Subst.rigids, Ty.subst, hnot]
         rw [hc]
@@ -1486,25 +2045,26 @@ theorem closeRigids_wf {ty : Ty V} (wf : ty.BlockScoped k n m) :
         have hl : level < k + n := wf
         omega
   | arrow domain mode effect codomain =>
-      exact ⟨closeRigids_wf wf.1, Eff.closeRigids_wf wf.2.1, closeRigids_wf wf.2.2⟩
+      exact ⟨closeRigids_wf wf.1, Mode.closeRigids_wf wf.2.1, Eff.closeRigids_wf wf.2.2.1,
+        closeRigids_wf wf.2.2.2⟩
   | app domain codomain =>
       exact ⟨closeRigids_wf wf.1, closeRigids_wf wf.2⟩
 
 /-- Closing a block-scoped effect gives a well-formed effect. -/
-theorem Eff.closeRigids_wf {effect : Eff V} (wf : effect.BlockScoped k n m) :
-    (effect.closeRigids k n m).Scoped k n m := by
+theorem Eff.closeRigids_wf {effect : Eff V} (wf : effect.BlockScoped k n m p) :
+    (effect.closeRigids k n m p).Scoped k n m p := by
   cases effect with
   | pure | var _ => trivial
   | bvar _ => exact wf.elim
   | rigid level =>
       by_cases h : k + n ≤ level ∧ level < k + n + m
-      · have hc : (Eff.closeRigids k n m (Eff.rigid level) : Eff V) =
+      · have hc : (Eff.closeRigids k n m p (Eff.rigid level) : Eff V) =
             Eff.bvar (level - k - n) := by
           simp [Eff.closeRigids, Eff.substRigids, Ty.Subst.rigids, Eff.subst, h]
         rw [hc]
         show level - k - n < m
         omega
-      · have hc : (Eff.closeRigids k n m (Eff.rigid level) : Eff V) = Eff.rigid level := by
+      · have hc : (Eff.closeRigids k n m p (Eff.rigid level) : Eff V) = Eff.rigid level := by
           have hnot : ¬ (k + n ≤ level ∧ level < k + n + m) := h
           simp [Eff.closeRigids, Eff.substRigids, Ty.Subst.rigids, Eff.subst, hnot]
         rw [hc]
@@ -1519,17 +2079,22 @@ end
 /-- Opening a well-formed scheme and closing it at the same depth is the
 identity. -/
 theorem closeRigids_skolemize {scheme : Scheme V} (wf : scheme.WF k) :
-    (scheme.skolemize k).closeRigids k scheme.arity scheme.effects = scheme.body := by
-  let σ : Ty.Subst V V := ⟨fun i => (rigidBlock k scheme.arity).getD i (.bvar i), .rigid, .var,
-    fun i => (effRigidBlock (k + scheme.arity) scheme.effects).getD i (.bvar i), .rigid, .var⟩
+    (scheme.skolemize k).closeRigids k scheme.arity scheme.effects scheme.modes =
+      scheme.body := by
+  let σ : Ty.Subst V V := .instantiate (rigidBlock k scheme.arity)
+    (effRigidBlock (k + scheme.arity) scheme.effects)
+    (modeRigidBlock (k + scheme.arity + scheme.effects) scheme.modes)
   let τ : Ty.Subst V V :=
-    ⟨.bvar, (fun l => if k ≤ l ∧ l < k + scheme.arity then .bvar (l - k) else .rigid l), .var,
-      .bvar, (fun l => if k + scheme.arity ≤ l ∧ l < k + scheme.arity + scheme.effects then
-        .bvar (l - k - scheme.arity) else .rigid l), .var⟩
+    .rigids (fun l => if k ≤ l ∧ l < k + scheme.arity then .bvar (l - k) else .rigid l)
+      (fun l => if k + scheme.arity ≤ l ∧ l < k + scheme.arity + scheme.effects then
+        .bvar (l - k - scheme.arity) else .rigid l)
+      (fun l => if k + scheme.arity + scheme.effects ≤ l ∧
+          l < k + scheme.arity + scheme.effects + scheme.modes then
+        .bvar (l - k - scheme.arity - scheme.effects) else .rigid l)
   show (scheme.body.subst σ).subst τ = scheme.body
   rw [Ty.subst_subst]
   have h : scheme.body.subst (σ.comp τ) = scheme.body.subst Ty.Subst.id := by
-    refine Ty.subst_congr wf ?_ ?_ ?_ ?_ ?_ ?_
+    refine Ty.subst_congr wf ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
     · intro i hi
       show ((rigidBlock k scheme.arity).getD i (.bvar i)).subst τ = Ty.bvar i
       by_cases hlt : i < scheme.arity
@@ -1547,11 +2112,12 @@ theorem closeRigids_skolemize {scheme : Scheme V} (wf : scheme.WF k) :
       rw [if_neg (by omega)]
     · intro v hv; rfl
     · intro i hi
-      show ((effRigidBlock (k + scheme.arity) scheme.effects).getD i (.bvar i)).subst τ = Eff.bvar i
+      show ((effRigidBlock (k + scheme.arity) scheme.effects).getD i (.bvar i)).subst τ =
+        Eff.bvar i
       by_cases hlt : i < scheme.effects
       · rw [effRigidBlock_getD (k := k + scheme.arity) (n := scheme.effects) (i := i)
           (d := .bvar i) hlt]
-        simp only [Eff.subst, τ]
+        simp only [Eff.subst, τ, Ty.Subst.rigids]
         rw [if_pos (by omega)]
         rw [show k + scheme.arity + i - k - scheme.arity = i by omega]
       · have hge : (effRigidBlock (k + scheme.arity) scheme.effects : List (Eff V)).length ≤ i := by
@@ -1563,26 +2129,41 @@ theorem closeRigids_skolemize {scheme : Scheme V} (wf : scheme.WF k) :
         Eff.bvar (l - k - scheme.arity) else Eff.rigid l) = Eff.rigid l
       rw [if_neg (by omega)]
     · intro v hv; rfl
+    · intro i hi
+      show ((modeRigidBlock (k + scheme.arity + scheme.effects) scheme.modes).getD i
+        (.bvar i)).subst τ = Mode.bvar i
+      rw [modeRigidBlock_getD (k := k + scheme.arity + scheme.effects) (n := scheme.modes)
+        (i := i) (d := .bvar i) hi]
+      simp only [Mode.subst, τ, Ty.Subst.rigids]
+      rw [if_pos (by omega)]
+      rw [show k + scheme.arity + scheme.effects + i - k - scheme.arity - scheme.effects = i
+        by omega]
+    · intro l hl
+      show (if k + scheme.arity + scheme.effects ≤ l ∧
+          l < k + scheme.arity + scheme.effects + scheme.modes then
+        Mode.bvar (l - k - scheme.arity - scheme.effects) else Mode.rigid l) = Mode.rigid l
+      rw [if_neg (by omega)]
+    · intro v hv; rfl
   rw [h, Ty.subst_id]
 
 /-- A well-formed scheme is determined by its generic instance. -/
 theorem skolemize_injective {first second : Scheme V} (firstWF : first.WF k)
     (secondWF : second.WF k) (arity : first.arity = second.arity)
-    (effects : first.effects = second.effects)
+    (effects : first.effects = second.effects) (modes : first.modes = second.modes)
     (equal : first.skolemize k = second.skolemize k) : first = second := by
   have hfirst := Scheme.closeRigids_skolemize firstWF
   have hsecond := Scheme.closeRigids_skolemize secondWF
   have hbody : first.body = second.body := by
-    rw [← hfirst, ← hsecond, equal, arity, effects]
-  obtain ⟨fa, fe, fb⟩ := first
-  obtain ⟨sa, se, sb⟩ := second
+    rw [← hfirst, ← hsecond, equal, arity, effects, modes]
+  obtain ⟨fa, fe, fm, fb⟩ := first
+  obtain ⟨sa, se, sm, sb⟩ := second
   simp_all
 
 end Scheme
 
 theorem Ctx.WF.mono {ctx : Ctx V} (wf : ctx.WF k) (le : k ≤ k') : ctx.WF k' := by
   intro scheme hmem
-  exact Ty.Scoped.mono (wf scheme hmem) le (le_refl _) (le_refl _)
+  exact Ty.Scoped.mono (wf scheme hmem) le (le_refl _) (le_refl _) (le_refl _)
 
 namespace Expr
 
@@ -1724,10 +2305,11 @@ theorem anns_mapAnn (f : A → B) (expr : Expr A) : (expr.mapAnn f).anns = expr.
   | lit _ | primOp _ | ctor _ | var _ | versioned _ => rfl
   | lambda param mode body ih =>
       cases param <;> simp [Expr.mapAnn, Expr.anns, ih]
-  | app fn arg lent via ihf iha ihdb =>
+  | app fn arg passing via ihf iha ihdb =>
       cases via with
-      | none => simp [Expr.mapAnn, Expr.anns, ihf, iha, List.map_append]
-      | some db => simp [Expr.mapAnn, Expr.anns, ihf, iha, ihdb db rfl, List.map_append]
+      | pure => simp [Expr.mapAnn, Expr.anns, ihf, iha, List.map_append]
+      | caller => simp [Expr.mapAnn, Expr.anns, ihf, iha, List.map_append]
+      | db db => simp [Expr.mapAnn, Expr.anns, ihf, iha, ihdb db rfl, List.map_append]
   | letIn ann rhs body ihr ihb =>
       cases ann with
       | none => simp [Expr.mapAnn, Expr.anns, ihr, ihb, List.map_append]
@@ -1755,12 +2337,15 @@ theorem mapAnn_congr {f g : A → B} {expr : Expr A} (agree : ∀ ann ∈ expr.a
       | some a =>
           simp [Expr.mapAnn, agree a (by simp [Expr.anns]),
             ih (fun ann hann => agree ann (by simp [Expr.anns, hann]))]
-  | app fn arg lent via ihf iha ihdb =>
+  | app fn arg passing via ihf iha ihdb =>
       cases via with
-      | none =>
+      | pure =>
           simp [Expr.mapAnn, ihf (fun ann hann => agree ann (by simp [Expr.anns, hann])),
             iha (fun ann hann => agree ann (by simp [Expr.anns, hann]))]
-      | some db =>
+      | caller =>
+          simp [Expr.mapAnn, ihf (fun ann hann => agree ann (by simp [Expr.anns, hann])),
+            iha (fun ann hann => agree ann (by simp [Expr.anns, hann]))]
+      | db db =>
           simp [Expr.mapAnn, ihf (fun ann hann => agree ann (by simp [Expr.anns, hann])),
             iha (fun ann hann => agree ann (by simp [Expr.anns, hann])),
             ihdb db rfl (fun ann hann => agree ann (by simp [Expr.anns, hann]))]
@@ -1812,27 +2397,28 @@ theorem mapAnn_eq_anns {f g : A → B} {expr : Expr A} (equal : expr.mapAnn f = 
           · have hb : body.mapAnn f = body.mapAnn g := by
               injection equal with _ _ _
             exact ih hb ann h
-  | app fn arg lent via ihf iha ihdb =>
+  | app fn arg passing via ihf iha ihdb =>
       intro ann hmem
       cases via with
-      | none =>
-          have hf : fn.mapAnn f = fn.mapAnn g := by injection equal with _ _ _ _
-          have ha : arg.mapAnn f = arg.mapAnn g := by injection equal with _ _ _ _
+      | pure =>
+          simp only [Expr.mapAnn, Expr.app.injEq] at equal
           simp only [Expr.anns, List.mem_append] at hmem
           rcases hmem with h | h
-          · exact ihf hf ann h
-          · exact iha ha ann h
-      | some db =>
-          have hf : fn.mapAnn f = fn.mapAnn g := by injection equal with _ _ _ _
-          have ha : arg.mapAnn f = arg.mapAnn g := by injection equal with _ _ _ _
-          have hd : db.mapAnn f = db.mapAnn g := by
-            injection equal with _ _ _ hv
-            exact Option.some.inj hv
+          · exact ihf equal.1 ann h
+          · exact iha equal.2.1 ann h
+      | caller =>
+          simp only [Expr.mapAnn, Expr.app.injEq] at equal
+          simp only [Expr.anns, List.mem_append] at hmem
+          rcases hmem with h | h
+          · exact ihf equal.1 ann h
+          · exact iha equal.2.1 ann h
+      | db db =>
+          simp only [Expr.mapAnn, Expr.app.injEq, Via.db.injEq] at equal
           simp only [Expr.anns, List.mem_append] at hmem
           rcases hmem with (h | h) | h
-          · exact ihf hf ann h
-          · exact iha ha ann h
-          · exact ihdb db rfl hd ann h
+          · exact ihf equal.1 ann h
+          · exact iha equal.2.1 ann h
+          · exact ihdb db rfl equal.2.2.2 ann h
   | letIn ann rhs body ihr ihb =>
       have hr : rhs.mapAnn f = rhs.mapAnn g := by injection equal with _ _ _
       have hb : body.mapAnn f = body.mapAnn g := by injection equal with _ _ _
@@ -1846,8 +2432,8 @@ theorem mapAnn_eq_anns {f g : A → B} {expr : Expr A} (equal : expr.mapAnn f = 
       | some a =>
           have hann : f a.body = g a.body := by
             injection equal with hann _ _
-            have h1 : (⟨a.arity, a.effects, f a.body⟩ : PolyAnn B) =
-                ⟨a.arity, a.effects, g a.body⟩ :=
+            have h1 : (⟨a.arity, a.effects, a.modes, f a.body⟩ : PolyAnn B) =
+                ⟨a.arity, a.effects, a.modes, g a.body⟩ :=
               Option.some.inj hann
             injection h1 with _ _ _
           intro ann' hmem
@@ -1927,12 +2513,15 @@ private theorem traverseAnn_eq_none_iff {f : Ty V → Option SemTy} :
       | some a =>
           simp only [Expr.traverseAnn, Expr.anns]
           rw [Ty.option_bind2_none, ih, List.exists_mem_cons_iff]
-  | app fn arg lent via ihf iha ihdb =>
+  | app fn arg passing via ihf iha ihdb =>
       cases via with
-      | none =>
+      | pure =>
           simp only [Expr.traverseAnn, Expr.anns, Ty.option_bind2_none, ihf, iha,
             Ty.exists_mem_append]
-      | some db =>
+      | caller =>
+          simp only [Expr.traverseAnn, Expr.anns, Ty.option_bind2_none, ihf, iha,
+            Ty.exists_mem_append]
+      | db db =>
           simp only [Expr.traverseAnn, Expr.anns, Ty.option_bind3_none, ihf, iha, ihdb db rfl,
             Ty.exists_mem_append]
           simp only [or_assoc, or_comm, or_left_comm]
@@ -2008,10 +2597,11 @@ private theorem traverseAnn_mapAnn {f : Ty V → Option SemTy} {r : SemTy → Ty
       | none => simp [Expr.mapAnn, Expr.traverseAnn, ih]
       | some a =>
           simp [Expr.mapAnn, Expr.traverseAnn, (hf (r a) a).mpr rfl, ih]
-  | app fn arg lent via ihf iha ihdb =>
+  | app fn arg passing via ihf iha ihdb =>
       cases via with
-      | none => simp [Expr.mapAnn, Expr.traverseAnn, ihf, iha]
-      | some db => simp [Expr.mapAnn, Expr.traverseAnn, ihf, iha, ihdb db rfl]
+      | pure => simp [Expr.mapAnn, Expr.traverseAnn, ihf, iha]
+      | caller => simp [Expr.mapAnn, Expr.traverseAnn, ihf, iha]
+      | db db => simp [Expr.mapAnn, Expr.traverseAnn, ihf, iha, ihdb db rfl]
   | letIn ann rhs body ihr ihb =>
       cases ann with
       | none => simp [Expr.mapAnn, Expr.traverseAnn, ihr, ihb]
@@ -2097,10 +2687,10 @@ private theorem traverseAnn_eq_some_iff {f : Ty V → Option SemTy} {r : SemTy �
           · intro h
             rw [h]
             exact traverseAnn_mapAnn hf el
-  | app fn arg lent via ihf iha ihdb =>
+  | app fn arg passing via ihf iha ihdb =>
       intro el
       cases via with
-      | none =>
+      | pure =>
           constructor
           · intro h
             rw [Expr.traverseAnn] at h
@@ -2112,7 +2702,19 @@ private theorem traverseAnn_eq_some_iff {f : Ty V → Option SemTy} {r : SemTy �
           · intro h
             rw [h]
             exact traverseAnn_mapAnn hf el
-      | some db =>
+      | caller =>
+          constructor
+          · intro h
+            rw [Expr.traverseAnn] at h
+            obtain ⟨x, y, hx, hy, he⟩ := option_bind2_some.mp h
+            have hfn : fn = x.mapAnn r := (ihf x).mp hx
+            have harg : arg = y.mapAnn r := (iha y).mp hy
+            subst he
+            simp [Expr.mapAnn, hfn, harg]
+          · intro h
+            rw [h]
+            exact traverseAnn_mapAnn hf el
+      | db db =>
           constructor
           · intro h
             rw [Expr.traverseAnn] at h
@@ -2142,7 +2744,7 @@ private theorem traverseAnn_eq_some_iff {f : Ty V → Option SemTy} {r : SemTy �
             exact traverseAnn_mapAnn hf el
       | some a =>
           cases a with
-          | mk ar ef bd =>
+          | mk ar ef md bd =>
             constructor
             · intro h
               rw [Expr.traverseAnn] at h
@@ -2198,14 +2800,14 @@ namespace Template
 /-- A completed annotation's type determines the annotation's scope. -/
 theorem Matches.wf {template : Template} {ty : SemTy} (fits : template.Matches ty)
     (wf : ty.WF k) : template.WF k := by
-  obtain ⟨holes, effectHoles, h⟩ := fits
+  obtain ⟨holes, effectHoles, modeHoles, h⟩ := fits
   rw [← h] at wf
   exact (Ty.scoped_of_bind wf).1
 
 /-- An annotation matches any realization of itself. -/
-theorem matches_bind {template : Template} (f : String → SemTy) (g : String → SemEff) :
-    template.Matches (template.bind f g) :=
-  ⟨f, g, rfl⟩
+theorem matches_bind {template : Template} (f : String → SemTy) (g : String → SemEff)
+    (h : String → SemMode) : template.Matches (template.bind f g h) :=
+  ⟨f, g, h, rfl⟩
 
 end Template
 
