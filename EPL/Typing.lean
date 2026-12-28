@@ -380,29 +380,32 @@ def Ctx.Catches (ctx : Ctx Empty) (locals : Nat) (version : SemTy) (index : Nat)
   index < locals ∧ ctx[index]? = some (.mono (Ty.db version)) ∧
     ∀ other < index, ctx[other]? ≠ some (.mono (Ty.db version))
 
-/-- `CallEffect ctx locals eff effect via`: a call whose function has effect
+/-- `CallEffect sig ctx locals eff effect via`: a call whose function has effect
 `effect`, in a function body that reads `eff`, gets the note `via` (see
 `Via`):
 
 * a pure call reads nothing;
 * a call that reads a version with a db variable of that version bound in
   the current function body reads through that db, and is noted with it,
-  for `Affine` to check that the db is live when the call happens;
+  for `Affine` to check that the db is live when the call happens (only in a
+  signature that declares `Db`: in others, declaration 1 is some other type);
 * any other call is a read of the enclosing function: its effect must be
   `eff`, and the caller supplies the db. -/
-inductive CallEffect (ctx : Ctx Empty) (locals : Nat) (eff : SemEff) :
+inductive CallEffect (sig : Signature) (ctx : Ctx Empty) (locals : Nat) (eff : SemEff) :
     SemEff → Via Elab → Prop
 
-  | pure : CallEffect ctx locals eff .pure .pure
+  | pure : CallEffect sig ctx locals eff .pure .pure
 
   | caught :
+      sig.HasDb →
       ctx.Catches locals version index →
-      CallEffect ctx locals eff (.reads version) (.db (.var index))
+      CallEffect sig ctx locals eff (.reads version) (.db (.var index))
 
   | ambient :
       eff ≠ .pure →
-      (∀ version index, eff = .reads version → ¬ ctx.Catches locals version index) →
-      CallEffect ctx locals eff eff .caller
+      (∀ version index, eff = .reads version → sig.HasDb →
+        ¬ ctx.Catches locals version index) →
+      CallEffect sig ctx locals eff eff .caller
 
 /-! ## Typing -/
 
@@ -512,7 +515,7 @@ inductive TypingWith (sig : Signature) (Det : LetCondition) :
       TypingWith sig Det k ctx locals eff argument argumentElab domain →
       (mode = .own ∨ ¬ domain.Affine sig) →
       (∀ index, argument = .var index → domain.Affine sig → index < locals) →
-      CallEffect ctx locals eff effect via →
+      CallEffect sig ctx locals eff effect via →
       TypingWith sig Det k ctx locals eff (.app function argument .own .pure)
         (.app functionElab argumentElab .own via) resultTy
 
@@ -525,10 +528,10 @@ inductive TypingWith (sig : Signature) (Det : LetCondition) :
   | appLent :
       TypingWith sig Det k ctx locals eff function functionElab
         (.arrow (Ty.db version) .borrow effect resultTy) →
-      (Ty.db version : SemTy).Affine sig →
+      sig.HasDb →
       ctx[index]? = some (.mono (Ty.db version)) →
       (locals ≤ index → eff = .reads version) →
-      CallEffect ctx locals eff effect via →
+      CallEffect sig ctx locals eff effect via →
       TypingWith sig Det k ctx locals eff (.app function (.var index) .own .pure)
         (.app functionElab (.var index) .borrow via) resultTy
 
@@ -542,10 +545,10 @@ inductive TypingWith (sig : Signature) (Det : LetCondition) :
   | appAt :
       TypingWith sig Det k ctx locals eff function functionElab
         (.arrow (Ty.db version) (.rigid level) effect resultTy) →
-      (Ty.db version : SemTy).Affine sig →
+      sig.HasDb →
       ctx[index]? = some (.mono (Ty.db version)) →
       index < locals →
-      CallEffect ctx locals eff effect via →
+      CallEffect sig ctx locals eff effect via →
       TypingWith sig Det k ctx locals eff (.app function (.var index) .own .pure)
         (.app functionElab (.var index) (.rigid level) via) resultTy
 

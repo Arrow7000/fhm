@@ -300,11 +300,12 @@ structure PendingCall where
   /-- If the argument is a variable, whether it is local (bound in the current
   function body). -/
   argumentVar : Option Bool
-  /-- The argument is a variable with one type, rather than a scheme. Only such
-  a db can be lent. -/
+  /-- The argument is a variable with one type, rather than a scheme, and the
+  signature declares `Db`. Only such a db can be lent. -/
   lendable : Bool
   /-- The types of the variables bound in the current function body,
-  innermost first (`none` for a polymorphic one, which is never a db). -/
+  innermost first (`none` for a polymorphic one, which no call reads through,
+  and for all of them if the signature does not declare `Db`). -/
   locals : List (Option InfTy)
   /-- What the current function body reads. -/
   eff : InfEff
@@ -614,10 +615,9 @@ def Expr.setLambdaMode (mode : SemMode) (path : List ExprStep) (expr : Expr InfT
 
 /-- The types of the first `locals` entries of `ctx` (see
 `PendingCall.locals`). -/
-def localTys (ctx : Ctx Nat) (locals : Nat) : List (Option InfTy) :=
+def localTys (sig : Signature) (ctx : Ctx Nat) (locals : Nat) : List (Option InfTy) :=
   (ctx.take locals).map fun scheme =>
-    if scheme.arity = 0 ∧ scheme.effects = 0 ∧ scheme.modes = 0 then some scheme.body
-    else none
+    if sig.HasDb ∧ scheme.depth = 0 then some scheme.body else none
 
 /-- Instantiate a semantic scheme with fresh metavariables at `level`. -/
 def MStore.instantiate (store : MStore) (level : Nat) (scheme : Scheme Nat) :
@@ -677,7 +677,7 @@ def inferAt (sig : Signature) (k : Nat) (ctx : Ctx Nat) (locals : Nat) (eff : In
       let store := argumentResult.store
       let (argumentVar, lendable) : Option Bool × Bool := match argument with
         | .var index => (some (decide (index < locals)),
-            ctx[index]?.any fun (scheme : Scheme Nat) => scheme.depth == 0)
+            decide sig.HasDb && ctx[index]?.any fun (scheme : Scheme Nat) => scheme.depth == 0)
         | _ => (none, false)
       -- The function's arrow: its own, if its type is known to be one;
       -- otherwise a fresh one.
@@ -693,7 +693,7 @@ def inferAt (sig : Signature) (k : Nat) (ctx : Ctx Nat) (locals : Nat) (eff : In
         (.arrow argumentResult.ty mode effect resultTy)
       let call : PendingCall :=
         { path := [], mode, effect, argumentTy := argumentResult.ty, argumentVar, lendable,
-          locals := localTys ctx locals, eff }
+          locals := localTys sig ctx locals, eff }
       pure ⟨resultTy, .app functionResult.elaboration argumentResult.elaboration .own .pure,
         store, .node resultTy [functionResult.types, argumentResult.types],
         ⟨[call], [], []⟩ ++ functionResult.pending.under .appFunction ++

@@ -1,3 +1,4 @@
+import EPL.Spec.Syntax
 import EPL.Unify
 
 set_option linter.unusedSimpArgs false
@@ -6,7 +7,8 @@ set_option linter.unusedSimpArgs false
 # The store: semantics and invariants
 
 A *valuation* gives every metavariable a semantic value: a type for a type
-metavariable, an effect for an effect metavariable (`MSolution`). It *models*
+metavariable, an effect for an effect metavariable, a mode for a mode
+metavariable (`SSolution`). It *models*
 a store when it gives each allocated metavariable a value well-formed at that
 metavariable's level, of the metavariable's sort, and satisfies every
 solution. Everything inference does is specified by how it changes the set of
@@ -14,893 +16,6 @@ models.
 -/
 
 namespace EPL
-
-/-! ## The type-level library
-
-`EPL.Spec.Syntax` defines the laws of `Ty.subst` (`subst_subst`, `subst_congr`,
-`scoped_subst`) and the derived lemmas the rest of this file uses.  This file
-imports `EPL.Unify` — the changed store — and `EPL.Unify` already defines
-`Ty.typeVars`/`Ty.effectVars`; importing `EPL.Spec.Syntax` as well clashes on
-those names.  The handful of substitution laws are therefore restated here,
-privately, so that the ported statements below refer to the *actual* store. -/
-
-namespace ModelsLib
-
-namespace Ty
-
-/-- Membership in an appended list, split into the two summands. -/
-private theorem exists_mem_append {α : Type} {l₁ l₂ : List α} {p : α → Prop} :
-    (∃ v ∈ l₁ ++ l₂, p v) ↔ (∃ v ∈ l₁, p v) ∨ (∃ v ∈ l₂, p v) := by
-  simp only [List.mem_append, or_and_right, exists_or]
-
-/-- Indexing a list with a proof of the bound. -/
-private theorem getD_eq_getElem {α : Type} {l : List α} {i : Nat} {d : α} (h : i < l.length) :
-    l.getD i d = l[i] := by
-  rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem h]
-  rfl
-
-/-! ### The variables of a type, by position
-
-`Ty.vars` lists all flexible variables; these two split them by the position
-they occur in, so that a lemma can say which of the two maps of a bind acts on
-a given variable. -/
-
-mutual
-theorem subst_subst (σ : Ty.Subst U V) (τ : Ty.Subst V W) (ty : Ty U) :
-    (ty.subst σ).subst τ = ty.subst (σ.comp τ) := by
-  cases ty with
-  | prim _ | con _ | bvar _ | rigid _ | var _ => rfl
-  | arrow domain mode effect codomain =>
-      simp only [Ty.subst, subst_subst σ τ domain, Eff.subst_subst σ τ effect,
-        subst_subst σ τ codomain]
-  | app domain codomain =>
-      simp only [Ty.subst, subst_subst σ τ domain, subst_subst σ τ codomain]
-
-theorem Eff.subst_subst (σ : Ty.Subst U V) (τ : Ty.Subst V W) (effect : Eff U) :
-    (effect.subst σ).subst τ = effect.subst (σ.comp τ) := by
-  cases effect with
-  | pure | bvar _ | rigid _ | var _ => rfl
-  | reads version =>
-      simp only [Eff.subst, subst_subst σ τ version]
-end
-
-mutual
-theorem subst_id (ty : Ty V) : ty.subst Ty.Subst.id = ty := by
-  cases ty with
-  | prim _ | con _ | bvar _ | rigid _ | var _ => rfl
-  | arrow domain mode effect codomain =>
-      simp only [Ty.subst, subst_id domain, Eff.subst_id effect, subst_id codomain]
-  | app domain codomain =>
-      simp only [Ty.subst, subst_id domain, subst_id codomain]
-
-theorem Eff.subst_id (effect : Eff V) : effect.subst Ty.Subst.id = effect := by
-  cases effect with
-  | pure | bvar _ | rigid _ | var _ => rfl
-  | reads version =>
-      simp only [Eff.subst, subst_id version]
-end
-
-/- Substitutions that agree on the variables a type mentions agree on it. -/
-mutual
--- (type law; its effect analogue follows)
-theorem subst_congr {σ τ : Ty.Subst V W} {ty : Ty V} (inScope : ty.Scoped rigids binders effects)
-    (onBvar : ∀ i < binders, σ.bvar i = τ.bvar i)
-    (onRigid : ∀ l < rigids, σ.rigid l = τ.rigid l)
-    (onVar : ∀ v ∈ ty.vars, σ.var v = τ.var v)
-    (onEffBvar : ∀ i < effects, σ.effBvar i = τ.effBvar i)
-    (onEffRigid : ∀ l < rigids, σ.effRigid l = τ.effRigid l)
-    (onEffVar : ∀ v ∈ ty.vars, σ.effVar v = τ.effVar v) :
-    ty.subst σ = ty.subst τ := by
-  cases ty with
-  | prim _ | con _ => rfl
-  | bvar index =>
-      exact onBvar index inScope
-  | rigid level =>
-      exact onRigid level inScope
-  | var v =>
-      exact onVar v (by simp [Ty.vars])
-  | arrow domain mode effect codomain =>
-      have hd : domain.subst σ = domain.subst τ :=
-        subst_congr inScope.1 onBvar onRigid
-          (fun v hv => onVar v (by simp [Ty.vars, hv])) onEffBvar onEffRigid
-          (fun v hv => onEffVar v (by simp [Ty.vars, hv]))
-      have he : effect.subst σ = effect.subst τ :=
-        Eff.subst_congr inScope.2.1 onBvar onRigid
-          (fun v hv => onVar v (by simp [Ty.vars, hv])) onEffBvar onEffRigid
-          (fun v hv => onEffVar v (by simp [Ty.vars, hv]))
-      have hc : codomain.subst σ = codomain.subst τ :=
-        subst_congr inScope.2.2 onBvar onRigid
-          (fun v hv => onVar v (by simp [Ty.vars, hv])) onEffBvar onEffRigid
-          (fun v hv => onEffVar v (by simp [Ty.vars, hv]))
-      simp only [Ty.subst, hd, he, hc]
-  | app domain codomain =>
-      have hd : domain.subst σ = domain.subst τ :=
-        subst_congr inScope.1 onBvar onRigid
-          (fun v hv => onVar v (by simp [Ty.vars, hv])) onEffBvar onEffRigid
-          (fun v hv => onEffVar v (by simp [Ty.vars, hv]))
-      have hc : codomain.subst σ = codomain.subst τ :=
-        subst_congr inScope.2 onBvar onRigid
-          (fun v hv => onVar v (by simp [Ty.vars, hv])) onEffBvar onEffRigid
-          (fun v hv => onEffVar v (by simp [Ty.vars, hv]))
-      simp only [Ty.subst, hd, hc]
-
-theorem Eff.subst_congr {σ τ : Ty.Subst V W} {effect : Eff V} (inScope : effect.Scoped rigids binders effects)
-    (onBvar : ∀ i < binders, σ.bvar i = τ.bvar i)
-    (onRigid : ∀ l < rigids, σ.rigid l = τ.rigid l)
-    (onVar : ∀ v ∈ effect.vars, σ.var v = τ.var v)
-    (onEffBvar : ∀ i < effects, σ.effBvar i = τ.effBvar i)
-    (onEffRigid : ∀ l < rigids, σ.effRigid l = τ.effRigid l)
-    (onEffVar : ∀ v ∈ effect.vars, σ.effVar v = τ.effVar v) :
-    effect.subst σ = effect.subst τ := by
-  cases effect with
-  | pure => rfl
-  | bvar index => exact onEffBvar index inScope
-  | rigid level => exact onEffRigid level inScope
-  | var v => exact onEffVar v (by simp [Eff.vars])
-  | reads version =>
-      have hv : version.subst σ = version.subst τ :=
-        subst_congr inScope onBvar onRigid
-          (fun v hv => onVar v (by simp [Eff.vars, hv])) onEffBvar onEffRigid
-          (fun v hv => onEffVar v (by simp [Eff.vars, hv]))
-      simp only [Eff.subst, hv]
-end
-
-/- `subst_congr` for a type of unknown scope. -/
-mutual
-theorem subst_ext {σ τ : Ty.Subst V W} {ty : Ty V}
-    (onBvar : ∀ i, σ.bvar i = τ.bvar i) (onRigid : ∀ l, σ.rigid l = τ.rigid l)
-    (onVar : ∀ v ∈ ty.vars, σ.var v = τ.var v)
-    (onEffBvar : ∀ i, σ.effBvar i = τ.effBvar i)
-    (onEffRigid : ∀ l, σ.effRigid l = τ.effRigid l)
-    (onEffVar : ∀ v ∈ ty.vars, σ.effVar v = τ.effVar v) :
-    ty.subst σ = ty.subst τ := by
-  cases ty with
-  | prim _ | con _ => rfl
-  | bvar index => exact onBvar index
-  | rigid level => exact onRigid level
-  | var v => exact onVar v (by simp [Ty.vars])
-  | arrow domain mode effect codomain =>
-      have hd : domain.subst σ = domain.subst τ :=
-        subst_ext onBvar onRigid (fun v hv => onVar v (by simp [Ty.vars, hv]))
-          onEffBvar onEffRigid (fun v hv => onEffVar v (by simp [Ty.vars, hv]))
-      have he : effect.subst σ = effect.subst τ :=
-        Eff.subst_ext onBvar onRigid (fun v hv => onVar v (by simp [Ty.vars, hv]))
-          onEffBvar onEffRigid (fun v hv => onEffVar v (by simp [Ty.vars, hv]))
-      have hc : codomain.subst σ = codomain.subst τ :=
-        subst_ext onBvar onRigid (fun v hv => onVar v (by simp [Ty.vars, hv]))
-          onEffBvar onEffRigid (fun v hv => onEffVar v (by simp [Ty.vars, hv]))
-      simp only [Ty.subst, hd, he, hc]
-  | app domain codomain =>
-      have hd : domain.subst σ = domain.subst τ :=
-        subst_ext onBvar onRigid (fun v hv => onVar v (by simp [Ty.vars, hv]))
-          onEffBvar onEffRigid (fun v hv => onEffVar v (by simp [Ty.vars, hv]))
-      have hc : codomain.subst σ = codomain.subst τ :=
-        subst_ext onBvar onRigid (fun v hv => onVar v (by simp [Ty.vars, hv]))
-          onEffBvar onEffRigid (fun v hv => onEffVar v (by simp [Ty.vars, hv]))
-      simp only [Ty.subst, hd, hc]
-
-theorem Eff.subst_ext {σ τ : Ty.Subst V W} {effect : Eff V}
-    (onBvar : ∀ i, σ.bvar i = τ.bvar i) (onRigid : ∀ l, σ.rigid l = τ.rigid l)
-    (onVar : ∀ v ∈ effect.vars, σ.var v = τ.var v)
-    (onEffBvar : ∀ i, σ.effBvar i = τ.effBvar i)
-    (onEffRigid : ∀ l, σ.effRigid l = τ.effRigid l)
-    (onEffVar : ∀ v ∈ effect.vars, σ.effVar v = τ.effVar v) :
-    effect.subst σ = effect.subst τ := by
-  cases effect with
-  | pure => rfl
-  | bvar index => exact onEffBvar index
-  | rigid level => exact onEffRigid level
-  | var v => exact onEffVar v (by simp [Eff.vars])
-  | reads version =>
-      have hv : version.subst σ = version.subst τ :=
-        subst_ext onBvar onRigid (fun v hv => onVar v (by simp [Eff.vars, hv]))
-          onEffBvar onEffRigid (fun v hv => onEffVar v (by simp [Eff.vars, hv]))
-      simp only [Eff.subst, hv]
-end
-
-mutual
-theorem scoped_subst {σ : Ty.Subst V W} {ty : Ty V} (inScope : ty.Scoped rigids binders effects)
-    (onBvar : ∀ i < binders, (σ.bvar i).Scoped rigids' binders' effects')
-    (onRigid : ∀ l < rigids, (σ.rigid l).Scoped rigids' binders' effects')
-    (onVar : ∀ v ∈ ty.vars, (σ.var v).Scoped rigids' binders' effects')
-    (onEffBvar : ∀ i < effects, (σ.effBvar i).Scoped rigids' binders' effects')
-    (onEffRigid : ∀ l < rigids, (σ.effRigid l).Scoped rigids' binders' effects')
-    (onEffVar : ∀ v ∈ ty.vars, (σ.effVar v).Scoped rigids' binders' effects') :
-    (ty.subst σ).Scoped rigids' binders' effects' := by
-  cases ty with
-  | prim _ | con _ => trivial
-  | bvar index => exact onBvar index inScope
-  | rigid level => exact onRigid level inScope
-  | var v => exact onVar v (by simp [Ty.vars])
-  | arrow domain mode effect codomain =>
-      exact ⟨scoped_subst inScope.1 onBvar onRigid
-          (fun v hv => onVar v (by simp [Ty.vars, hv])) onEffBvar onEffRigid
-          (fun v hv => onEffVar v (by simp [Ty.vars, hv])),
-        Eff.scoped_subst inScope.2.1 onBvar onRigid
-          (fun v hv => onVar v (by simp [Ty.vars, hv])) onEffBvar onEffRigid
-          (fun v hv => onEffVar v (by simp [Ty.vars, hv])),
-        scoped_subst inScope.2.2 onBvar onRigid
-          (fun v hv => onVar v (by simp [Ty.vars, hv])) onEffBvar onEffRigid
-          (fun v hv => onEffVar v (by simp [Ty.vars, hv]))⟩
-  | app domain codomain =>
-      exact ⟨scoped_subst inScope.1 onBvar onRigid
-          (fun v hv => onVar v (by simp [Ty.vars, hv])) onEffBvar onEffRigid
-          (fun v hv => onEffVar v (by simp [Ty.vars, hv])),
-        scoped_subst inScope.2 onBvar onRigid
-          (fun v hv => onVar v (by simp [Ty.vars, hv])) onEffBvar onEffRigid
-          (fun v hv => onEffVar v (by simp [Ty.vars, hv]))⟩
-
-theorem Eff.scoped_subst {σ : Ty.Subst V W} {effect : Eff V} (inScope : effect.Scoped rigids binders effects)
-    (onBvar : ∀ i < binders, (σ.bvar i).Scoped rigids' binders' effects')
-    (onRigid : ∀ l < rigids, (σ.rigid l).Scoped rigids' binders' effects')
-    (onVar : ∀ v ∈ effect.vars, (σ.var v).Scoped rigids' binders' effects')
-    (onEffBvar : ∀ i < effects, (σ.effBvar i).Scoped rigids' binders' effects')
-    (onEffRigid : ∀ l < rigids, (σ.effRigid l).Scoped rigids' binders' effects')
-    (onEffVar : ∀ v ∈ effect.vars, (σ.effVar v).Scoped rigids' binders' effects') :
-    (effect.subst σ).Scoped rigids' binders' effects' := by
-  cases effect with
-  | pure => trivial
-  | bvar index => exact onEffBvar index inScope
-  | rigid level => exact onEffRigid level inScope
-  | var v => exact onEffVar v (by simp [Eff.vars])
-  | reads version =>
-      exact scoped_subst inScope onBvar onRigid
-        (fun v hv => onVar v (by simp [Eff.vars, hv])) onEffBvar onEffRigid
-        (fun v hv => onEffVar v (by simp [Eff.vars, hv]))
-end
-
-mutual
-theorem Scoped.mono {ty : Ty V} (inScope : ty.Scoped rigids binders effects)
-    (rigidsLe : rigids ≤ rigids') (bindersLe : binders ≤ binders')
-    (effectsLe : effects ≤ effects') :
-    ty.Scoped rigids' binders' effects' := by
-  cases ty with
-  | prim _ | con _ | var _ => trivial
-  | bvar index => exact Nat.lt_of_lt_of_le inScope bindersLe
-  | rigid level => exact Nat.lt_of_lt_of_le inScope rigidsLe
-  | arrow domain mode effect codomain =>
-      exact ⟨Scoped.mono inScope.1 rigidsLe bindersLe effectsLe,
-        Eff.Scoped.mono inScope.2.1 rigidsLe bindersLe effectsLe,
-        Scoped.mono inScope.2.2 rigidsLe bindersLe effectsLe⟩
-  | app domain codomain =>
-      exact ⟨Scoped.mono inScope.1 rigidsLe bindersLe effectsLe,
-        Scoped.mono inScope.2 rigidsLe bindersLe effectsLe⟩
-
-theorem Eff.Scoped.mono {effect : Eff V} (inScope : effect.Scoped rigids binders effects)
-    (rigidsLe : rigids ≤ rigids') (bindersLe : binders ≤ binders')
-    (effectsLe : effects ≤ effects') :
-    effect.Scoped rigids' binders' effects' := by
-  cases effect with
-  | pure | var _ => trivial
-  | bvar index => exact Nat.lt_of_lt_of_le inScope effectsLe
-  | rigid level => exact Nat.lt_of_lt_of_le inScope rigidsLe
-  | reads version =>
-      exact Scoped.mono inScope rigidsLe bindersLe effectsLe
-end
-
-mutual
-theorem mem_vars_bind {ty : Ty V} {f : V → Ty W} {g : V → Eff W} {w : W} :
-    w ∈ (ty.bind f g).vars ↔
-      (∃ v ∈ ty.typeVars, w ∈ (f v).vars) ∨ (∃ v ∈ ty.effectVars, w ∈ (g v).vars) := by
-  cases ty with
-  | prim _ | con _ | bvar _ | rigid _ =>
-      simp [Ty.bind, Ty.subst, Ty.Subst.ofVars, Ty.vars, Ty.typeVars, Ty.effectVars]
-  | var v =>
-      simp [Ty.bind, Ty.subst, Ty.Subst.ofVars, Ty.vars, Ty.typeVars, Ty.effectVars]
-  | arrow domain mode effect codomain =>
-      change w ∈ ((domain.bind f g).vars ++ (effect.bind f g).vars ++ (codomain.bind f g).vars) ↔
-        (∃ v ∈ domain.typeVars ++ effect.typeVars ++ codomain.typeVars, w ∈ (f v).vars) ∨
-        (∃ v ∈ domain.effectVars ++ effect.effectVars ++ codomain.effectVars, w ∈ (g v).vars)
-      rw [List.mem_append, List.mem_append, mem_vars_bind, Eff.mem_vars_bind, mem_vars_bind,
-        exists_mem_append, exists_mem_append, exists_mem_append, exists_mem_append]
-      simp only [or_assoc, or_comm, or_left_comm]
-  | app domain codomain =>
-      change w ∈ ((domain.bind f g).vars ++ (codomain.bind f g).vars) ↔
-        (∃ v ∈ domain.typeVars ++ codomain.typeVars, w ∈ (f v).vars) ∨
-        (∃ v ∈ domain.effectVars ++ codomain.effectVars, w ∈ (g v).vars)
-      rw [List.mem_append, mem_vars_bind, mem_vars_bind,
-        exists_mem_append, exists_mem_append]
-      simp only [or_assoc, or_comm, or_left_comm]
-
-theorem Eff.mem_vars_bind {effect : Eff V} {f : V → Ty W} {g : V → Eff W} {w : W} :
-    w ∈ (effect.bind f g).vars ↔
-      (∃ v ∈ effect.typeVars, w ∈ (f v).vars) ∨ (∃ v ∈ effect.effectVars, w ∈ (g v).vars) := by
-  cases effect with
-  | pure | bvar _ | rigid _ =>
-      simp [Eff.bind, Eff.subst, Ty.Subst.ofVars, Eff.vars, Eff.typeVars, Eff.effectVars]
-  | var v =>
-      simp [Eff.bind, Eff.subst, Ty.Subst.ofVars, Eff.vars, Eff.typeVars, Eff.effectVars]
-  | reads version =>
-      change w ∈ (version.bind f g).vars ↔
-        (∃ v ∈ version.typeVars, w ∈ (f v).vars) ∨
-        (∃ v ∈ version.effectVars, w ∈ (g v).vars)
-      exact mem_vars_bind
-end
-
-theorem bind_bind (ty : Ty U) (f : U → Ty V) (g : U → Eff V)
-    (f' : V → Ty W) (g' : V → Eff W) :
-    (ty.bind f g).bind f' g' =
-      ty.bind (fun u => (f u).bind f' g') (fun u => (g u).bind f' g') :=
-  Ty.subst_subst (.ofVars f g) (.ofVars f' g') ty
-
-theorem bind_var (ty : Ty V) : ty.bind .var .var = ty :=
-  Ty.subst_id ty
-
-mutual
-theorem bind_congr {ty : Ty V} {f f' : V → Ty W} {g g' : V → Eff W}
-    (agree : ∀ v ∈ ty.typeVars, f v = f' v)
-    (agreeEff : ∀ v ∈ ty.effectVars, g v = g' v) :
-    ty.bind f g = ty.bind f' g' := by
-  cases ty with
-  | prim _ | con _ | bvar _ | rigid _ => rfl
-  | var v =>
-      exact agree v (by simp [Ty.typeVars])
-  | arrow domain mode effect codomain =>
-      change Ty.arrow (domain.bind f g) mode (effect.bind f g) (codomain.bind f g) =
-        Ty.arrow (domain.bind f' g') mode (effect.bind f' g') (codomain.bind f' g')
-      rw [bind_congr (fun v hv => agree v (by simp [Ty.typeVars, hv]))
-          (fun v hv => agreeEff v (by simp [Ty.effectVars, hv])),
-        Eff.bind_congr (fun v hv => agree v (by simp [Ty.typeVars, hv]))
-          (fun v hv => agreeEff v (by simp [Ty.effectVars, hv])),
-        bind_congr (fun v hv => agree v (by simp [Ty.typeVars, hv]))
-          (fun v hv => agreeEff v (by simp [Ty.effectVars, hv]))]
-  | app domain codomain =>
-      change Ty.app (domain.bind f g) (codomain.bind f g) =
-        Ty.app (domain.bind f' g') (codomain.bind f' g')
-      rw [bind_congr (fun v hv => agree v (by simp [Ty.typeVars, hv]))
-          (fun v hv => agreeEff v (by simp [Ty.effectVars, hv])),
-        bind_congr (fun v hv => agree v (by simp [Ty.typeVars, hv]))
-          (fun v hv => agreeEff v (by simp [Ty.effectVars, hv]))]
-
-theorem Eff.bind_congr {effect : Eff V} {f f' : V → Ty W} {g g' : V → Eff W}
-    (agree : ∀ v ∈ effect.typeVars, f v = f' v)
-    (agreeEff : ∀ v ∈ effect.effectVars, g v = g' v) :
-    effect.bind f g = effect.bind f' g' := by
-  cases effect with
-  | pure | bvar _ | rigid _ => rfl
-  | var v =>
-      exact agreeEff v (by simp [Eff.effectVars])
-  | reads version =>
-      change Eff.reads (version.bind f g) = Eff.reads (version.bind f' g')
-      rw [bind_congr (fun v hv => agree v (by simp [Eff.typeVars, hv]))
-        (fun v hv => agreeEff v (by simp [Eff.effectVars, hv]))]
-end
-
-mutual
-theorem scoped_bind {ty : Ty V} {f : V → Ty W} {g : V → Eff W}
-    (inScope : ty.Scoped rigids binders effects)
-    (images : ∀ v ∈ ty.typeVars, (f v).Scoped rigids binders effects)
-    (effectImages : ∀ v ∈ ty.effectVars, (g v).Scoped rigids binders effects) :
-    (ty.bind f g).Scoped rigids binders effects := by
-  cases ty with
-  | prim _ | con _ | bvar _ | rigid _ => exact inScope
-  | var v => exact images v (by simp [Ty.typeVars])
-  | arrow domain mode effect codomain =>
-      exact ⟨scoped_bind inScope.1 (fun v hv => images v (by simp [Ty.typeVars, hv]))
-          (fun v hv => effectImages v (by simp [Ty.effectVars, hv])),
-        Eff.scoped_bind inScope.2.1 (fun v hv => images v (by simp [Ty.typeVars, hv]))
-          (fun v hv => effectImages v (by simp [Ty.effectVars, hv])),
-        scoped_bind inScope.2.2 (fun v hv => images v (by simp [Ty.typeVars, hv]))
-          (fun v hv => effectImages v (by simp [Ty.effectVars, hv]))⟩
-  | app domain codomain =>
-      exact ⟨scoped_bind inScope.1 (fun v hv => images v (by simp [Ty.typeVars, hv]))
-          (fun v hv => effectImages v (by simp [Ty.effectVars, hv])),
-        scoped_bind inScope.2 (fun v hv => images v (by simp [Ty.typeVars, hv]))
-          (fun v hv => effectImages v (by simp [Ty.effectVars, hv]))⟩
-
-theorem Eff.scoped_bind {effect : Eff V} {f : V → Ty W} {g : V → Eff W}
-    (inScope : effect.Scoped rigids binders effects)
-    (images : ∀ v ∈ effect.typeVars, (f v).Scoped rigids binders effects)
-    (effectImages : ∀ v ∈ effect.effectVars, (g v).Scoped rigids binders effects) :
-    (effect.bind f g).Scoped rigids binders effects := by
-  cases effect with
-  | pure | bvar _ | rigid _ => exact inScope
-  | var v => exact effectImages v (by simp [Eff.effectVars])
-  | reads version =>
-      exact scoped_bind inScope (fun v hv => images v (by simp [Eff.typeVars, hv]))
-        (fun v hv => effectImages v (by simp [Eff.effectVars, hv]))
-end
-
-mutual
-/-- A bind keeps bound and rigid variables and embeds every image, so the
-scope of the result bounds the scope of the type and of every image. -/
-theorem scoped_of_bind {ty : Ty V} {f : V → Ty W} {g : V → Eff W}
-    (inScope : (ty.bind f g).Scoped rigids binders effects) :
-    ty.Scoped rigids binders effects ∧
-      (∀ v ∈ ty.typeVars, (f v).Scoped rigids binders effects) ∧
-      (∀ v ∈ ty.effectVars, (g v).Scoped rigids binders effects) := by
-  cases ty with
-  | prim _ | con _ =>
-      refine ⟨trivial, ?_, ?_⟩
-      · intro v hv
-        simp [Ty.typeVars] at hv
-      · intro v hv
-        simp [Ty.effectVars] at hv
-  | bvar _ | rigid _ =>
-      refine ⟨inScope, ?_, ?_⟩
-      · intro v hv
-        simp [Ty.typeVars] at hv
-      · intro v hv
-        simp [Ty.effectVars] at hv
-  | var v =>
-      refine ⟨trivial, ?_, ?_⟩
-      · intro w hw
-        simp [Ty.typeVars] at hw
-        subst hw
-        exact inScope
-      · intro w hw
-        simp [Ty.effectVars] at hw
-  | arrow domain mode effect codomain =>
-      obtain ⟨hd1, hd2, hd3⟩ := scoped_of_bind inScope.1
-      obtain ⟨he1, he2, he3⟩ := Eff.scoped_of_bind inScope.2.1
-      obtain ⟨hc1, hc2, hc3⟩ := scoped_of_bind inScope.2.2
-      refine ⟨⟨hd1, he1, hc1⟩, ?_, ?_⟩
-      · intro v hv
-        simp only [Ty.typeVars, List.mem_append] at hv
-        rcases hv with hv | hv
-        · rcases hv with hv | hv
-          · exact hd2 v hv
-          · exact he2 v hv
-        · exact hc2 v hv
-      · intro v hv
-        simp only [Ty.effectVars, List.mem_append] at hv
-        rcases hv with hv | hv
-        · rcases hv with hv | hv
-          · exact hd3 v hv
-          · exact he3 v hv
-        · exact hc3 v hv
-  | app domain codomain =>
-      obtain ⟨hd1, hd2, hd3⟩ := scoped_of_bind inScope.1
-      obtain ⟨hc1, hc2, hc3⟩ := scoped_of_bind inScope.2
-      refine ⟨⟨hd1, hc1⟩, ?_, ?_⟩
-      · intro v hv
-        simp only [Ty.typeVars, List.mem_append] at hv
-        rcases hv with hv | hv
-        · exact hd2 v hv
-        · exact hc2 v hv
-      · intro v hv
-        simp only [Ty.effectVars, List.mem_append] at hv
-        rcases hv with hv | hv
-        · exact hd3 v hv
-        · exact hc3 v hv
-
-theorem Eff.scoped_of_bind {effect : Eff V} {f : V → Ty W} {g : V → Eff W}
-    (inScope : (effect.bind f g).Scoped rigids binders effects) :
-    effect.Scoped rigids binders effects ∧
-      (∀ v ∈ effect.typeVars, (f v).Scoped rigids binders effects) ∧
-      (∀ v ∈ effect.effectVars, (g v).Scoped rigids binders effects) := by
-  cases effect with
-  | pure =>
-      refine ⟨trivial, ?_, ?_⟩
-      · intro v hv
-        simp [Eff.typeVars] at hv
-      · intro v hv
-        simp [Eff.effectVars] at hv
-  | bvar _ | rigid _ =>
-      refine ⟨inScope, ?_, ?_⟩
-      · intro v hv
-        simp [Eff.typeVars] at hv
-      · intro v hv
-        simp [Eff.effectVars] at hv
-  | var v =>
-      refine ⟨trivial, ?_, ?_⟩
-      · intro w hw
-        simp [Eff.typeVars] at hw
-      · intro w hw
-        simp [Eff.effectVars] at hw
-        subst hw
-        exact inScope
-  | reads version =>
-      obtain ⟨hv1, hv2, hv3⟩ := scoped_of_bind inScope
-      exact ⟨hv1, hv2, hv3⟩
-end
-
-mutual
-/-- If two binds agree, the maps agree on every variable of the type. -/
-theorem bind_eq_bind_vars {ty : Ty V} {f f' : V → Ty W} {g g' : V → Eff W}
-    (equal : ty.bind f g = ty.bind f' g') :
-    (∀ v ∈ ty.typeVars, f v = f' v) ∧ (∀ v ∈ ty.effectVars, g v = g' v) := by
-  cases ty with
-  | prim _ | con _ | bvar _ | rigid _ =>
-      refine ⟨?_, ?_⟩
-      · intro v hv; simp [Ty.typeVars] at hv
-      · intro v hv; simp [Ty.effectVars] at hv
-  | var v =>
-      refine ⟨?_, ?_⟩
-      · intro w hw
-        simp [Ty.typeVars] at hw
-        subst hw
-        exact equal
-      · intro w hw
-        simp [Ty.effectVars] at hw
-  | arrow domain mode effect codomain =>
-      simp only [Ty.bind, Ty.subst] at equal
-      injection equal with hd _ he hc
-      obtain ⟨hd1, hd2⟩ := bind_eq_bind_vars (f := f) (f' := f') (g := g) (g' := g') hd
-      obtain ⟨he1, he2⟩ := Eff.bind_eq_bind_vars (f := f) (f' := f') (g := g) (g' := g') he
-      obtain ⟨hc1, hc2⟩ := bind_eq_bind_vars (f := f) (f' := f') (g := g) (g' := g') hc
-      refine ⟨?_, ?_⟩
-      · intro v hv
-        simp only [Ty.typeVars, List.mem_append] at hv
-        rcases hv with hv | hv
-        · rcases hv with hv | hv
-          · exact hd1 v hv
-          · exact he1 v hv
-        · exact hc1 v hv
-      · intro v hv
-        simp only [Ty.effectVars, List.mem_append] at hv
-        rcases hv with hv | hv
-        · rcases hv with hv | hv
-          · exact hd2 v hv
-          · exact he2 v hv
-        · exact hc2 v hv
-  | app domain codomain =>
-      simp only [Ty.bind, Ty.subst] at equal
-      injection equal with hd hc
-      obtain ⟨hd1, hd2⟩ := bind_eq_bind_vars (f := f) (f' := f') (g := g) (g' := g') hd
-      obtain ⟨hc1, hc2⟩ := bind_eq_bind_vars (f := f) (f' := f') (g := g) (g' := g') hc
-      refine ⟨?_, ?_⟩
-      · intro v hv
-        simp only [Ty.typeVars, List.mem_append] at hv
-        rcases hv with hv | hv
-        · exact hd1 v hv
-        · exact hc1 v hv
-      · intro v hv
-        simp only [Ty.effectVars, List.mem_append] at hv
-        rcases hv with hv | hv
-        · exact hd2 v hv
-        · exact hc2 v hv
-
-theorem Eff.bind_eq_bind_vars {effect : Eff V} {f f' : V → Ty W} {g g' : V → Eff W}
-    (equal : effect.bind f g = effect.bind f' g') :
-    (∀ v ∈ effect.typeVars, f v = f' v) ∧ (∀ v ∈ effect.effectVars, g v = g' v) := by
-  cases effect with
-  | pure | bvar _ | rigid _ =>
-      refine ⟨?_, ?_⟩
-      · intro v hv; simp [Eff.typeVars] at hv
-      · intro v hv; simp [Eff.effectVars] at hv
-  | var v =>
-      refine ⟨?_, ?_⟩
-      · intro w hw; simp [Eff.typeVars] at hw
-      · intro w hw
-        simp [Eff.effectVars] at hw
-        subst hw
-        exact equal
-  | reads version =>
-      simp only [Eff.bind, Eff.subst] at equal
-      injection equal with hv
-      exact bind_eq_bind_vars (f := f) (f' := f') (g := g) (g' := g') hv
-end
-
-theorem lift_bind (ty : SemTy) (f : V → Ty W) (g : V → Eff W) :
-    (ty.lift : Ty V).bind f g = ty.lift := by
-  change (ty.bind Empty.elim Empty.elim).bind f g =
-    ty.bind (Empty.elim : Empty → Ty W) (Empty.elim : Empty → Eff W)
-  rw [Ty.bind_bind]
-  exact Ty.bind_congr (fun v _ => Empty.elim v) (fun v _ => Empty.elim v)
-
-theorem lift_self (ty : SemTy) : (ty.lift : SemTy) = ty := by
-  change ty.bind (Empty.elim : Empty → Ty Empty) Empty.elim = ty
-  have h : ty.bind (Empty.elim : Empty → Ty Empty) (Empty.elim : Empty → Eff Empty) =
-      ty.bind (fun v => .var v) (fun v => .var v) :=
-    Ty.bind_congr (fun v _ => Empty.elim v) (fun v _ => Empty.elim v)
-  rw [h, Ty.bind_var]
-
-
-mutual
-/-- Membership in the type variables of a bind: a type position of the body
-reaches a type position of a type image or of an effect image. -/
-theorem mem_typeVars_bind {ty : Ty V} {f : V → Ty W} {g : V → Eff W} {w : W} :
-    w ∈ (ty.bind f g).typeVars ↔
-      (∃ v ∈ ty.typeVars, w ∈ (f v).typeVars) ∨
-        (∃ v ∈ ty.effectVars, w ∈ (g v).typeVars) := by
-  cases ty with
-  | prim _ | con _ | bvar _ | rigid _ =>
-      simp [Ty.bind, Ty.subst, Ty.Subst.ofVars, Ty.typeVars, Ty.effectVars]
-  | var v =>
-      simp [Ty.bind, Ty.subst, Ty.Subst.ofVars, Ty.typeVars, Ty.effectVars]
-  | arrow d mode e c =>
-      change w ∈ ((d.bind f g).typeVars ++ (e.bind f g).typeVars ++ (c.bind f g).typeVars) ↔
-        (∃ v ∈ d.typeVars ++ e.typeVars ++ c.typeVars, w ∈ (f v).typeVars) ∨
-        (∃ v ∈ d.effectVars ++ e.effectVars ++ c.effectVars, w ∈ (g v).typeVars)
-      rw [List.mem_append, List.mem_append, mem_typeVars_bind, Eff.mem_typeVars_bind,
-        mem_typeVars_bind, exists_mem_append, exists_mem_append, exists_mem_append,
-        exists_mem_append]
-      simp only [or_assoc, or_comm, or_left_comm]
-  | app d c =>
-      change w ∈ ((d.bind f g).typeVars ++ (c.bind f g).typeVars) ↔
-        (∃ v ∈ d.typeVars ++ c.typeVars, w ∈ (f v).typeVars) ∨
-        (∃ v ∈ d.effectVars ++ c.effectVars, w ∈ (g v).typeVars)
-      rw [List.mem_append, mem_typeVars_bind, mem_typeVars_bind,
-        exists_mem_append, exists_mem_append]
-      simp only [or_assoc, or_comm, or_left_comm]
-
-/-- `Ty.mem_typeVars_bind` on an effect. -/
-theorem Eff.mem_typeVars_bind {effect : Eff V} {f : V → Ty W} {g : V → Eff W} {w : W} :
-    w ∈ (effect.bind f g).typeVars ↔
-      (∃ v ∈ effect.typeVars, w ∈ (f v).typeVars) ∨
-        (∃ v ∈ effect.effectVars, w ∈ (g v).typeVars) := by
-  cases effect with
-  | pure | bvar _ | rigid _ =>
-      simp [Eff.bind, Eff.subst, Ty.Subst.ofVars, Eff.typeVars, Eff.effectVars]
-  | var v =>
-      simp [Eff.bind, Eff.subst, Ty.Subst.ofVars, Eff.typeVars, Eff.effectVars]
-  | reads version =>
-      change w ∈ (version.bind f g).typeVars ↔
-        (∃ v ∈ version.typeVars, w ∈ (f v).typeVars) ∨
-        (∃ v ∈ version.effectVars, w ∈ (g v).typeVars)
-      exact mem_typeVars_bind
-end
-
-mutual
-/-- Membership in the effect variables of a bind. -/
-theorem mem_effectVars_bind {ty : Ty V} {f : V → Ty W} {g : V → Eff W} {w : W} :
-    w ∈ (ty.bind f g).effectVars ↔
-      (∃ v ∈ ty.typeVars, w ∈ (f v).effectVars) ∨
-        (∃ v ∈ ty.effectVars, w ∈ (g v).effectVars) := by
-  cases ty with
-  | prim _ | con _ | bvar _ | rigid _ =>
-      simp [Ty.bind, Ty.subst, Ty.Subst.ofVars, Ty.typeVars, Ty.effectVars]
-  | var v =>
-      simp [Ty.bind, Ty.subst, Ty.Subst.ofVars, Ty.typeVars, Ty.effectVars]
-  | arrow d mode e c =>
-      change w ∈ ((d.bind f g).effectVars ++ (e.bind f g).effectVars ++ (c.bind f g).effectVars) ↔
-        (∃ v ∈ d.typeVars ++ e.typeVars ++ c.typeVars, w ∈ (f v).effectVars) ∨
-        (∃ v ∈ d.effectVars ++ e.effectVars ++ c.effectVars, w ∈ (g v).effectVars)
-      rw [List.mem_append, List.mem_append, mem_effectVars_bind, Eff.mem_effectVars_bind,
-        mem_effectVars_bind, exists_mem_append, exists_mem_append, exists_mem_append,
-        exists_mem_append]
-      simp only [or_assoc, or_comm, or_left_comm]
-  | app d c =>
-      change w ∈ ((d.bind f g).effectVars ++ (c.bind f g).effectVars) ↔
-        (∃ v ∈ d.typeVars ++ c.typeVars, w ∈ (f v).effectVars) ∨
-        (∃ v ∈ d.effectVars ++ c.effectVars, w ∈ (g v).effectVars)
-      rw [List.mem_append, mem_effectVars_bind, mem_effectVars_bind,
-        exists_mem_append, exists_mem_append]
-      simp only [or_assoc, or_comm, or_left_comm]
-
-/-- `Ty.mem_effectVars_bind` on an effect. -/
-theorem Eff.mem_effectVars_bind {effect : Eff V} {f : V → Ty W} {g : V → Eff W} {w : W} :
-    w ∈ (effect.bind f g).effectVars ↔
-      (∃ v ∈ effect.typeVars, w ∈ (f v).effectVars) ∨
-        (∃ v ∈ effect.effectVars, w ∈ (g v).effectVars) := by
-  cases effect with
-  | pure | bvar _ | rigid _ =>
-      simp [Eff.bind, Eff.subst, Ty.Subst.ofVars, Eff.typeVars, Eff.effectVars]
-  | var v =>
-      simp [Eff.bind, Eff.subst, Ty.Subst.ofVars, Eff.typeVars, Eff.effectVars]
-  | reads version =>
-      change w ∈ (version.bind f g).effectVars ↔
-        (∃ v ∈ version.typeVars, w ∈ (f v).effectVars) ∨
-        (∃ v ∈ version.effectVars, w ∈ (g v).effectVars)
-      exact mem_effectVars_bind
-end
-
-end Ty
-
-namespace Expr
-
-/-! ### Branch lists
-
-Each `…Branches` companion is the obvious `List.map` (or `flatMap`); these
-`simp` lemmas let proofs work with `List` lemmas instead of the mutual
-recursion. -/
-
-@[simp] theorem mapAnnBranches_eq (f : A → B) (branches : List (Pattern × Expr A)) :
-    Expr.mapAnnBranches f branches = branches.map fun branch => (branch.1, branch.2.mapAnn f) := by
-  induction branches with
-  | nil => rfl
-  | cons branch rest ih => simp [Expr.mapAnnBranches, ih]
-
-@[simp] theorem annsBranches_eq (branches : List (Pattern × Expr A)) :
-    Expr.annsBranches branches = branches.flatMap (·.2.anns) := by
-  induction branches with
-  | nil => rfl
-  | cons branch rest ih => simp [Expr.annsBranches, ih]
-
-/-- A branch body's annotations are among the annotations of the branch list. -/
-private theorem mem_annsBranches_of_mem {branch : Pattern × Expr A}
-    {branches : List (Pattern × Expr A)} {ann : A} (mem : branch ∈ branches)
-    (inBody : ann ∈ branch.2.anns) : ann ∈ Expr.annsBranches branches := by
-  rw [Expr.annsBranches_eq]
-  exact List.mem_flatMap_of_mem mem inBody
-
-/-- The branch-list form of `anns_mapAnn`. -/
-private theorem annsBranches_mapAnnBranches {f : A → B} {branches : List (Pattern × Expr A)}
-    (hbranch : ∀ branch ∈ branches, (branch.2.mapAnn f).anns = branch.2.anns.map f) :
-    Expr.annsBranches (Expr.mapAnnBranches f branches) = (Expr.annsBranches branches).map f := by
-  induction branches with
-  | nil => rfl
-  | cons branch rest ihrest =>
-      obtain ⟨pattern, body⟩ := branch
-      have ih := ihrest fun branch mem => hbranch branch (List.mem_cons_of_mem _ mem)
-      simp only [Expr.annsBranches_eq, Expr.mapAnnBranches_eq, List.map_cons, List.flatMap_cons,
-        List.map_append]
-      rw [hbranch (pattern, body) (by simp)]
-      congr 1
-      simpa only [← Expr.annsBranches_eq, ← Expr.mapAnnBranches_eq] using ih
-
-/-- Pointwise equality of mapped branch bodies is equality of the branch lists. -/
-private theorem mapAnnBranches_congr {f g : A → B} {branches : List (Pattern × Expr A)}
-    (hbranch : ∀ branch ∈ branches, branch.2.mapAnn f = branch.2.mapAnn g) :
-    Expr.mapAnnBranches f branches = Expr.mapAnnBranches g branches := by
-  induction branches with
-  | nil => rfl
-  | cons branch rest ihrest =>
-      obtain ⟨pattern, body⟩ := branch
-      have ih := ihrest fun branch mem => hbranch branch (List.mem_cons_of_mem _ mem)
-      simp only [Expr.mapAnnBranches_eq, List.map_cons]
-      rw [hbranch (pattern, body) (by simp)]
-      congr 1
-      simpa only [← Expr.mapAnnBranches_eq] using ih
-
-/-- Equality of mapped branch lists makes the maps agree on the branch bodies'
-annotations. -/
-private theorem annsBranches_mapAnn_eq {f g : A → B} {branches : List (Pattern × Expr A)}
-    (equal : Expr.mapAnnBranches f branches = Expr.mapAnnBranches g branches)
-    (hbranch : ∀ branch ∈ branches, branch.2.mapAnn f = branch.2.mapAnn g →
-      ∀ ann ∈ branch.2.anns, f ann = g ann) :
-    ∀ ann ∈ Expr.annsBranches branches, f ann = g ann := by
-  induction branches with
-  | nil => intro ann mem; simp at mem
-  | cons branch rest ihrest =>
-      obtain ⟨pattern, body⟩ := branch
-      simp only [Expr.mapAnnBranches_eq, List.map_cons, List.cons.injEq] at equal
-      obtain ⟨hhead, htail⟩ := equal
-      have hbody : body.mapAnn f = body.mapAnn g := congrArg Prod.snd hhead
-      have ih := ihrest (by simpa only [Expr.mapAnnBranches_eq] using htail)
-        fun branch mem => hbranch branch (List.mem_cons_of_mem _ mem)
-      intro ann mem
-      rw [show Expr.annsBranches ((pattern, body) :: rest) =
-        body.anns ++ Expr.annsBranches rest by
-          simp only [Expr.annsBranches_eq, List.flatMap_cons]] at mem
-      rcases List.mem_append.mp mem with mem | mem
-      · exact hbranch (pattern, body) (by simp) hbody ann mem
-      · exact ih ann mem
-theorem mapAnn_congr {f g : A → B} {expr : Expr A} (agree : ∀ ann ∈ expr.anns, f ann = g ann) :
-    expr.mapAnn f = expr.mapAnn g := by
-  induction expr with
-  | «match» scrutinee branches ih ihs =>
-      have hscrutinee : scrutinee.mapAnn f = scrutinee.mapAnn g :=
-        ih fun ann mem => agree ann (by simp [Expr.anns, mem])
-      have hbranches : Expr.mapAnnBranches f branches = Expr.mapAnnBranches g branches :=
-        mapAnnBranches_congr fun branch mem =>
-          ihs branch mem fun ann hann => agree ann (by
-            rw [Expr.anns, List.mem_append]
-            exact Or.inr (mem_annsBranches_of_mem mem hann))
-      simp only [Expr.mapAnn, hscrutinee, hbranches]
-  | lit _ | primOp _ | ctor _ | var _ | versioned _ => rfl
-  | lambda param mode body ih =>
-      cases param with
-      | none =>
-          simp [Expr.mapAnn, ih (fun ann hann => agree ann (by simp [Expr.anns, hann]))]
-      | some a =>
-          simp [Expr.mapAnn, agree a (by simp [Expr.anns]),
-            ih (fun ann hann => agree ann (by simp [Expr.anns, hann]))]
-  | app fn arg lent via ihf iha ihdb =>
-      cases via with
-      | none =>
-          simp [Expr.mapAnn, ihf (fun ann hann => agree ann (by simp [Expr.anns, hann])),
-            iha (fun ann hann => agree ann (by simp [Expr.anns, hann]))]
-      | some db =>
-          simp [Expr.mapAnn, ihf (fun ann hann => agree ann (by simp [Expr.anns, hann])),
-            iha (fun ann hann => agree ann (by simp [Expr.anns, hann])),
-            ihdb db rfl (fun ann hann => agree ann (by simp [Expr.anns, hann]))]
-  | letIn ann rhs body ihr ihb =>
-      cases ann with
-      | none =>
-          simp [Expr.mapAnn, ihr (fun ann hann => agree ann (by simp [Expr.anns, hann])),
-            ihb (fun ann hann => agree ann (by simp [Expr.anns, hann]))]
-      | some a =>
-          simp [Expr.mapAnn, PolyAnn.map, agree a.body (by simp [Expr.anns]),
-            ihr (fun ann hann => agree ann (by simp [Expr.anns, hann])),
-            ihb (fun ann hann => agree ann (by simp [Expr.anns, hann]))]
-  | fix self body ih =>
-      cases self with
-      | none =>
-          simp [Expr.mapAnn, ih (fun ann hann => agree ann (by simp [Expr.anns, hann]))]
-      | some a =>
-          simp [Expr.mapAnn, agree a (by simp [Expr.anns]),
-            ih (fun ann hann => agree ann (by simp [Expr.anns, hann]))]
-
-/-- If two maps of an expression agree, the functions agree on every
-annotation. -/
-theorem mapAnn_eq_anns {f g : A → B} {expr : Expr A} (equal : expr.mapAnn f = expr.mapAnn g) :
-    ∀ ann ∈ expr.anns, f ann = g ann := by
-  induction expr with
-  | «match» scrutinee branches ih ihs =>
-      injection equal with hscrutinee hbranches
-      have hbodies := annsBranches_mapAnn_eq hbranches fun branch mem => ihs branch mem
-      intro ann mem
-      rw [Expr.anns, List.mem_append] at mem
-      rcases mem with mem | mem
-      · exact ih hscrutinee ann mem
-      · exact hbodies ann mem
-  | lit _ | primOp _ | ctor _ | var _ | versioned _ => intro ann h; simp [Expr.anns] at h
-  | lambda param mode body ih =>
-      intro ann hmem
-      cases param with
-      | none =>
-          simp only [Expr.anns] at hmem
-          have hb : body.mapAnn f = body.mapAnn g := by
-            injection equal with _ _ _
-          exact ih hb ann hmem
-      | some a =>
-          simp only [Expr.anns, List.mem_cons] at hmem
-          rcases hmem with h | h
-          · subst h
-            injection equal with hp _ _
-            exact Option.some.inj hp
-          · have hb : body.mapAnn f = body.mapAnn g := by
-              injection equal with _ _ _
-            exact ih hb ann h
-  | app fn arg lent via ihf iha ihdb =>
-      intro ann hmem
-      cases via with
-      | none =>
-          have hf : fn.mapAnn f = fn.mapAnn g := by injection equal with _ _ _ _
-          have ha : arg.mapAnn f = arg.mapAnn g := by injection equal with _ _ _ _
-          simp only [Expr.anns, List.mem_append] at hmem
-          rcases hmem with h | h
-          · exact ihf hf ann h
-          · exact iha ha ann h
-      | some db =>
-          have hf : fn.mapAnn f = fn.mapAnn g := by injection equal with _ _ _ _
-          have ha : arg.mapAnn f = arg.mapAnn g := by injection equal with _ _ _ _
-          have hd : db.mapAnn f = db.mapAnn g := by
-            injection equal with _ _ _ hv
-            exact Option.some.inj hv
-          simp only [Expr.anns, List.mem_append] at hmem
-          rcases hmem with (h | h) | h
-          · exact ihf hf ann h
-          · exact iha ha ann h
-          · exact ihdb db rfl hd ann h
-  | letIn ann rhs body ihr ihb =>
-      have hr : rhs.mapAnn f = rhs.mapAnn g := by injection equal with _ _ _
-      have hb : body.mapAnn f = body.mapAnn g := by injection equal with _ _ _
-      cases ann with
-      | none =>
-          intro ann' hmem
-          simp only [Expr.anns, List.mem_append] at hmem
-          rcases hmem with h | h
-          · exact ihr hr ann' h
-          · exact ihb hb ann' h
-      | some a =>
-          have hann : f a.body = g a.body := by
-            injection equal with hann _ _
-            have h1 : (⟨a.arity, a.effects, f a.body⟩ : PolyAnn B) =
-                ⟨a.arity, a.effects, g a.body⟩ :=
-              Option.some.inj hann
-            injection h1 with _ _ _
-          intro ann' hmem
-          simp only [Expr.anns, List.mem_cons, List.mem_append] at hmem
-          rcases hmem with h | h | h
-          · subst h; exact hann
-          · exact ihr hr ann' h
-          · exact ihb hb ann' h
-  | fix self body ih =>
-      intro ann hmem
-      cases self with
-      | none =>
-          simp only [Expr.anns] at hmem
-          have hb : body.mapAnn f = body.mapAnn g := by
-            injection equal with _ _
-          exact ih hb ann hmem
-      | some a =>
-          simp only [Expr.anns, List.mem_cons] at hmem
-          rcases hmem with h | h
-          · subst h
-            injection equal with hp _
-            exact Option.some.inj hp
-          · have hb : body.mapAnn f = body.mapAnn g := by
-              injection equal with _ _
-            exact ih hb ann h
-
-end Expr
-
-end ModelsLib
-
-open ModelsLib
 
 /-! ## Valuations -/
 
@@ -911,9 +26,12 @@ inductive SSolution where
   | type (ty : SemTy)
   /-- The meaning of an effect metavariable. -/
   | effect (effect : SemEff)
+  /-- The meaning of a mode metavariable. -/
+  | mode (mode : SemMode)
 
 /-- A valuation assigns a semantic solution to every metavariable: a type to
-a type metavariable, an effect to an effect metavariable. -/
+a type metavariable, an effect to an effect metavariable, a mode to a mode
+metavariable. -/
 abbrev Valuation := Nat → SSolution
 
 /-- Every metavariable of `ty` is allocated. -/
@@ -923,6 +41,10 @@ def Ty.Allocated (store : MStore) (ty : InfTy) : Prop := ∀ id ∈ ty.vars, id 
 def Eff.Allocated (store : MStore) (effect : InfEff) : Prop :=
   ∀ id ∈ effect.vars, id < store.length
 
+/-- Every metavariable of a mode is allocated. -/
+def Mode.Allocated (store : MStore) (mode : InfMode) : Prop :=
+  ∀ id ∈ mode.vars, id < store.length
+
 /-- Every metavariable of `ty` lives at or below `level`. -/
 def Ty.LevelBounded (store : MStore) (level : Nat) (ty : InfTy) : Prop :=
   ∀ id ∈ ty.vars, store.levelOf id ≤ level
@@ -931,87 +53,120 @@ def Ty.LevelBounded (store : MStore) (level : Nat) (ty : InfTy) : Prop :=
 def Eff.LevelBounded (store : MStore) (level : Nat) (effect : InfEff) : Prop :=
   ∀ id ∈ effect.vars, store.levelOf id ≤ level
 
-/-- Every type variable of `ty` is unsolved as a type, and every effect
-variable as an effect. -/
+/-- Every metavariable of a mode lives at or below `level`. -/
+def Mode.LevelBounded (store : MStore) (level : Nat) (mode : InfMode) : Prop :=
+  ∀ id ∈ mode.vars, store.levelOf id ≤ level
+
+/-- Every type variable of `ty` is unsolved as a type, every effect variable
+as an effect, and every mode variable as a mode. -/
 def Ty.Unsolved (store : MStore) (ty : InfTy) : Prop :=
   (∀ id ∈ ty.typeVars, store.lookup id = none) ∧
-    (∀ id ∈ ty.effectVars, store.lookupEff id = none)
+    (∀ id ∈ ty.effectVars, store.lookupEff id = none) ∧
+    (∀ id ∈ ty.modeVars, store.lookupMode id = none)
 
 /-- `Ty.Unsolved` for an effect. -/
 def Eff.Unsolved (store : MStore) (effect : InfEff) : Prop :=
   (∀ id ∈ effect.typeVars, store.lookup id = none) ∧
-    (∀ id ∈ effect.effectVars, store.lookupEff id = none)
+    (∀ id ∈ effect.effectVars, store.lookupEff id = none) ∧
+    (∀ id ∈ effect.modeVars, store.lookupMode id = none)
+
+/-- `Ty.Unsolved` for a mode. -/
+def Mode.Unsolved (store : MStore) (mode : InfMode) : Prop :=
+  ∀ id ∈ mode.vars, store.lookupMode id = none
 
 /-- `?id`'s sort (none if unallocated). -/
 def MStore.sortOf (store : MStore) (id : Nat) : Option MSort := (store[id]?).map (·.sort)
 
-/-- Every type variable of `ty` has type sort and every effect variable has
-effect sort. Inference never builds a store where a metavariable is used in a
-position of the other sort. -/
+/-- Every type variable of `ty` has type sort, every effect variable has
+effect sort and every mode variable has mode sort. Inference never builds a
+store where a metavariable is used in a position of another sort. -/
 def Ty.WellSorted (store : MStore) (ty : InfTy) : Prop :=
   (∀ id ∈ ty.typeVars, store.sortOf id = some .type) ∧
-    (∀ id ∈ ty.effectVars, store.sortOf id = some .effect)
+    (∀ id ∈ ty.effectVars, store.sortOf id = some .effect) ∧
+    (∀ id ∈ ty.modeVars, store.sortOf id = some .mode)
 
 /-- `Ty.WellSorted` for an effect. -/
 def Eff.WellSorted (store : MStore) (effect : InfEff) : Prop :=
   (∀ id ∈ effect.typeVars, store.sortOf id = some .type) ∧
-    (∀ id ∈ effect.effectVars, store.sortOf id = some .effect)
+    (∀ id ∈ effect.effectVars, store.sortOf id = some .effect) ∧
+    (∀ id ∈ effect.modeVars, store.sortOf id = some .mode)
+
+/-- `Ty.WellSorted` for a mode. -/
+def Mode.WellSorted (store : MStore) (mode : InfMode) : Prop :=
+  ∀ id ∈ mode.vars, store.sortOf id = some .mode
 
 /-- `Ty.WellSorted` for a solution. -/
 def MSolution.WellSorted (store : MStore) : MSolution → Prop
   | .type ty => ty.WellSorted store
   | .effect e => e.WellSorted store
+  | .mode m => m.WellSorted store
 
 /-- `Ty.Unsolved` for a solution. -/
 def MSolution.Unsolved (store : MStore) : MSolution → Prop
   | .type ty => ty.Unsolved store
   | .effect e => e.Unsolved store
+  | .mode m => m.Unsolved store
 
 /-- The semantic type a solution contributes. -/
 def SSolution.tyOf : SSolution → SemTy
   | .type ty => ty
-  | .effect _ => .prim .unit
+  | .effect _ | .mode _ => .prim .unit
 
 /-- The semantic effect a solution contributes. -/
 def SSolution.effOf : SSolution → SemEff
-  | .type _ => .pure
   | .effect e => e
+  | .type _ | .mode _ => .pure
+
+/-- The semantic mode a solution contributes. -/
+def SSolution.modeOf : SSolution → SemMode
+  | .mode m => m
+  | .type _ | .effect _ => .borrow
 
 /-- A semantic solution is well formed at a level. -/
 def SSolution.WF (level : Nat) : SSolution → Prop
   | .type ty => ty.WF level
   | .effect e => e.WF level
+  | .mode m => m.WF level
 
 /-- A semantic solution has the sort of the metavariable it is assigned to. -/
 def SSolution.HasSort (sol : SSolution) : MSort → Prop
   | .type => ∃ ty, sol = .type ty
   | .effect => ∃ e, sol = .effect e
+  | .mode => ∃ m, sol = .mode m
 
 /-- A store solution is well formed at a level. -/
 def MSolution.WF (level : Nat) : MSolution → Prop
   | .type ty => ty.WF level
   | .effect e => e.WF level
+  | .mode m => m.WF level
 
 /-- Every metavariable of a store solution lives at or below `level`. -/
 def MSolution.LevelBounded (store : MStore) (level : Nat) : MSolution → Prop
   | .type ty => ty.LevelBounded store level
   | .effect e => e.LevelBounded store level
+  | .mode m => m.LevelBounded store level
 
 theorem SSolution.WF.tyOf {sol : SSolution} {k : Nat} (h : sol.WF k) : sol.tyOf.WF k := by
   cases sol with
   | type ty => exact h
-  | effect e => exact trivial
+  | effect _ | mode _ => exact trivial
 
 theorem SSolution.WF.effOf {sol : SSolution} {k : Nat} (h : sol.WF k) : sol.effOf.WF k := by
   cases sol with
-  | type ty => exact trivial
   | effect e => exact h
+  | type _ | mode _ => exact trivial
+
+theorem SSolution.WF.modeOf {sol : SSolution} {k : Nat} (h : sol.WF k) : sol.modeOf.WF k := by
+  cases sol with
+  | mode m => exact h
+  | type _ | effect _ => exact trivial
 
 theorem SSolution.WF.mono {sol : SSolution} {a b : Nat} (h : sol.WF a) (le : a ≤ b) :
     sol.WF b := by
   cases sol with
-  | type ty => exact ModelsLib.Ty.Scoped.mono h le (le_refl 0) (le_refl 0)
-  | effect e => exact ModelsLib.Ty.Eff.Scoped.mono h le (le_refl 0) (le_refl 0)
+  | type ty => exact Ty.Scoped.mono h le (le_refl 0) (le_refl 0) (le_refl 0)
+  | effect e => exact Ty.Eff.Scoped.mono h le (le_refl 0) (le_refl 0) (le_refl 0)
+  | mode m => exact Ty.Mode.Scoped.mono h le (le_refl 0)
 
 /-- The type map of a valuation. -/
 def Valuation.ty (valuation : Valuation) : Nat → SemTy := fun id => (valuation id).tyOf
@@ -1019,14 +174,20 @@ def Valuation.ty (valuation : Valuation) : Nat → SemTy := fun id => (valuation
 /-- The effect map of a valuation. -/
 def Valuation.eff (valuation : Valuation) : Nat → SemEff := fun id => (valuation id).effOf
 
+/-- The mode map of a valuation. -/
+def Valuation.mode (valuation : Valuation) : Nat → SemMode := fun id => (valuation id).modeOf
+
 def Ty.realize (ty : InfTy) (valuation : Valuation) : SemTy :=
-  ty.bind valuation.ty valuation.eff
+  ty.bind valuation.ty valuation.eff valuation.mode
 
 def Eff.realize (effect : InfEff) (valuation : Valuation) : SemEff :=
-  effect.bind valuation.ty valuation.eff
+  effect.bind valuation.ty valuation.eff valuation.mode
+
+def Mode.realize (mode : InfMode) (valuation : Valuation) : SemMode :=
+  mode.bind valuation.ty valuation.eff valuation.mode
 
 def Scheme.realize (scheme : Scheme Nat) (valuation : Valuation) : Scheme Empty :=
-  scheme.bind valuation.ty valuation.eff
+  scheme.bind valuation.ty valuation.eff valuation.mode
 
 def Ctx.realize (ctx : Ctx Nat) (valuation : Valuation) : Ctx Empty :=
   ctx.map (·.realize valuation)
@@ -1047,6 +208,8 @@ structure MStore.Models (store : MStore) (valuation : Valuation) : Prop where
     valuation id = .type (ty.realize valuation)
   equationEff : ∀ (id : Nat) (effect : InfEff), store.lookupEff id = some effect →
     valuation id = .effect (effect.realize valuation)
+  equationMode : ∀ (id : Nat) (mode : InfMode), store.lookupMode id = some mode →
+    valuation id = .mode (mode.realize valuation)
 
 /-- The store's invariants. -/
 structure MStore.Safe (store : MStore) : Prop where
@@ -1059,15 +222,20 @@ structure MStore.Safe (store : MStore) : Prop where
   allocated : ∀ (id : Nat) (ty : InfTy), store.lookup id = some ty → ty.Allocated store
   allocatedEff : ∀ (id : Nat) (effect : InfEff), store.lookupEff id = some effect →
     effect.Allocated store
+  allocatedMode : ∀ (id : Nat) (mode : InfMode), store.lookupMode id = some mode →
+    mode.Allocated store
   /-- ...which are unsolved. -/
   normalized : ∀ (id : Nat) (ty : InfTy), store.lookup id = some ty → ty.Unsolved store
   normalizedEff : ∀ (id : Nat) (effect : InfEff), store.lookupEff id = some effect →
     effect.Unsolved store
+  normalizedMode : ∀ (id : Nat) (mode : InfMode), store.lookupMode id = some mode →
+    mode.Unsolved store
   /-- A solution has the sort of its entry. -/
   sorted : ∀ (id : Nat) (entry : MEntry) (sol : MSolution),
     store[id]? = some entry → entry.solution = some sol →
     (entry.sort = .type ∧ ∃ ty, sol = .type ty) ∨
-      (entry.sort = .effect ∧ ∃ e, sol = .effect e)
+      (entry.sort = .effect ∧ ∃ e, sol = .effect e) ∨
+      (entry.sort = .mode ∧ ∃ m, sol = .mode m)
   /-- A solution is well-sorted under the store. -/
   solutionsSorted : ∀ (id : Nat) (entry : MEntry) (sol : MSolution),
     store[id]? = some entry → entry.solution = some sol → sol.WellSorted store
@@ -1076,9 +244,11 @@ structure MStore.Safe (store : MStore) : Prop where
 `level`, occurs in a type position of an older metavariable's type solution or
 of an older metavariable's effect solution (a version it reads); every unsolved
 effect metavariable occurs in an effect position of an older type or effect
-solution. (Inside an explicit let's right-hand side, at depth above `level`,
-every new metavariable starts above `level`; it can only reach `level` by being
-unified into an older metavariable's solution.) -/
+solution; every unsolved mode metavariable occurs in a mode position of an
+older type solution, effect solution (a version it reads) or mode solution.
+(Inside an explicit let's right-hand side, at depth above `level`, every new
+metavariable starts above `level`; it can only reach `level` by being unified
+into an older metavariable's solution.) -/
 def MStore.Anchored (store : MStore) (start level : Nat) : Prop :=
   (∀ id, start ≤ id → id < store.length → store.levelOf id ≤ level →
       store.lookup id = none → store.sortOf id = some .type →
@@ -1091,7 +261,15 @@ def MStore.Anchored (store : MStore) (start level : Nat) : Prop :=
       ∃ outer,
         (∃ ty, outer < start ∧ store.lookup outer = some ty ∧ id ∈ ty.effectVars) ∨
         (∃ effect, outer < start ∧ store.lookupEff outer = some effect ∧
-          id ∈ effect.effectVars))
+          id ∈ effect.effectVars)) ∧
+  (∀ id, start ≤ id → id < store.length → store.levelOf id ≤ level →
+      store.lookupMode id = none → store.sortOf id = some .mode →
+      ∃ outer,
+        (∃ ty, outer < start ∧ store.lookup outer = some ty ∧ id ∈ ty.modeVars) ∨
+        (∃ effect, outer < start ∧ store.lookupEff outer = some effect ∧
+          id ∈ effect.modeVars) ∨
+        (∃ mode, outer < start ∧ store.lookupMode outer = some mode ∧
+          id ∈ mode.vars))
 
 namespace MStore
 
@@ -1129,6 +307,7 @@ private theorem lookup_some_getElem? {store : MStore} {id : Nat} {ty : InfTy}
               have h' : ty' = ty := by simpa [hg, hs] using h
               rw [h']
           | effect e => simp [hg, hs] at h
+          | mode m => simp [hg, hs] at h
 
 private theorem lookupEff_some_getElem? {store : MStore} {id : Nat} {effect : InfEff}
     (h : store.lookupEff id = some effect) :
@@ -1145,6 +324,25 @@ private theorem lookupEff_some_getElem? {store : MStore} {id : Nat} {effect : In
           | type ty => simp [hg, hs] at h
           | effect e =>
               have h' : e = effect := by simpa [hg, hs] using h
+              rw [h']
+          | mode m => simp [hg, hs] at h
+
+private theorem lookupMode_some_getElem? {store : MStore} {id : Nat} {mode : InfMode}
+    (h : store.lookupMode id = some mode) :
+    ∃ entry, store[id]? = some entry ∧ entry.solution = some (.mode mode) := by
+  unfold MStore.lookupMode at h
+  cases hg : store[id]? with
+  | none => simp [hg] at h
+  | some entry =>
+      refine ⟨entry, rfl, ?_⟩
+      cases hs : entry.solution with
+      | none => simp [hg, hs] at h
+      | some sol =>
+          cases sol with
+          | type ty => simp [hg, hs] at h
+          | effect e => simp [hg, hs] at h
+          | mode m =>
+              have h' : m = mode := by simpa [hg, hs] using h
               rw [h']
 
 private theorem lookup_eq_none_of_getElem?_solution_none {store : MStore} {id : Nat}
@@ -1177,6 +375,55 @@ private theorem lookupEff_eq_some_of_getElem?_solution_some {store : MStore} {id
     (sol : entry.solution = some (.effect effect)) : store.lookupEff id = some effect := by
   simp [MStore.lookupEff, h, sol]
 
+private theorem lookup_eq_none_of_getElem?_solution_mode {store : MStore} {id : Nat}
+    {entry : MEntry} {mode : InfMode} (h : store[id]? = some entry)
+    (sol : entry.solution = some (.mode mode)) : store.lookup id = none := by
+  simp [MStore.lookup, h, sol]
+
+private theorem lookupEff_eq_none_of_getElem?_solution_mode {store : MStore} {id : Nat}
+    {entry : MEntry} {mode : InfMode} (h : store[id]? = some entry)
+    (sol : entry.solution = some (.mode mode)) : store.lookupEff id = none := by
+  simp [MStore.lookupEff, h, sol]
+
+private theorem lookupMode_eq_none_of_getElem?_solution_none {store : MStore} {id : Nat}
+    {entry : MEntry} (h : store[id]? = some entry) (sol : entry.solution = none) :
+    store.lookupMode id = none := by
+  simp [MStore.lookupMode, h, sol]
+
+private theorem lookupMode_eq_none_of_getElem?_solution_type {store : MStore} {id : Nat}
+    {entry : MEntry} {ty : InfTy} (h : store[id]? = some entry)
+    (sol : entry.solution = some (.type ty)) : store.lookupMode id = none := by
+  simp [MStore.lookupMode, h, sol]
+
+private theorem lookupMode_eq_none_of_getElem?_solution_effect {store : MStore} {id : Nat}
+    {entry : MEntry} {effect : InfEff} (h : store[id]? = some entry)
+    (sol : entry.solution = some (.effect effect)) : store.lookupMode id = none := by
+  simp [MStore.lookupMode, h, sol]
+
+private theorem lookupMode_eq_some_of_getElem?_solution_some {store : MStore} {id : Nat}
+    {entry : MEntry} {mode : InfMode} (h : store[id]? = some entry)
+    (sol : entry.solution = some (.mode mode)) : store.lookupMode id = some mode := by
+  simp [MStore.lookupMode, h, sol]
+
+/-- A metavariable with no solution of any sort has none in its entry. -/
+private theorem solution_eq_none {store : MStore} {id : Nat} {entry : MEntry}
+    (h : store[id]? = some entry) (ty : store.lookup id = none)
+    (effect : store.lookupEff id = none) (mode : store.lookupMode id = none) :
+    entry.solution = none := by
+  cases hsol : entry.solution with
+  | none => rfl
+  | some sol =>
+      cases sol with
+      | type t =>
+          rw [lookup_eq_some_of_getElem?_solution_some h hsol] at ty
+          simp at ty
+      | effect e =>
+          rw [lookupEff_eq_some_of_getElem?_solution_some h hsol] at effect
+          simp at effect
+      | mode m =>
+          rw [lookupMode_eq_some_of_getElem?_solution_some h hsol] at mode
+          simp at mode
+
 private theorem lt_of_lookup_some {store : MStore} {id : Nat} {ty : InfTy}
     (h : store.lookup id = some ty) : id < store.length := by
   obtain ⟨entry, hget, _⟩ := lookup_some_getElem? h
@@ -1185,6 +432,11 @@ private theorem lt_of_lookup_some {store : MStore} {id : Nat} {ty : InfTy}
 private theorem lt_of_lookupEff_some {store : MStore} {id : Nat} {effect : InfEff}
     (h : store.lookupEff id = some effect) : id < store.length := by
   obtain ⟨entry, hget, _⟩ := lookupEff_some_getElem? h
+  exact lt_of_getElem? hget
+
+private theorem lt_of_lookupMode_some {store : MStore} {id : Nat} {mode : InfMode}
+    (h : store.lookupMode id = some mode) : id < store.length := by
+  obtain ⟨entry, hget, _⟩ := lookupMode_some_getElem? h
   exact lt_of_getElem? hget
 
 private theorem lt_of_sortOf {store : MStore} {id : Nat} {sort : MSort}
@@ -1236,175 +488,380 @@ private theorem lookupEff_append_replicate {store : MStore} {count level : Nat} 
     · rw [if_neg hc]
       rfl
 
+private theorem lookupMode_append_replicate {store : MStore} {count level : Nat} {sort : MSort}
+    {id : Nat} :
+    (store ++ List.replicate count (⟨sort, level, none⟩ : MEntry)).lookupMode id =
+      if id < store.length then store.lookupMode id else none := by
+  unfold MStore.lookupMode
+  rw [getElem?_append_replicate]
+  by_cases h : id < store.length
+  · rw [if_pos h, if_pos h]
+  · rw [if_neg h, if_neg h]
+    by_cases hc : id - store.length < count
+    · rw [if_pos hc]
+      simp
+    · rw [if_neg hc]
+      rfl
+
 end MStore
 
 theorem MStore.safe_nil : MStore.Safe [] := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro id entry sol h; simp at h
   · intro id ty h; unfold MStore.lookup at h; simp at h
   · intro id effect h; unfold MStore.lookupEff at h; simp at h
+  · intro id mode h; unfold MStore.lookupMode at h; simp at h
   · intro id ty h; unfold MStore.lookup at h; simp at h
   · intro id effect h; unfold MStore.lookupEff at h; simp at h
+  · intro id mode h; unfold MStore.lookupMode at h; simp at h
   · intro id entry sol h; simp at h
   · intro id entry sol h; simp at h
 
 /-! ## Valuations -/
 
+/- Membership in the variables of a bind, by the position of the variable. -/
+
+private theorem exists_mem_append {α : Type} {l₁ l₂ : List α} {p : α → Prop} :
+    (∃ v ∈ l₁ ++ l₂, p v) ↔ (∃ v ∈ l₁, p v) ∨ (∃ v ∈ l₂, p v) := by
+  simp only [List.mem_append, or_and_right, exists_or]
+
+mutual
+/-- Membership in the type variables of a bind: a type position of the body
+reaches a type position of a type image or of an effect image. -/
+private theorem Ty.mem_typeVars_bind {ty : Ty V} {f : V → Ty W} {g : V → Eff W}
+    {h : V → Mode W} {w : W} :
+    w ∈ (ty.bind f g h).typeVars ↔
+      (∃ v ∈ ty.typeVars, w ∈ (f v).typeVars) ∨
+        (∃ v ∈ ty.effectVars, w ∈ (g v).typeVars) := by
+  cases ty with
+  | prim _ | con _ | bvar _ | rigid _ =>
+      simp [Ty.bind, Ty.subst, Ty.Subst.ofVars, Ty.typeVars, Ty.effectVars]
+  | var v =>
+      simp [Ty.bind, Ty.subst, Ty.Subst.ofVars, Ty.typeVars, Ty.effectVars]
+  | arrow d mode e c =>
+      change w ∈ ((d.bind f g h).typeVars ++ (e.bind f g h).typeVars ++
+          (c.bind f g h).typeVars) ↔
+        (∃ v ∈ d.typeVars ++ e.typeVars ++ c.typeVars, w ∈ (f v).typeVars) ∨
+        (∃ v ∈ d.effectVars ++ e.effectVars ++ c.effectVars, w ∈ (g v).typeVars)
+      rw [List.mem_append, List.mem_append, Ty.mem_typeVars_bind, Eff.mem_typeVars_bind,
+        Ty.mem_typeVars_bind]
+      simp only [exists_mem_append]
+      exact iff_of_eq (by ac_rfl)
+  | app d c =>
+      change w ∈ ((d.bind f g h).typeVars ++ (c.bind f g h).typeVars) ↔
+        (∃ v ∈ d.typeVars ++ c.typeVars, w ∈ (f v).typeVars) ∨
+        (∃ v ∈ d.effectVars ++ c.effectVars, w ∈ (g v).typeVars)
+      rw [List.mem_append, Ty.mem_typeVars_bind, Ty.mem_typeVars_bind]
+      simp only [exists_mem_append]
+      exact iff_of_eq (by ac_rfl)
+
+private theorem Eff.mem_typeVars_bind {effect : Eff V} {f : V → Ty W} {g : V → Eff W}
+    {h : V → Mode W} {w : W} :
+    w ∈ (effect.bind f g h).typeVars ↔
+      (∃ v ∈ effect.typeVars, w ∈ (f v).typeVars) ∨
+        (∃ v ∈ effect.effectVars, w ∈ (g v).typeVars) := by
+  cases effect with
+  | pure | bvar _ | rigid _ =>
+      simp [Eff.bind, Eff.subst, Ty.Subst.ofVars, Eff.typeVars, Eff.effectVars]
+  | var v =>
+      simp [Eff.bind, Eff.subst, Ty.Subst.ofVars, Eff.typeVars, Eff.effectVars]
+  | reads version =>
+      change w ∈ (version.bind f g h).typeVars ↔
+        (∃ v ∈ version.typeVars, w ∈ (f v).typeVars) ∨
+        (∃ v ∈ version.effectVars, w ∈ (g v).typeVars)
+      exact Ty.mem_typeVars_bind
+end
+
+mutual
+/-- Membership in the effect variables of a bind. -/
+private theorem Ty.mem_effectVars_bind {ty : Ty V} {f : V → Ty W} {g : V → Eff W}
+    {h : V → Mode W} {w : W} :
+    w ∈ (ty.bind f g h).effectVars ↔
+      (∃ v ∈ ty.typeVars, w ∈ (f v).effectVars) ∨
+        (∃ v ∈ ty.effectVars, w ∈ (g v).effectVars) := by
+  cases ty with
+  | prim _ | con _ | bvar _ | rigid _ =>
+      simp [Ty.bind, Ty.subst, Ty.Subst.ofVars, Ty.typeVars, Ty.effectVars]
+  | var v =>
+      simp [Ty.bind, Ty.subst, Ty.Subst.ofVars, Ty.typeVars, Ty.effectVars]
+  | arrow d mode e c =>
+      change w ∈ ((d.bind f g h).effectVars ++ (e.bind f g h).effectVars ++
+          (c.bind f g h).effectVars) ↔
+        (∃ v ∈ d.typeVars ++ e.typeVars ++ c.typeVars, w ∈ (f v).effectVars) ∨
+        (∃ v ∈ d.effectVars ++ e.effectVars ++ c.effectVars, w ∈ (g v).effectVars)
+      rw [List.mem_append, List.mem_append, Ty.mem_effectVars_bind, Eff.mem_effectVars_bind,
+        Ty.mem_effectVars_bind]
+      simp only [exists_mem_append]
+      exact iff_of_eq (by ac_rfl)
+  | app d c =>
+      change w ∈ ((d.bind f g h).effectVars ++ (c.bind f g h).effectVars) ↔
+        (∃ v ∈ d.typeVars ++ c.typeVars, w ∈ (f v).effectVars) ∨
+        (∃ v ∈ d.effectVars ++ c.effectVars, w ∈ (g v).effectVars)
+      rw [List.mem_append, Ty.mem_effectVars_bind, Ty.mem_effectVars_bind]
+      simp only [exists_mem_append]
+      exact iff_of_eq (by ac_rfl)
+
+private theorem Eff.mem_effectVars_bind {effect : Eff V} {f : V → Ty W} {g : V → Eff W}
+    {h : V → Mode W} {w : W} :
+    w ∈ (effect.bind f g h).effectVars ↔
+      (∃ v ∈ effect.typeVars, w ∈ (f v).effectVars) ∨
+        (∃ v ∈ effect.effectVars, w ∈ (g v).effectVars) := by
+  cases effect with
+  | pure | bvar _ | rigid _ =>
+      simp [Eff.bind, Eff.subst, Ty.Subst.ofVars, Eff.typeVars, Eff.effectVars]
+  | var v =>
+      simp [Eff.bind, Eff.subst, Ty.Subst.ofVars, Eff.typeVars, Eff.effectVars]
+  | reads version =>
+      change w ∈ (version.bind f g h).effectVars ↔
+        (∃ v ∈ version.typeVars, w ∈ (f v).effectVars) ∨
+        (∃ v ∈ version.effectVars, w ∈ (g v).effectVars)
+      exact Ty.mem_effectVars_bind
+end
+
+mutual
+/-- Membership in the mode variables of a bind: they come from the images of
+all three kinds of position. -/
+private theorem Ty.mem_modeVars_bind {ty : Ty V} {f : V → Ty W} {g : V → Eff W}
+    {h : V → Mode W} {w : W} :
+    w ∈ (ty.bind f g h).modeVars ↔
+      (∃ v ∈ ty.typeVars, w ∈ (f v).modeVars) ∨ (∃ v ∈ ty.effectVars, w ∈ (g v).modeVars) ∨
+        (∃ v ∈ ty.modeVars, w ∈ (h v).vars) := by
+  cases ty with
+  | prim _ | con _ | bvar _ | rigid _ =>
+      simp [Ty.bind, Ty.subst, Ty.Subst.ofVars, Ty.typeVars, Ty.effectVars, Ty.modeVars]
+  | var v =>
+      simp [Ty.bind, Ty.subst, Ty.Subst.ofVars, Ty.typeVars, Ty.effectVars, Ty.modeVars]
+  | arrow d mode e c =>
+      change w ∈ ((d.bind f g h).modeVars ++ (mode.bind f g h).vars ++
+          (e.bind f g h).modeVars ++ (c.bind f g h).modeVars) ↔
+        (∃ v ∈ d.typeVars ++ e.typeVars ++ c.typeVars, w ∈ (f v).modeVars) ∨
+        (∃ v ∈ d.effectVars ++ e.effectVars ++ c.effectVars, w ∈ (g v).modeVars) ∨
+        (∃ v ∈ d.modeVars ++ mode.vars ++ e.modeVars ++ c.modeVars, w ∈ (h v).vars)
+      rw [List.mem_append, List.mem_append, List.mem_append, Ty.mem_modeVars_bind,
+        Ty.Mode.mem_vars_bind, Eff.mem_modeVars_bind, Ty.mem_modeVars_bind]
+      simp only [exists_mem_append]
+      exact iff_of_eq (by ac_rfl)
+  | app d c =>
+      change w ∈ ((d.bind f g h).modeVars ++ (c.bind f g h).modeVars) ↔
+        (∃ v ∈ d.typeVars ++ c.typeVars, w ∈ (f v).modeVars) ∨
+        (∃ v ∈ d.effectVars ++ c.effectVars, w ∈ (g v).modeVars) ∨
+        (∃ v ∈ d.modeVars ++ c.modeVars, w ∈ (h v).vars)
+      rw [List.mem_append, Ty.mem_modeVars_bind, Ty.mem_modeVars_bind]
+      simp only [exists_mem_append]
+      exact iff_of_eq (by ac_rfl)
+
+private theorem Eff.mem_modeVars_bind {effect : Eff V} {f : V → Ty W} {g : V → Eff W}
+    {h : V → Mode W} {w : W} :
+    w ∈ (effect.bind f g h).modeVars ↔
+      (∃ v ∈ effect.typeVars, w ∈ (f v).modeVars) ∨
+        (∃ v ∈ effect.effectVars, w ∈ (g v).modeVars) ∨
+        (∃ v ∈ effect.modeVars, w ∈ (h v).vars) := by
+  cases effect with
+  | pure | bvar _ | rigid _ =>
+      simp [Eff.bind, Eff.subst, Ty.Subst.ofVars, Eff.typeVars, Eff.effectVars, Eff.modeVars]
+  | var v =>
+      simp [Eff.bind, Eff.subst, Ty.Subst.ofVars, Eff.typeVars, Eff.effectVars, Eff.modeVars]
+  | reads version =>
+      change w ∈ (version.bind f g h).modeVars ↔
+        (∃ v ∈ version.typeVars, w ∈ (f v).modeVars) ∨
+        (∃ v ∈ version.effectVars, w ∈ (g v).modeVars) ∨
+        (∃ v ∈ version.modeVars, w ∈ (h v).vars)
+      exact Ty.mem_modeVars_bind
+end
+
 /-- A type variable of a type, read as a flexible variable. -/
 private theorem mem_vars_of_mem_typeVars {ty : Ty V} {id : V} (h : id ∈ ty.typeVars) :
     id ∈ ty.vars := by
-  have := (ModelsLib.Ty.mem_vars_bind (ty := ty) (f := fun v => Ty.var v) (g := fun v => Eff.var v)
-    (w := id)).mpr (Or.inl ⟨id, h, by simp [Ty.vars]⟩)
-  rwa [ModelsLib.Ty.bind_var] at this
+  have := (Ty.mem_vars_bind (ty := ty) (f := fun v => Ty.var v) (g := fun v => Eff.var v)
+    (h := fun v => Mode.var v) (w := id)).mpr (Or.inl ⟨id, h, by simp [Ty.vars]⟩)
+  rwa [Ty.bind_var] at this
 
 /-- An effect variable of a type, read as a flexible variable. -/
 private theorem mem_vars_of_mem_effectVars {ty : Ty V} {id : V} (h : id ∈ ty.effectVars) :
     id ∈ ty.vars := by
-  have := (ModelsLib.Ty.mem_vars_bind (ty := ty) (f := fun v => Ty.var v) (g := fun v => Eff.var v)
-    (w := id)).mpr (Or.inr ⟨id, h, by simp [Eff.vars]⟩)
-  rwa [ModelsLib.Ty.bind_var] at this
+  have := (Ty.mem_vars_bind (ty := ty) (f := fun v => Ty.var v) (g := fun v => Eff.var v)
+    (h := fun v => Mode.var v) (w := id)).mpr (Or.inr (Or.inl ⟨id, h, by simp [Eff.vars]⟩))
+  rwa [Ty.bind_var] at this
 
-private theorem Eff.bind_var (effect : Eff V) : effect.bind .var .var = effect :=
-  ModelsLib.Ty.Eff.subst_id effect
+/-- A mode variable of a type, read as a flexible variable. -/
+private theorem mem_vars_of_mem_modeVars {ty : Ty V} {id : V} (h : id ∈ ty.modeVars) :
+    id ∈ ty.vars := by
+  have := (Ty.mem_vars_bind (ty := ty) (f := fun v => Ty.var v) (g := fun v => Eff.var v)
+    (h := fun v => Mode.var v) (w := id)).mpr (Or.inr (Or.inr ⟨id, h, by simp [Mode.vars]⟩))
+  rwa [Ty.bind_var] at this
+
+private theorem Eff.bind_var (effect : Eff V) : effect.bind .var .var .var = effect :=
+  Ty.Eff.subst_id effect
 
 /-- A type variable of an effect, read as a flexible variable. -/
 private theorem Eff.mem_vars_of_mem_typeVars {effect : Eff V} {id : V}
     (h : id ∈ effect.typeVars) : id ∈ effect.vars := by
-  have := (ModelsLib.Ty.Eff.mem_vars_bind (effect := effect) (f := fun v => Ty.var v)
-    (g := fun v => Eff.var v) (w := id)).mpr (Or.inl ⟨id, h, by simp [Ty.vars]⟩)
+  have := (Ty.Eff.mem_vars_bind (effect := effect) (f := fun v => Ty.var v)
+    (g := fun v => Eff.var v) (h := fun v => Mode.var v) (w := id)).mpr
+    (Or.inl ⟨id, h, by simp [Ty.vars]⟩)
   rwa [Eff.bind_var] at this
 
 /-- An effect variable of an effect, read as a flexible variable. -/
 private theorem Eff.mem_vars_of_mem_effectVars {effect : Eff V} {id : V}
     (h : id ∈ effect.effectVars) : id ∈ effect.vars := by
-  have := (ModelsLib.Ty.Eff.mem_vars_bind (effect := effect) (f := fun v => Ty.var v)
-    (g := fun v => Eff.var v) (w := id)).mpr (Or.inr ⟨id, h, by simp [Eff.vars]⟩)
+  have := (Ty.Eff.mem_vars_bind (effect := effect) (f := fun v => Ty.var v)
+    (g := fun v => Eff.var v) (h := fun v => Mode.var v) (w := id)).mpr
+    (Or.inr (Or.inl ⟨id, h, by simp [Eff.vars]⟩))
+  rwa [Eff.bind_var] at this
+
+/-- A mode variable of an effect, read as a flexible variable. -/
+private theorem Eff.mem_vars_of_mem_modeVars {effect : Eff V} {id : V}
+    (h : id ∈ effect.modeVars) : id ∈ effect.vars := by
+  have := (Ty.Eff.mem_vars_bind (effect := effect) (f := fun v => Ty.var v)
+    (g := fun v => Eff.var v) (h := fun v => Mode.var v) (w := id)).mpr
+    (Or.inr (Or.inr ⟨id, h, by simp [Mode.vars]⟩))
   rwa [Eff.bind_var] at this
 
 theorem Ty.realize_lift (ty : SemTy) (valuation : Valuation) :
     (ty.lift : InfTy).realize valuation = ty := by
-  rw [Ty.realize, ModelsLib.Ty.lift_bind, ModelsLib.Ty.lift_self]
+  rw [Ty.realize, Ty.lift_bind, Ty.lift_self]
 
 theorem Ty.realize_congr {ty : InfTy} {first second : Valuation} {frontier : Nat}
     (allocated : ∀ id ∈ ty.vars, id < frontier) (agree : Agree frontier first second) :
     ty.realize first = ty.realize second := by
   rw [Ty.realize, Ty.realize]
-  exact ModelsLib.Ty.bind_congr
+  exact Ty.bind_congr
     (fun id hid => congrArg SSolution.tyOf
       (agree id (allocated id (mem_vars_of_mem_typeVars hid))))
     (fun id hid => congrArg SSolution.effOf
       (agree id (allocated id (mem_vars_of_mem_effectVars hid))))
+    (fun id hid => congrArg SSolution.modeOf
+      (agree id (allocated id (mem_vars_of_mem_modeVars hid))))
 
 /-- If two realizations coincide, the valuations agree on the type values of
-the type's type variables and on the effect values of its effect variables. -/
+the type's type variables, on the effect values of its effect variables and on
+the mode values of its mode variables. -/
 theorem Ty.realize_eq_vars {ty : InfTy} {first second : Valuation}
     (equal : ty.realize first = ty.realize second) :
     (∀ id ∈ ty.typeVars, first.ty id = second.ty id) ∧
-      (∀ id ∈ ty.effectVars, first.eff id = second.eff id) :=
-  ModelsLib.Ty.bind_eq_bind_vars equal
+      (∀ id ∈ ty.effectVars, first.eff id = second.eff id) ∧
+      (∀ id ∈ ty.modeVars, first.mode id = second.mode id) :=
+  Ty.bind_eq_bind_vars equal
 
 theorem Eff.realize_congr {effect : InfEff} {first second : Valuation} {frontier : Nat}
     (allocated : ∀ id ∈ effect.vars, id < frontier) (agree : Agree frontier first second) :
     effect.realize first = effect.realize second := by
   rw [Eff.realize, Eff.realize]
-  exact ModelsLib.Ty.Eff.bind_congr
+  exact Ty.Eff.bind_congr
     (fun id hid => congrArg SSolution.tyOf
       (agree id (allocated id (Eff.mem_vars_of_mem_typeVars hid))))
     (fun id hid => congrArg SSolution.effOf
       (agree id (allocated id (Eff.mem_vars_of_mem_effectVars hid))))
+    (fun id hid => congrArg SSolution.modeOf
+      (agree id (allocated id (Eff.mem_vars_of_mem_modeVars hid))))
 
 theorem Eff.realize_eq_vars {effect : InfEff} {first second : Valuation}
     (equal : effect.realize first = effect.realize second) :
     (∀ id ∈ effect.typeVars, first.ty id = second.ty id) ∧
-      (∀ id ∈ effect.effectVars, first.eff id = second.eff id) :=
-  ModelsLib.Ty.Eff.bind_eq_bind_vars equal
+      (∀ id ∈ effect.effectVars, first.eff id = second.eff id) ∧
+      (∀ id ∈ effect.modeVars, first.mode id = second.mode id) :=
+  Ty.Eff.bind_eq_bind_vars equal
+
+theorem Mode.realize_congr {mode : InfMode} {first second : Valuation} {frontier : Nat}
+    (allocated : ∀ id ∈ mode.vars, id < frontier) (agree : Agree frontier first second) :
+    mode.realize first = mode.realize second := by
+  rw [Mode.realize, Mode.realize]
+  exact Ty.Mode.bind_congr
+    (fun id hid => congrArg SSolution.modeOf (agree id (allocated id hid)))
+
+theorem Mode.realize_eq_vars {mode : InfMode} {first second : Valuation}
+    (equal : mode.realize first = mode.realize second) :
+    ∀ id ∈ mode.vars, first.mode id = second.mode id :=
+  Ty.Mode.bind_eq_bind_vars equal
 
 theorem Expr.realize_congr {expr : Expr InfTy} {first second : Valuation} {frontier : Nat}
     (allocated : ∀ ann ∈ expr.anns, ∀ id ∈ ann.vars, id < frontier)
     (agree : Agree frontier first second) : expr.realize first = expr.realize second := by
   unfold Expr.realize
-  exact ModelsLib.Expr.mapAnn_congr fun ann hann =>
+  exact Expr.mapAnn_congr fun ann hann =>
     Ty.realize_congr (fun id hid => allocated ann hann id hid) agree
 
 /-- If two realizations of an elaboration coincide, the valuations agree on
-the type variables and effect variables of every annotation. -/
+the type, effect and mode variables of every annotation. -/
 theorem Expr.realize_eq_vars {expr : Expr InfTy} {first second : Valuation}
     (equal : expr.realize first = expr.realize second) :
     ∀ ann ∈ expr.anns,
       (∀ id ∈ ann.typeVars, first.ty id = second.ty id) ∧
-        (∀ id ∈ ann.effectVars, first.eff id = second.eff id) := by
+        (∀ id ∈ ann.effectVars, first.eff id = second.eff id) ∧
+        (∀ id ∈ ann.modeVars, first.mode id = second.mode id) := by
   unfold Expr.realize at equal
   intro ann hann
-  exact Ty.realize_eq_vars (ModelsLib.Expr.mapAnn_eq_anns equal ann hann)
+  exact Ty.realize_eq_vars (Expr.mapAnn_eq_anns equal ann hann)
 
 theorem Ty.realize_wf {ty : InfTy} {valuation : Valuation} (wf : ty.WF k)
     (images : ∀ id ∈ ty.vars, (valuation id).WF k) : (ty.realize valuation).WF k := by
   rw [Ty.realize]
-  exact ModelsLib.Ty.scoped_bind wf
+  exact Ty.scoped_bind wf
     (fun id hid => (images id (mem_vars_of_mem_typeVars hid)).tyOf)
     (fun id hid => (images id (mem_vars_of_mem_effectVars hid)).effOf)
+    (fun id hid => (images id (mem_vars_of_mem_modeVars hid)).modeOf)
 
 theorem Eff.realize_wf {effect : InfEff} {valuation : Valuation} (wf : effect.WF k)
     (images : ∀ id ∈ effect.vars, (valuation id).WF k) :
     (effect.realize valuation).WF k := by
   rw [Eff.realize]
-  exact ModelsLib.Ty.Eff.scoped_bind wf
+  exact Ty.Eff.scoped_bind wf
     (fun id hid => (images id (Eff.mem_vars_of_mem_typeVars hid)).tyOf)
     (fun id hid => (images id (Eff.mem_vars_of_mem_effectVars hid)).effOf)
+    (fun id hid => (images id (Eff.mem_vars_of_mem_modeVars hid)).modeOf)
+
+theorem Mode.realize_wf {mode : InfMode} {valuation : Valuation} (wf : mode.WF k)
+    (images : ∀ id ∈ mode.vars, (valuation id).WF k) :
+    (mode.realize valuation).WF k := by
+  rw [Mode.realize]
+  exact Ty.Mode.scoped_bind wf (fun id hid => (images id hid).modeOf)
+
+/-- Resolving a type metavariable does not change its value under a model. -/
+private theorem MStore.Models.resolve_ty {store : MStore} {valuation : Valuation}
+    (models : store.Models valuation) (v : Nat) :
+    ((store.lookup v).getD (.var v)).subst
+      (Ty.Subst.ofVars valuation.ty valuation.eff valuation.mode) = valuation.ty v := by
+  cases h : store.lookup v with
+  | none => rfl
+  | some sol => exact (congrArg SSolution.tyOf (models.equation v sol h)).symm
+
+private theorem MStore.Models.resolve_eff {store : MStore} {valuation : Valuation}
+    (models : store.Models valuation) (v : Nat) :
+    ((store.lookupEff v).getD (.var v)).subst
+      (Ty.Subst.ofVars valuation.ty valuation.eff valuation.mode) = valuation.eff v := by
+  cases h : store.lookupEff v with
+  | none => rfl
+  | some e => exact (congrArg SSolution.effOf (models.equationEff v e h)).symm
+
+private theorem MStore.Models.resolve_mode {store : MStore} {valuation : Valuation}
+    (models : store.Models valuation) (v : Nat) :
+    ((store.lookupMode v).getD (.var v)).subst
+      (Ty.Subst.ofVars valuation.ty valuation.eff valuation.mode) = valuation.mode v := by
+  cases h : store.lookupMode v with
+  | none => rfl
+  | some m => exact (congrArg SSolution.modeOf (models.equationMode v m h)).symm
 
 theorem MStore.Models.realize_apply {store : MStore} {valuation : Valuation}
     (models : store.Models valuation) (ty : InfTy) :
     (store.apply ty).realize valuation = ty.realize valuation := by
-  rw [Ty.realize, MStore.apply, MStore.subst, Ty.bind, ModelsLib.Ty.subst_subst]
-  refine ModelsLib.Ty.subst_ext (fun i => ?_) (fun l => ?_) (fun v _ => ?_)
-    (fun i => ?_) (fun l => ?_) (fun v _ => ?_)
-  · rfl
-  · rfl
-  · show ((store.lookup v).getD (.var v)).subst
-      (Ty.Subst.ofVars valuation.ty valuation.eff) = valuation.ty v
-    cases h : store.lookup v with
-    | none => rfl
-    | some sol =>
-        have heq : valuation.ty v = sol.realize valuation :=
-          congrArg SSolution.tyOf (models.equation v sol h)
-        exact heq.symm
-  · rfl
-  · rfl
-  · show ((store.lookupEff v).getD (.var v)).subst
-      (Ty.Subst.ofVars valuation.ty valuation.eff) = valuation.eff v
-    cases h : store.lookupEff v with
-    | none => rfl
-    | some e =>
-        have heq : valuation.eff v = e.realize valuation :=
-          congrArg SSolution.effOf (models.equationEff v e h)
-        exact heq.symm
+  rw [Ty.realize, MStore.apply, MStore.subst, Ty.bind, Ty.subst_subst]
+  exact Ty.subst_ext (fun _ => rfl) (fun _ => rfl) (fun v _ => models.resolve_ty v)
+    (fun _ => rfl) (fun _ => rfl) (fun v _ => models.resolve_eff v)
+    (fun _ => rfl) (fun _ => rfl) (fun v _ => models.resolve_mode v)
 
 theorem MStore.Models.realize_applyEff {store : MStore} {valuation : Valuation}
     (models : store.Models valuation) (effect : InfEff) :
     (store.applyEff effect).realize valuation = effect.realize valuation := by
-  rw [Eff.realize, MStore.applyEff, MStore.subst, Eff.bind, ModelsLib.Ty.Eff.subst_subst]
-  refine ModelsLib.Ty.Eff.subst_ext (fun i => ?_) (fun l => ?_) (fun v _ => ?_)
-    (fun i => ?_) (fun l => ?_) (fun v _ => ?_)
-  · rfl
-  · rfl
-  · show ((store.lookup v).getD (.var v)).subst
-      (Ty.Subst.ofVars valuation.ty valuation.eff) = valuation.ty v
-    cases h : store.lookup v with
-    | none => rfl
-    | some sol =>
-        have heq : valuation.ty v = sol.realize valuation :=
-          congrArg SSolution.tyOf (models.equation v sol h)
-        exact heq.symm
-  · rfl
-  · rfl
-  · show ((store.lookupEff v).getD (.var v)).subst
-      (Ty.Subst.ofVars valuation.ty valuation.eff) = valuation.eff v
-    cases h : store.lookupEff v with
-    | none => rfl
-    | some e =>
-        have heq : valuation.eff v = e.realize valuation :=
-          congrArg SSolution.effOf (models.equationEff v e h)
-        exact heq.symm
+  rw [Eff.realize, MStore.applyEff, MStore.subst, Eff.bind, Ty.Eff.subst_subst]
+  exact Ty.Eff.subst_ext (fun _ => rfl) (fun _ => rfl) (fun v _ => models.resolve_ty v)
+    (fun _ => rfl) (fun _ => rfl) (fun v _ => models.resolve_eff v)
+    (fun _ => rfl) (fun _ => rfl) (fun v _ => models.resolve_mode v)
+
+theorem MStore.Models.realize_applyMode {store : MStore} {valuation : Valuation}
+    (models : store.Models valuation) (mode : InfMode) :
+    (store.applyMode mode).realize valuation = mode.realize valuation := by
+  rw [Mode.realize, MStore.applyMode, MStore.subst, Mode.bind, Ty.Mode.subst_subst]
+  exact Ty.Mode.subst_ext (fun _ => rfl) (fun _ => rfl) (fun v _ => models.resolve_mode v)
 
 /-- A metavariable of a resolved type comes from one of the original
 metavariables, either unchanged (unsolved) or through its solution. -/
@@ -1415,19 +872,27 @@ private theorem exists_of_mem_vars_apply {store : MStore} {ty : InfTy} {id : Nat
           ∃ sol, store.lookup v = some sol ∧ id ∈ sol.vars) ∨
     (∃ v ∈ ty.effectVars,
         (store.lookupEff v = none ∧ id = v) ∨
-          ∃ e, store.lookupEff v = some e ∧ id ∈ e.vars) := by
+          ∃ e, store.lookupEff v = some e ∧ id ∈ e.vars) ∨
+    (∃ v ∈ ty.modeVars,
+        (store.lookupMode v = none ∧ id = v) ∨
+          ∃ m, store.lookupMode v = some m ∧ id ∈ m.vars) := by
   have h' : id ∈ (ty.bind (fun v => (store.lookup v).getD (.var v))
-      (fun v => (store.lookupEff v).getD (.var v))).vars := h
-  rw [ModelsLib.Ty.mem_vars_bind] at h'
-  rcases h' with ⟨v, hv, hidv⟩ | ⟨v, hv, hidv⟩
+      (fun v => (store.lookupEff v).getD (.var v))
+      (fun v => (store.lookupMode v).getD (.var v))).vars := h
+  rw [Ty.mem_vars_bind] at h'
+  rcases h' with ⟨v, hv, hidv⟩ | ⟨v, hv, hidv⟩ | ⟨v, hv, hidv⟩
   · refine Or.inl ⟨v, hv, ?_⟩
     cases hlookup : store.lookup v with
     | none => exact Or.inl ⟨rfl, by simpa [hlookup, Ty.vars] using hidv⟩
     | some sol => exact Or.inr ⟨sol, rfl, by simpa [hlookup] using hidv⟩
-  · refine Or.inr ⟨v, hv, ?_⟩
+  · refine Or.inr (Or.inl ⟨v, hv, ?_⟩)
     cases hlookup : store.lookupEff v with
     | none => exact Or.inl ⟨rfl, by simpa [hlookup, Eff.vars] using hidv⟩
     | some e => exact Or.inr ⟨e, rfl, by simpa [hlookup] using hidv⟩
+  · refine Or.inr (Or.inr ⟨v, hv, ?_⟩)
+    cases hlookup : store.lookupMode v with
+    | none => exact Or.inl ⟨rfl, by simpa [hlookup, Mode.vars] using hidv⟩
+    | some m => exact Or.inr ⟨m, rfl, by simpa [hlookup] using hidv⟩
 
 private theorem exists_of_mem_typeVars_apply {store : MStore} {ty : InfTy} {id : Nat}
     (h : id ∈ (store.apply ty).typeVars) :
@@ -1436,8 +901,9 @@ private theorem exists_of_mem_typeVars_apply {store : MStore} {ty : InfTy} {id :
           ∃ sol, store.lookup v = some sol ∧ id ∈ sol.typeVars) ∨
     (∃ v ∈ ty.effectVars, ∃ e, store.lookupEff v = some e ∧ id ∈ e.typeVars) := by
   have h' : id ∈ (ty.bind (fun v => (store.lookup v).getD (.var v))
-      (fun v => (store.lookupEff v).getD (.var v))).typeVars := h
-  rw [ModelsLib.Ty.mem_typeVars_bind] at h'
+      (fun v => (store.lookupEff v).getD (.var v))
+      (fun v => (store.lookupMode v).getD (.var v))).typeVars := h
+  rw [Ty.mem_typeVars_bind] at h'
   rcases h' with ⟨v, hv, hidv⟩ | ⟨v, hv, hidv⟩
   · refine Or.inl ⟨v, hv, ?_⟩
     cases hlookup : store.lookup v with
@@ -1455,8 +921,9 @@ private theorem exists_of_mem_effectVars_apply {store : MStore} {ty : InfTy} {id
         (store.lookupEff v = none ∧ id = v) ∨
           ∃ e, store.lookupEff v = some e ∧ id ∈ e.effectVars) := by
   have h' : id ∈ (ty.bind (fun v => (store.lookup v).getD (.var v))
-      (fun v => (store.lookupEff v).getD (.var v))).effectVars := h
-  rw [ModelsLib.Ty.mem_effectVars_bind] at h'
+      (fun v => (store.lookupEff v).getD (.var v))
+      (fun v => (store.lookupMode v).getD (.var v))).effectVars := h
+  rw [Ty.mem_effectVars_bind] at h'
   rcases h' with ⟨v, hv, hidv⟩ | ⟨v, hv, hidv⟩
   · refine Or.inl ⟨v, hv, ?_⟩
     cases hlookup : store.lookup v with
@@ -1467,6 +934,31 @@ private theorem exists_of_mem_effectVars_apply {store : MStore} {ty : InfTy} {id
     | none => exact Or.inl ⟨rfl, by simpa [hlookup, Eff.effectVars] using hidv⟩
     | some e => exact Or.inr ⟨e, rfl, by simpa [hlookup] using hidv⟩
 
+private theorem exists_of_mem_modeVars_apply {store : MStore} {ty : InfTy} {id : Nat}
+    (h : id ∈ (store.apply ty).modeVars) :
+    (∃ v ∈ ty.typeVars, ∃ sol, store.lookup v = some sol ∧ id ∈ sol.modeVars) ∨
+    (∃ v ∈ ty.effectVars, ∃ e, store.lookupEff v = some e ∧ id ∈ e.modeVars) ∨
+    (∃ v ∈ ty.modeVars,
+        (store.lookupMode v = none ∧ id = v) ∨
+          ∃ m, store.lookupMode v = some m ∧ id ∈ m.vars) := by
+  have h' : id ∈ (ty.bind (fun v => (store.lookup v).getD (.var v))
+      (fun v => (store.lookupEff v).getD (.var v))
+      (fun v => (store.lookupMode v).getD (.var v))).modeVars := h
+  rw [Ty.mem_modeVars_bind] at h'
+  rcases h' with ⟨v, hv, hidv⟩ | ⟨v, hv, hidv⟩ | ⟨v, hv, hidv⟩
+  · refine Or.inl ⟨v, hv, ?_⟩
+    cases hlookup : store.lookup v with
+    | none => exact absurd hidv (by simp [hlookup, Ty.modeVars])
+    | some sol => exact ⟨sol, rfl, by simpa [hlookup] using hidv⟩
+  · refine Or.inr (Or.inl ⟨v, hv, ?_⟩)
+    cases hlookup : store.lookupEff v with
+    | none => exact absurd hidv (by simp [hlookup, Eff.modeVars])
+    | some e => exact ⟨e, rfl, by simpa [hlookup] using hidv⟩
+  · refine Or.inr (Or.inr ⟨v, hv, ?_⟩)
+    cases hlookup : store.lookupMode v with
+    | none => exact Or.inl ⟨rfl, by simpa [hlookup, Mode.vars] using hidv⟩
+    | some m => exact Or.inr ⟨m, rfl, by simpa [hlookup] using hidv⟩
+
 /-- Resolving keeps a type's scope and level, and leaves only unsolved,
 allocated metavariables. -/
 theorem MStore.apply_wf {store : MStore} {ty : InfTy} (safe : store.Safe) (wf : ty.WF k)
@@ -1474,7 +966,7 @@ theorem MStore.apply_wf {store : MStore} {ty : InfTy} (safe : store.Safe) (wf : 
     (store.apply ty).WF k ∧ (store.apply ty).LevelBounded store k := by
   constructor
   · rw [MStore.apply, MStore.subst, ← Ty.bind]
-    apply ModelsLib.Ty.scoped_bind wf
+    apply Ty.scoped_bind wf
     · intro v hv
       cases h : store.lookup v with
       | none => exact trivial
@@ -1483,8 +975,8 @@ theorem MStore.apply_wf {store : MStore} {ty : InfTy} (safe : store.Safe) (wf : 
           have hle : entry.level ≤ k := by
             rw [← MStore.levelOf_eq_of_getElem? hget]
             exact levels v (mem_vars_of_mem_typeVars hv)
-          exact ModelsLib.Ty.Scoped.mono (safe.leveled v entry (.type sol) hget hsol).1 hle
-            (Nat.zero_le 0) (Nat.zero_le 0)
+          exact Ty.Scoped.mono (safe.leveled v entry (.type sol) hget hsol).1 hle
+            (Nat.zero_le 0) (Nat.zero_le 0) (Nat.zero_le 0)
     · intro v hv
       cases h : store.lookupEff v with
       | none => exact trivial
@@ -1493,10 +985,21 @@ theorem MStore.apply_wf {store : MStore} {ty : InfTy} (safe : store.Safe) (wf : 
           have hle : entry.level ≤ k := by
             rw [← MStore.levelOf_eq_of_getElem? hget]
             exact levels v (mem_vars_of_mem_effectVars hv)
-          exact ModelsLib.Ty.Eff.Scoped.mono (safe.leveled v entry (.effect e) hget hsol).1 hle
-            (Nat.zero_le 0) (Nat.zero_le 0)
+          exact Ty.Eff.Scoped.mono (safe.leveled v entry (.effect e) hget hsol).1 hle
+            (Nat.zero_le 0) (Nat.zero_le 0) (Nat.zero_le 0)
+    · intro v hv
+      cases h : store.lookupMode v with
+      | none => exact trivial
+      | some m =>
+          obtain ⟨entry, hget, hsol⟩ := MStore.lookupMode_some_getElem? h
+          have hle : entry.level ≤ k := by
+            rw [← MStore.levelOf_eq_of_getElem? hget]
+            exact levels v (mem_vars_of_mem_modeVars hv)
+          exact Ty.Mode.Scoped.mono (safe.leveled v entry (.mode m) hget hsol).1 hle
+            (Nat.zero_le 0)
   · intro id hid
-    rcases exists_of_mem_vars_apply hid with ⟨v, hv, hcase⟩ | ⟨v₂, hv₂, hcase⟩
+    rcases exists_of_mem_vars_apply hid with
+      ⟨v, hv, hcase⟩ | ⟨v₂, hv₂, hcase⟩ | ⟨v₃, hv₃, hcase⟩
     · rcases hcase with ⟨hlookup, hidEq⟩ | ⟨sol, hlookup, hidv⟩
       · rw [hidEq]
         exact levels v (mem_vars_of_mem_typeVars hv)
@@ -1513,11 +1016,20 @@ theorem MStore.apply_wf {store : MStore} {ty : InfTy} (safe : store.Safe) (wf : 
           rw [← MStore.levelOf_eq_of_getElem? hget]
           exact levels v₂ (mem_vars_of_mem_effectVars hv₂)
         exact le_trans ((safe.leveled v₂ entry (.effect e) hget hsol).2 id hidv) hle
+    · rcases hcase with ⟨hlookup, hidEq⟩ | ⟨m, hlookup, hidv⟩
+      · rw [hidEq]
+        exact levels v₃ (mem_vars_of_mem_modeVars hv₃)
+      · obtain ⟨entry, hget, hsol⟩ := MStore.lookupMode_some_getElem? hlookup
+        have hle : entry.level ≤ k := by
+          rw [← MStore.levelOf_eq_of_getElem? hget]
+          exact levels v₃ (mem_vars_of_mem_modeVars hv₃)
+        exact le_trans ((safe.leveled v₃ entry (.mode m) hget hsol).2 id hidv) hle
 
 theorem MStore.apply_allocated {store : MStore} {ty : InfTy} (safe : store.Safe)
     (allocated : ty.Allocated store) : (store.apply ty).Allocated store := by
   intro id hid
-  rcases exists_of_mem_vars_apply hid with ⟨v, hv, hcase⟩ | ⟨v₂, hv₂, hcase⟩
+  rcases exists_of_mem_vars_apply hid with
+    ⟨v, hv, hcase⟩ | ⟨v₂, hv₂, hcase⟩ | ⟨v₃, hv₃, hcase⟩
   · rcases hcase with ⟨_, hidEq⟩ | ⟨sol, hlookup, hidv⟩
     · rw [hidEq]
       exact allocated v (mem_vars_of_mem_typeVars hv)
@@ -1526,13 +1038,18 @@ theorem MStore.apply_allocated {store : MStore} {ty : InfTy} (safe : store.Safe)
     · rw [hidEq]
       exact allocated v₂ (mem_vars_of_mem_effectVars hv₂)
     · exact safe.allocatedEff v₂ e hlookup id hidv
+  · rcases hcase with ⟨_, hidEq⟩ | ⟨m, hlookup, hidv⟩
+    · rw [hidEq]
+      exact allocated v₃ (mem_vars_of_mem_modeVars hv₃)
+    · exact safe.allocatedMode v₃ m hlookup id hidv
 
 /-- Resolving leaves only unsolved metavariables: type positions are unsolved
-as types, effect positions as effects. -/
+as types, effect positions as effects, mode positions as modes. -/
 theorem MStore.apply_vars_unsolved {store : MStore} {ty : InfTy} (safe : store.Safe) :
     (∀ id ∈ (store.apply ty).typeVars, store.lookup id = none) ∧
-      (∀ id ∈ (store.apply ty).effectVars, store.lookupEff id = none) := by
-  constructor
+      (∀ id ∈ (store.apply ty).effectVars, store.lookupEff id = none) ∧
+      (∀ id ∈ (store.apply ty).modeVars, store.lookupMode id = none) := by
+  refine ⟨?_, ?_, ?_⟩
   · intro id hid
     rcases exists_of_mem_typeVars_apply hid with ⟨v, _, hcase⟩ | ⟨v₂, _, e, hlookup, hidv⟩
     · rcases hcase with ⟨hlookup, hidEq⟩ | ⟨sol, hlookup, hidv⟩
@@ -1542,11 +1059,20 @@ theorem MStore.apply_vars_unsolved {store : MStore} {ty : InfTy} (safe : store.S
     · exact (safe.normalizedEff v₂ e hlookup).1 id hidv
   · intro id hid
     rcases exists_of_mem_effectVars_apply hid with ⟨v, _, sol, hlookup, hidv⟩ | ⟨v₂, _, hcase⟩
-    · exact (safe.normalized v sol hlookup).2 id hidv
+    · exact (safe.normalized v sol hlookup).2.1 id hidv
     · rcases hcase with ⟨hlookup, hidEq⟩ | ⟨e, hlookup, hidv⟩
       · rw [hidEq]
         exact hlookup
-      · exact (safe.normalizedEff v₂ e hlookup).2 id hidv
+      · exact (safe.normalizedEff v₂ e hlookup).2.1 id hidv
+  · intro id hid
+    rcases exists_of_mem_modeVars_apply hid with
+      ⟨v, _, sol, hlookup, hidv⟩ | ⟨v₂, _, e, hlookup, hidv⟩ | ⟨v₃, _, hcase⟩
+    · exact (safe.normalized v sol hlookup).2.2 id hidv
+    · exact (safe.normalizedEff v₂ e hlookup).2.2 id hidv
+    · rcases hcase with ⟨hlookup, hidEq⟩ | ⟨m, hlookup, hidv⟩
+      · rw [hidEq]
+        exact hlookup
+      · exact safe.normalizedMode v₃ m hlookup id hidv
 
 /-- A metavariable's image is well-formed at its level. -/
 theorem MStore.Models.image_wf {store : MStore} {id : Nat} {valuation : Valuation}
@@ -1561,7 +1087,7 @@ theorem MStore.Models.image_wf {store : MStore} {id : Nat} {valuation : Valuatio
 theorem MStore.Models.congr {store : MStore} {first second : Valuation} (safe : store.Safe)
     (models : store.Models first) (agree : Agree store.length first second) :
     store.Models second := by
-  refine ⟨?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
   · intro id entry hget
     rw [← agree id (MStore.lt_of_getElem? hget)]
     exact models.wf id entry hget
@@ -1576,6 +1102,10 @@ theorem MStore.Models.congr {store : MStore} {first second : Valuation} (safe : 
     rw [← agree id (MStore.lt_of_lookupEff_some lookup), models.equationEff id effect lookup]
     exact congrArg SSolution.effect
       (Eff.realize_congr (fun m hm => safe.allocatedEff id effect lookup m hm) agree)
+  · intro id mode lookup
+    rw [← agree id (MStore.lt_of_lookupMode_some lookup), models.equationMode id mode lookup]
+    exact congrArg SSolution.mode
+      (Mode.realize_congr (fun m hm => safe.allocatedMode id mode lookup m hm) agree)
 
 /-- Appending unsolved metavariables at `level` adds exactly their
 well-formedness and sort constraints. (Covers `fresh`, `freshMany` and
@@ -1589,7 +1119,7 @@ theorem MStore.models_append_unsolved {store : MStore} {valuation : Valuation}
             (valuation (store.length + i)).HasSort sort := by
   constructor
   · intro models
-    refine ⟨⟨?_, ?_, ?_, ?_⟩, ?_⟩
+    refine ⟨⟨?_, ?_, ?_, ?_, ?_⟩, ?_⟩
     · intro id entry hget
       exact models.wf id entry
         (by rwa [MStore.getElem?_append_replicate, if_pos (MStore.lt_of_getElem? hget)])
@@ -1602,13 +1132,17 @@ theorem MStore.models_append_unsolved {store : MStore} {valuation : Valuation}
     · intro id effect lookup
       exact models.equationEff id effect
         (by rwa [MStore.lookupEff_append_replicate, if_pos (MStore.lt_of_lookupEff_some lookup)])
+    · intro id mode lookup
+      exact models.equationMode id mode
+        (by rwa [MStore.lookupMode_append_replicate,
+          if_pos (MStore.lt_of_lookupMode_some lookup)])
     · intro i hi
       have hget : (store ++ List.replicate count (⟨sort, level, none⟩ : MEntry))[store.length + i]? =
           some (⟨sort, level, none⟩ : MEntry) := by
         rw [List.getElem?_append_right (by omega), List.getElem?_replicate, if_pos (by omega)]
       exact ⟨models.wf (store.length + i) _ hget, models.sorted (store.length + i) _ hget rfl⟩
   · intro ⟨models, fresh⟩
-    refine ⟨?_, ?_, ?_, ?_⟩
+    refine ⟨?_, ?_, ?_, ?_, ?_⟩
     · intro id entry hget
       by_cases hlt : id < store.length
       · have hstore : store[id]? = some entry := by
@@ -1659,6 +1193,14 @@ theorem MStore.models_append_unsolved {store : MStore} {valuation : Valuation}
       have hstore : store.lookupEff id = some effect := by
         rwa [MStore.lookupEff_append_replicate, if_pos hlt] at lookup
       exact models.equationEff id effect hstore
+    · intro id mode lookup
+      have hlt : id < store.length := by
+        by_contra hlt
+        rw [MStore.lookupMode_append_replicate, if_neg hlt] at lookup
+        simp at lookup
+      have hstore : store.lookupMode id = some mode := by
+        rwa [MStore.lookupMode_append_replicate, if_pos hlt] at lookup
+      exact models.equationMode id mode hstore
 
 /-- Every safe store has a model: map each unsolved metavariable to a default
 value of its sort. -/
@@ -1666,250 +1208,307 @@ theorem MStore.has_model {store : MStore} (safe : store.Safe) :
     ∃ valuation, store.Models valuation := by
   let dty : SemTy := .prim .unit
   let deff : SemEff := .pure
+  let dmode : SemMode := .borrow
   let valuation : Valuation := fun id =>
     match store[id]? with
     | some entry =>
         match entry.solution with
-        | some (.type sol) => .type (sol.bind (fun _ => dty) (fun _ => deff))
-        | some (.effect e) => .effect (e.bind (fun _ => dty) (fun _ => deff))
+        | some (.type sol) => .type (sol.bind (fun _ => dty) (fun _ => deff) (fun _ => dmode))
+        | some (.effect e) => .effect (e.bind (fun _ => dty) (fun _ => deff) (fun _ => dmode))
+        | some (.mode m) => .mode (m.bind (fun _ => dty) (fun _ => deff) (fun _ => dmode))
         | none =>
             match entry.sort with
             | .type => .type dty
             | .effect => .effect deff
+            | .mode => .mode dmode
     | none => .type dty
   have valTy : ∀ m, store.lookup m = none → (valuation m).tyOf = dty := by
     intro m hlookup
     simp only [valuation]
     cases hget : store[m]? with
-    | none =>
-        simp only [hget]
-        rfl
+    | none => rfl
     | some entry =>
-        simp only [hget]
+        simp only
         cases hsol : entry.solution with
-        | none =>
-            simp only [hsol]
-            cases hsort : entry.sort <;> simp only [hsort] <;> rfl
+        | none => cases hsort : entry.sort <;> simp only [hsort] <;> rfl
         | some sol =>
             cases sol with
-            | type ty =>
-                simp [MStore.lookup, hget, hsol] at hlookup
-            | effect e =>
-                simp only [hsol]
-                rfl
+            | type ty => simp [MStore.lookup, hget, hsol] at hlookup
+            | effect e => rfl
+            | mode md => rfl
   have valEff : ∀ m, store.lookupEff m = none → (valuation m).effOf = deff := by
     intro m hlookup
     simp only [valuation]
     cases hget : store[m]? with
-    | none =>
-        simp only [hget]
-        rfl
+    | none => rfl
     | some entry =>
-        simp only [hget]
+        simp only
         cases hsol : entry.solution with
-        | none =>
-            simp only [hsol]
-            cases hsort : entry.sort <;> simp only [hsort] <;> rfl
+        | none => cases hsort : entry.sort <;> simp only [hsort] <;> rfl
         | some sol =>
             cases sol with
-            | type ty =>
-                simp only [hsol]
-                rfl
-            | effect e =>
-                simp [MStore.lookupEff, hget, hsol] at hlookup
-  refine ⟨valuation, ?_, ?_, ?_, ?_⟩
+            | type ty => rfl
+            | effect e => simp [MStore.lookupEff, hget, hsol] at hlookup
+            | mode md => rfl
+  have valMode : ∀ m, store.lookupMode m = none → (valuation m).modeOf = dmode := by
+    intro m hlookup
+    simp only [valuation]
+    cases hget : store[m]? with
+    | none => rfl
+    | some entry =>
+        simp only
+        cases hsol : entry.solution with
+        | none => cases hsort : entry.sort <;> simp only [hsort] <;> rfl
+        | some sol =>
+            cases sol with
+            | type ty => rfl
+            | effect e => rfl
+            | mode md => simp [MStore.lookupMode, hget, hsol] at hlookup
+  refine ⟨valuation, ?_, ?_, ?_, ?_, ?_⟩
   · intro id entry hget
     simp only [valuation, hget]
     cases hsol : entry.solution with
     | none =>
-        simp only [hsol]
-        cases hsort : entry.sort <;> exact trivial
+        cases hsort : entry.sort <;> simp only [hsort] <;> exact trivial
     | some sol =>
         cases sol with
         | type ty =>
             have hlevel : ty.WF entry.level := (safe.leveled id entry (.type ty) hget hsol).1
-            simp only [hsol]
-            exact ModelsLib.Ty.scoped_bind (f := fun _ => dty) (g := fun _ => deff) hlevel
-              (fun _ _ => trivial) (fun _ _ => trivial)
+            exact Ty.scoped_bind (f := fun _ => dty) (g := fun _ => deff) (h := fun _ => dmode)
+              hlevel (fun _ _ => trivial) (fun _ _ => trivial) (fun _ _ => trivial)
         | effect e =>
             have hlevel : e.WF entry.level := (safe.leveled id entry (.effect e) hget hsol).1
-            simp only [hsol]
-            exact ModelsLib.Ty.Eff.scoped_bind (f := fun _ => dty) (g := fun _ => deff) hlevel
-              (fun _ _ => trivial) (fun _ _ => trivial)
+            exact Ty.Eff.scoped_bind (f := fun _ => dty) (g := fun _ => deff)
+              (h := fun _ => dmode) hlevel (fun _ _ => trivial) (fun _ _ => trivial)
+              (fun _ _ => trivial)
+        | mode md =>
+            have hlevel : md.WF entry.level := (safe.leveled id entry (.mode md) hget hsol).1
+            exact Ty.Mode.scoped_bind (f := fun _ => dty) (g := fun _ => deff)
+              (h := fun _ => dmode) hlevel (fun _ _ => trivial)
   · intro id entry hget hnone
     simp only [valuation, hget, hnone]
     cases hsort : entry.sort <;> simp only [hsort] <;> exact ⟨_, rfl⟩
   · intro id ty lookup
     obtain ⟨entry, hget, hsol⟩ := MStore.lookup_some_getElem? lookup
-    have hval : valuation id = .type (ty.bind (fun _ => dty) (fun _ => deff)) := by
+    have hval : valuation id =
+        .type (ty.bind (fun _ => dty) (fun _ => deff) (fun _ => dmode)) := by
       simp only [valuation, hget, hsol]
     rw [hval]
     congr 1
     symm
-    apply ModelsLib.Ty.bind_congr
+    apply Ty.bind_congr
     · intro m hm
       exact valTy m ((safe.normalized id ty lookup).1 m hm)
     · intro m hm
-      exact valEff m ((safe.normalized id ty lookup).2 m hm)
+      exact valEff m ((safe.normalized id ty lookup).2.1 m hm)
+    · intro m hm
+      exact valMode m ((safe.normalized id ty lookup).2.2 m hm)
   · intro id effect lookup
     obtain ⟨entry, hget, hsol⟩ := MStore.lookupEff_some_getElem? lookup
-    have hval : valuation id = .effect (effect.bind (fun _ => dty) (fun _ => deff)) := by
+    have hval : valuation id =
+        .effect (effect.bind (fun _ => dty) (fun _ => deff) (fun _ => dmode)) := by
       simp only [valuation, hget, hsol]
     rw [hval]
     congr 1
     symm
-    apply ModelsLib.Ty.Eff.bind_congr
+    apply Ty.Eff.bind_congr
     · intro m hm
       exact valTy m ((safe.normalizedEff id effect lookup).1 m hm)
     · intro m hm
-      exact valEff m ((safe.normalizedEff id effect lookup).2 m hm)
+      exact valEff m ((safe.normalizedEff id effect lookup).2.1 m hm)
+    · intro m hm
+      exact valMode m ((safe.normalizedEff id effect lookup).2.2 m hm)
+  · intro id mode lookup
+    obtain ⟨entry, hget, hsol⟩ := MStore.lookupMode_some_getElem? lookup
+    have hval : valuation id =
+        .mode (mode.bind (fun _ => dty) (fun _ => deff) (fun _ => dmode)) := by
+      simp only [valuation, hget, hsol]
+    rw [hval]
+    congr 1
+    symm
+    apply Ty.Mode.bind_congr
+    intro m hm
+    exact valMode m (safe.normalizedMode id mode lookup m hm)
 
-/-- An unsolved type metavariable can be given any type well-formed at its
-level; the other unsolved metavariables keep their values. -/
-theorem MStore.Models.reassign {store : MStore} {id : Nat} {valuation : Valuation}
+/-- An unsolved metavariable can be given any solution of its sort that is
+well-formed at its level; the other unsolved metavariables keep their values. -/
+theorem MStore.Models.reassign_unsolved {store : MStore} {id : Nat} {valuation : Valuation}
+    {sort : MSort} {new : SSolution}
     (safe : store.Safe) (models : store.Models valuation) (unsolved : store.lookup id = none)
-    (unsolvedEff : store.lookupEff id = none) (sort : store.sortOf id = some .type)
-    (wf : ty.WF (store.levelOf id)) :
-    ∃ updated, store.Models updated ∧ updated id = .type ty ∧
-      ∀ other, store.lookup other = none → store.lookupEff other = none → other ≠ id →
-        updated other = valuation other := by
-  let base : Valuation := fun other => if other = id then .type ty else valuation other
+    (unsolvedEff : store.lookupEff id = none) (unsolvedMode : store.lookupMode id = none)
+    (sorted : store.sortOf id = some sort) (hasSort : new.HasSort sort)
+    (wf : new.WF (store.levelOf id)) :
+    ∃ updated, store.Models updated ∧ updated id = new ∧
+      ∀ other, store.lookup other = none → store.lookupEff other = none →
+        store.lookupMode other = none → other ≠ id → updated other = valuation other := by
+  let base : Valuation := fun other => if other = id then new else valuation other
   let updated : Valuation := fun other =>
     match store.lookup other with
     | some solution => .type (solution.realize base)
     | none =>
         match store.lookupEff other with
         | some e => .effect (e.realize base)
-        | none => base other
+        | none =>
+            match store.lookupMode other with
+            | some m => .mode (m.realize base)
+            | none => base other
   have baseNe : ∀ other, other ≠ id → base other = valuation other := by
     intro other hne
     dsimp only [base]
     rw [if_neg hne]
-  have baseId : base id = .type ty := by
+  have baseId : base id = new := by
     dsimp only [base]
     rw [if_pos rfl]
-  have updatedId : updated id = .type ty := by
-    dsimp only [updated]
-    rw [unsolved, unsolvedEff]
-    exact baseId
   have updEq : ∀ other, store.lookup other = none → store.lookupEff other = none →
-      updated other = base other := by
-    intro other hlookup hlookupEff
-    simp only [updated, hlookup, hlookupEff]
+      store.lookupMode other = none → updated other = base other := by
+    intro other hlookup hlookupEff hlookupMode
+    simp only [updated, hlookup, hlookupEff, hlookupMode]
+  have updatedId : updated id = new := by
+    rw [updEq id unsolved unsolvedEff unsolvedMode, baseId]
+  have neEff : ∀ other e, store.lookupEff other = some e → other ≠ id := by
+    intro other e hlookup heq
+    rw [heq, unsolvedEff] at hlookup
+    simp at hlookup
+  have neTy : ∀ other t, store.lookup other = some t → other ≠ id := by
+    intro other t hlookup heq
+    rw [heq, unsolved] at hlookup
+    simp at hlookup
+  have neMode : ∀ other m, store.lookupMode other = some m → other ≠ id := by
+    intro other m hlookup heq
+    rw [heq, unsolvedMode] at hlookup
+    simp at hlookup
   have updTy : ∀ other, store.lookup other = none → (updated other).tyOf = (base other).tyOf := by
     intro other hlookup
     simp only [updated, hlookup]
     cases hlookupEff : store.lookupEff other with
-    | none => simp only [hlookupEff]
     | some e =>
-        have hne : other ≠ id := by
-          intro h
-          rw [h] at hlookupEff
-          rw [unsolvedEff] at hlookupEff
-          simp at hlookupEff
-        have heq := models.equationEff other e hlookupEff
-        have hbase : (base other).tyOf = (SSolution.effect (e.realize valuation)).tyOf := by
-          rw [baseNe other hne, heq]
-        rw [hbase]
+        simp only
+        rw [baseNe other (neEff _ _ hlookupEff), models.equationEff other e hlookupEff]
         rfl
-  have updEff : ∀ other, store.lookupEff other = none → (updated other).effOf = (base other).effOf := by
+    | none =>
+        simp only
+        cases hlookupMode : store.lookupMode other with
+        | none => rfl
+        | some m =>
+            simp only
+            rw [baseNe other (neMode _ _ hlookupMode), models.equationMode other m hlookupMode]
+            rfl
+  have updEff : ∀ other, store.lookupEff other = none →
+      (updated other).effOf = (base other).effOf := by
     intro other hlookupEff
     simp only [updated]
     cases hlookup : store.lookup other with
-    | none => simp only [hlookup, hlookupEff]
     | some sol =>
-        simp only [hlookup]
-        have hne : other ≠ id := by
-          intro h
-          rw [h] at hlookup
-          rw [unsolved] at hlookup
-          simp at hlookup
-        have heq := models.equation other sol hlookup
-        have hbase : (base other).effOf = (SSolution.type (sol.realize valuation)).effOf := by
-          rw [baseNe other hne, heq]
-        rw [hbase]
+        simp only
+        rw [baseNe other (neTy _ _ hlookup), models.equation other sol hlookup]
         rfl
+    | none =>
+        simp only [hlookupEff]
+        cases hlookupMode : store.lookupMode other with
+        | none => rfl
+        | some m =>
+            simp only
+            rw [baseNe other (neMode _ _ hlookupMode), models.equationMode other m hlookupMode]
+            rfl
+  have updMode : ∀ other, store.lookupMode other = none →
+      (updated other).modeOf = (base other).modeOf := by
+    intro other hlookupMode
+    simp only [updated]
+    cases hlookup : store.lookup other with
+    | some sol =>
+        simp only
+        rw [baseNe other (neTy _ _ hlookup), models.equation other sol hlookup]
+        rfl
+    | none =>
+        simp only
+        cases hlookupEff : store.lookupEff other with
+        | some e =>
+            simp only
+            rw [baseNe other (neEff _ _ hlookupEff), models.equationEff other e hlookupEff]
+            rfl
+        | none => simp only [hlookupMode]
+  have baseWF : ∀ m u (bound : Nat), u < store.length → store.levelOf u ≤ bound →
+      store.levelOf m = bound → (base u).WF bound := by
+    intro _ u bound halloc hle _
+    by_cases huId : u = id
+    · subst huId
+      rw [baseId]
+      exact SSolution.WF.mono wf hle
+    · rw [baseNe u huId]
+      exact SSolution.WF.mono (models.image_wf halloc) hle
   refine ⟨updated, ?_, updatedId, ?_⟩
-  · refine ⟨?_, ?_, ?_, ?_⟩
+  · refine ⟨?_, ?_, ?_, ?_, ?_⟩
     · intro m entry hget
+      have hm' := MStore.levelOf_eq_of_getElem? hget
       cases hsol : entry.solution with
       | none =>
-          have hlookup : store.lookup m = none :=
-            MStore.lookup_eq_none_of_getElem?_solution_none hget hsol
-          have hlookupEff : store.lookupEff m = none :=
-            MStore.lookupEff_eq_none_of_getElem?_solution_none hget hsol
-          rw [updEq m hlookup hlookupEff]
+          rw [updEq m (MStore.lookup_eq_none_of_getElem?_solution_none hget hsol)
+            (MStore.lookupEff_eq_none_of_getElem?_solution_none hget hsol)
+            (MStore.lookupMode_eq_none_of_getElem?_solution_none hget hsol)]
           by_cases hm : m = id
           · subst hm
-            rw [baseId]
-            have hlevel := MStore.levelOf_eq_of_getElem? hget
-            rw [← hlevel]
+            rw [baseId, ← hm']
             exact wf
           · rw [baseNe m hm]
             exact models.wf m entry hget
       | some sol =>
+          have hlevel := safe.leveled m entry sol hget hsol
           cases sol with
           | type solved =>
               have lookupSome := MStore.lookup_eq_some_of_getElem?_solution_some hget hsol
-              have hlevel := (safe.leveled m entry (.type solved) hget hsol)
               have hupdated : updated m = .type (solved.realize base) := by
-                dsimp only [updated]
-                rw [lookupSome]
+                simp only [updated, lookupSome]
               rw [hupdated]
-              refine Ty.realize_wf hlevel.1 ?_
-              intro u hu
-              by_cases huId : u = id
-              · subst huId
-                rw [baseId]
-                exact SSolution.WF.mono wf (hlevel.2 u hu)
-              · rw [baseNe u huId]
-                exact SSolution.WF.mono
-                  (models.image_wf (safe.allocated m solved lookupSome u hu)) (hlevel.2 u hu)
+              exact Ty.realize_wf hlevel.1 fun u hu =>
+                baseWF m u entry.level (safe.allocated m solved lookupSome u hu)
+                  (hlevel.2 u hu) hm'
           | effect e =>
               have lookupSome := MStore.lookupEff_eq_some_of_getElem?_solution_some hget hsol
-              have hlevel := (safe.leveled m entry (.effect e) hget hsol)
               have hupdated : updated m = .effect (e.realize base) := by
                 simp only [updated,
                   MStore.lookup_eq_none_of_getElem?_solution_effect hget hsol, lookupSome]
               rw [hupdated]
-              refine Eff.realize_wf hlevel.1 ?_
-              intro u hu
-              by_cases huId : u = id
-              · subst huId
-                rw [baseId]
-                exact SSolution.WF.mono wf (hlevel.2 u hu)
-              · rw [baseNe u huId]
-                exact SSolution.WF.mono
-                  (models.image_wf (safe.allocatedEff m e lookupSome u hu)) (hlevel.2 u hu)
+              exact Eff.realize_wf hlevel.1 fun u hu =>
+                baseWF m u entry.level (safe.allocatedEff m e lookupSome u hu)
+                  (hlevel.2 u hu) hm'
+          | mode md =>
+              have lookupSome := MStore.lookupMode_eq_some_of_getElem?_solution_some hget hsol
+              have hupdated : updated m = .mode (md.realize base) := by
+                simp only [updated,
+                  MStore.lookup_eq_none_of_getElem?_solution_mode hget hsol,
+                  MStore.lookupEff_eq_none_of_getElem?_solution_mode hget hsol, lookupSome]
+              rw [hupdated]
+              exact Mode.realize_wf hlevel.1 fun u hu =>
+                baseWF m u entry.level (safe.allocatedMode m md lookupSome u hu)
+                  (hlevel.2 u hu) hm'
     · intro m entry hget hnone
-      have hlookup : store.lookup m = none :=
-        MStore.lookup_eq_none_of_getElem?_solution_none hget hnone
-      have hlookupEff : store.lookupEff m = none :=
-        MStore.lookupEff_eq_none_of_getElem?_solution_none hget hnone
-      rw [updEq m hlookup hlookupEff]
+      rw [updEq m (MStore.lookup_eq_none_of_getElem?_solution_none hget hnone)
+        (MStore.lookupEff_eq_none_of_getElem?_solution_none hget hnone)
+        (MStore.lookupMode_eq_none_of_getElem?_solution_none hget hnone)]
       by_cases hm : m = id
       · subst hm
         rw [baseId]
-        have hsort : entry.sort = .type := by
-          have h := sort
+        have hsort : entry.sort = sort := by
+          have h := sorted
           dsimp only [MStore.sortOf] at h
           rw [hget] at h
           simpa using h
         rw [hsort]
-        exact ⟨ty, rfl⟩
+        exact hasSort
       · rw [baseNe m hm]
         exact models.sorted m entry hget hnone
     · intro m solved lookupSome
       have hupdated : updated m = .type (solved.realize base) := by
-        dsimp only [updated]
-        rw [lookupSome]
+        simp only [updated, lookupSome]
       have hreal : solved.realize base = solved.realize updated := by
         rw [Ty.realize, Ty.realize]
-        apply ModelsLib.Ty.bind_congr
+        apply Ty.bind_congr
         · intro u hu
           exact (updTy u ((safe.normalized m solved lookupSome).1 u hu)).symm
         · intro u hu
-          exact (updEff u ((safe.normalized m solved lookupSome).2 u hu)).symm
+          exact (updEff u ((safe.normalized m solved lookupSome).2.1 u hu)).symm
+        · intro u hu
+          exact (updMode u ((safe.normalized m solved lookupSome).2.2 u hu)).symm
       rw [hupdated, hreal]
     · intro m effect lookupSome
       obtain ⟨entry, hget, hsol⟩ := MStore.lookupEff_some_getElem? lookupSome
@@ -1918,93 +1517,149 @@ theorem MStore.Models.reassign {store : MStore} {id : Nat} {valuation : Valuatio
           MStore.lookup_eq_none_of_getElem?_solution_effect hget hsol, lookupSome]
       have hreal : effect.realize base = effect.realize updated := by
         rw [Eff.realize, Eff.realize]
-        apply ModelsLib.Ty.Eff.bind_congr
+        apply Ty.Eff.bind_congr
         · intro u hu
           exact (updTy u ((safe.normalizedEff m effect lookupSome).1 u hu)).symm
         · intro u hu
-          exact (updEff u ((safe.normalizedEff m effect lookupSome).2 u hu)).symm
+          exact (updEff u ((safe.normalizedEff m effect lookupSome).2.1 u hu)).symm
+        · intro u hu
+          exact (updMode u ((safe.normalizedEff m effect lookupSome).2.2 u hu)).symm
       rw [hupdated, hreal]
-  · intro other hlookup hlookupEff hne
-    rw [updEq other hlookup hlookupEff, baseNe other hne]
+    · intro m mode lookupSome
+      obtain ⟨entry, hget, hsol⟩ := MStore.lookupMode_some_getElem? lookupSome
+      have hupdated : updated m = .mode (mode.realize base) := by
+        simp only [updated,
+          MStore.lookup_eq_none_of_getElem?_solution_mode hget hsol,
+          MStore.lookupEff_eq_none_of_getElem?_solution_mode hget hsol, lookupSome]
+      have hreal : mode.realize base = mode.realize updated := by
+        rw [Mode.realize, Mode.realize]
+        apply Ty.Mode.bind_congr
+        intro u hu
+        exact (updMode u (safe.normalizedMode m mode lookupSome u hu)).symm
+      rw [hupdated, hreal]
+  · intro other hlookup hlookupEff hlookupMode hne
+    rw [updEq other hlookup hlookupEff hlookupMode, baseNe other hne]
+
+/-- An unsolved type metavariable can be given any type well-formed at its
+level; the other unsolved metavariables keep their values. -/
+theorem MStore.Models.reassign {store : MStore} {id : Nat} {valuation : Valuation}
+    (safe : store.Safe) (models : store.Models valuation) (unsolved : store.lookup id = none)
+    (unsolvedEff : store.lookupEff id = none) (unsolvedMode : store.lookupMode id = none)
+    (sort : store.sortOf id = some .type) (wf : ty.WF (store.levelOf id)) :
+    ∃ updated, store.Models updated ∧ updated id = .type ty ∧
+      ∀ other, store.lookup other = none → store.lookupEff other = none →
+        store.lookupMode other = none → other ≠ id → updated other = valuation other :=
+  MStore.Models.reassign_unsolved safe models unsolved unsolvedEff unsolvedMode sort
+    ⟨ty, rfl⟩ wf
+
+/-- An unsolved effect metavariable can be given any effect well-formed at its
+level; the other unsolved metavariables keep their values. -/
+theorem MStore.Models.reassignEff {store : MStore} {id : Nat} {valuation : Valuation}
+    (safe : store.Safe) (models : store.Models valuation) (unsolved : store.lookup id = none)
+    (unsolvedEff : store.lookupEff id = none) (unsolvedMode : store.lookupMode id = none)
+    (sort : store.sortOf id = some .effect) (wf : effect.WF (store.levelOf id)) :
+    ∃ updated, store.Models updated ∧ updated id = .effect effect ∧
+      ∀ other, store.lookup other = none → store.lookupEff other = none →
+        store.lookupMode other = none → other ≠ id → updated other = valuation other :=
+  MStore.Models.reassign_unsolved safe models unsolved unsolvedEff unsolvedMode sort
+    ⟨effect, rfl⟩ wf
+
+/-- An unsolved mode metavariable can be given any mode well-formed at its
+level; the other unsolved metavariables keep their values. -/
+theorem MStore.Models.reassignMode {store : MStore} {id : Nat} {valuation : Valuation}
+    (safe : store.Safe) (models : store.Models valuation) (unsolved : store.lookup id = none)
+    (unsolvedEff : store.lookupEff id = none) (unsolvedMode : store.lookupMode id = none)
+    (sort : store.sortOf id = some .mode) (wf : mode.WF (store.levelOf id)) :
+    ∃ updated, store.Models updated ∧ updated id = .mode mode ∧
+      ∀ other, store.lookup other = none → store.lookupEff other = none →
+        store.lookupMode other = none → other ≠ id → updated other = valuation other :=
+  MStore.Models.reassign_unsolved safe models unsolved unsolvedEff unsolvedMode sort
+    ⟨mode, rfl⟩ wf
 
 /-- An unsolved type metavariable can always be given a different type. (One
-of `Unit` and `Unit -> Unit` differs from its current value.) -/
+of `Int` and `Char` differs from its current value.) -/
 theorem MStore.Models.exists_different {store : MStore} {id : Nat} {valuation : Valuation}
     (safe : store.Safe) (models : store.Models valuation) (unsolved : store.lookup id = none)
-    (unsolvedEff : store.lookupEff id = none) (sort : store.sortOf id = some .type) :
+    (unsolvedEff : store.lookupEff id = none) (unsolvedMode : store.lookupMode id = none)
+    (sort : store.sortOf id = some .type) :
     ∃ updated, store.Models updated ∧ updated id ≠ valuation id ∧
-      ∀ other, store.lookup other = none → store.lookupEff other = none → other ≠ id →
-        updated other = valuation other := by
-  let oldTy : SemTy := (valuation id).tyOf
-  let newTy : SemTy :=
-    if oldTy = .prim .unit then .arrow (.prim .unit) .borrow .pure (.prim .unit) else .prim .unit
-  have hwf : newTy.WF (store.levelOf id) := by
-    dsimp only [newTy]
-    split
-    · exact ⟨trivial, trivial, trivial⟩
-    · exact trivial
+      (updated id = .type (.prim .int) ∨ updated id = .type (.prim .char)) ∧
+      ∀ other, store.lookup other = none → store.lookupEff other = none →
+        store.lookupMode other = none → other ≠ id → updated other = valuation other := by
+  obtain ⟨new, hnew, hne⟩ : ∃ new : SemTy,
+      (new = .prim .int ∨ new = .prim .char) ∧ new ≠ (valuation id).tyOf := by
+    by_cases h : (valuation id).tyOf = .prim .int
+    · exact ⟨.prim .char, Or.inr rfl, by rw [h]; simp⟩
+    · exact ⟨.prim .int, Or.inl rfl, Ne.symm h⟩
+  have hwf : new.WF (store.levelOf id) := by
+    rcases hnew with rfl | rfl <;> exact trivial
   obtain ⟨updated, hmodels, hid, hagree⟩ :=
-    MStore.Models.reassign (ty := newTy) safe models unsolved unsolvedEff sort hwf
-  have hvalSort : ∃ oldty, valuation id = .type oldty := by
-    obtain ⟨entry, hget⟩ := MStore.getElem?_of_lt (MStore.lt_of_sortOf sort)
-    have hsolNone : entry.solution = none := by
-      cases hsol : entry.solution with
-      | none => rfl
-      | some sol =>
-          cases sol with
-          | type ty =>
-              have hsome := MStore.lookup_eq_some_of_getElem?_solution_some hget hsol
-              rw [unsolved] at hsome
-              simp at hsome
-          | effect e =>
-              have hsome := MStore.lookupEff_eq_some_of_getElem?_solution_some hget hsol
-              rw [unsolvedEff] at hsome
-              simp at hsome
-    have hsorted := models.sorted id entry hget hsolNone
-    have hs : entry.sort = .type := by
-      have h := sort
-      dsimp only [MStore.sortOf] at h
-      rw [hget] at h
-      simpa using h
-    rw [hs] at hsorted
-    exact hsorted
-  obtain ⟨oldty, hold⟩ := hvalSort
-  have holdTy : oldTy = oldty := by
-    dsimp only [oldTy]
-    rw [hold]
-    rfl
-  have hnew : newTy ≠ oldTy := by
-    dsimp only [newTy]
-    by_cases h : oldTy = .prim .unit
-    · rw [if_pos h]
-      intro heq
-      rw [h] at heq
-      exact absurd heq (by simp)
-    · rw [if_neg h]
-      intro heq
-      exact h heq.symm
+    MStore.Models.reassign (ty := new) safe models unsolved unsolvedEff unsolvedMode sort hwf
+  refine ⟨updated, hmodels, ?_, ?_, hagree⟩
+  · intro heq
+    rw [hid] at heq
+    exact hne (congrArg SSolution.tyOf heq)
+  · rw [hid]
+    exact hnew.imp (congrArg SSolution.type) (congrArg SSolution.type)
+
+/-- An unsolved effect metavariable can always be given a different effect.
+(One of `pure` and reading `Unit` differs from its current value.) -/
+theorem MStore.Models.exists_differentEff {store : MStore} {id : Nat} {valuation : Valuation}
+    (safe : store.Safe) (models : store.Models valuation) (unsolved : store.lookup id = none)
+    (unsolvedEff : store.lookupEff id = none) (unsolvedMode : store.lookupMode id = none)
+    (sort : store.sortOf id = some .effect) :
+    ∃ updated, store.Models updated ∧ updated id ≠ valuation id ∧
+      ∀ other, store.lookup other = none → store.lookupEff other = none →
+        store.lookupMode other = none → other ≠ id → updated other = valuation other := by
+  obtain ⟨new, hwf, hne⟩ : ∃ new : SemEff,
+      new.WF (store.levelOf id) ∧ new ≠ (valuation id).effOf := by
+    by_cases h : (valuation id).effOf = .pure
+    · exact ⟨.reads (.prim .unit), trivial, by rw [h]; simp⟩
+    · exact ⟨.pure, trivial, Ne.symm h⟩
+  obtain ⟨updated, hmodels, hid, hagree⟩ :=
+    MStore.Models.reassignEff (effect := new) safe models unsolved unsolvedEff unsolvedMode
+      sort hwf
   refine ⟨updated, hmodels, ?_, hagree⟩
   intro heq
-  apply hnew
-  rw [holdTy]
   rw [hid] at heq
-  rw [hold] at heq
-  exact SSolution.type.inj heq
+  exact hne (congrArg SSolution.effOf heq)
+
+/-- An unsolved mode metavariable can always be given a different mode. (One
+of `borrow` and `own` differs from its current value.) -/
+theorem MStore.Models.exists_differentMode {store : MStore} {id : Nat} {valuation : Valuation}
+    (safe : store.Safe) (models : store.Models valuation) (unsolved : store.lookup id = none)
+    (unsolvedEff : store.lookupEff id = none) (unsolvedMode : store.lookupMode id = none)
+    (sort : store.sortOf id = some .mode) :
+    ∃ updated, store.Models updated ∧ updated id ≠ valuation id ∧
+      ∀ other, store.lookup other = none → store.lookupEff other = none →
+        store.lookupMode other = none → other ≠ id → updated other = valuation other := by
+  obtain ⟨new, hwf, hne⟩ : ∃ new : SemMode,
+      new.WF (store.levelOf id) ∧ new ≠ (valuation id).modeOf := by
+    by_cases h : (valuation id).modeOf = .borrow
+    · exact ⟨.own, trivial, by rw [h]; simp⟩
+    · exact ⟨.borrow, trivial, Ne.symm h⟩
+  obtain ⟨updated, hmodels, hid, hagree⟩ :=
+    MStore.Models.reassignMode (mode := new) safe models unsolved unsolvedEff unsolvedMode
+      sort hwf
+  refine ⟨updated, hmodels, ?_, hagree⟩
+  intro heq
+  rw [hid] at heq
+  exact hne (congrArg SSolution.modeOf heq)
 
 /-- Agreement on the type value of an allocated metavariable that is not
 solved as a type. -/
 private theorem tyProjection_agree {store : MStore} {first second : Valuation} {level : Nat}
     (firstModels : store.Models first) (secondModels : store.Models second)
     (agree : ∀ m, m < store.length → store.lookup m = none → store.lookupEff m = none →
-      store.levelOf m ≤ level → first m = second m)
+      store.lookupMode m = none → store.levelOf m ≤ level → first m = second m)
     {m : Nat} (halloc : m < store.length) (hmLevel : store.levelOf m ≤ level)
     (hlookup : store.lookup m = none) : first.ty m = second.ty m := by
   obtain ⟨entry, hget⟩ := MStore.getElem?_of_lt halloc
   cases hsol : entry.solution with
   | none =>
-      have hlookupEff : store.lookupEff m = none :=
-        MStore.lookupEff_eq_none_of_getElem?_solution_none hget hsol
-      exact congrArg SSolution.tyOf (agree m halloc hlookup hlookupEff hmLevel)
+      exact congrArg SSolution.tyOf (agree m halloc hlookup
+        (MStore.lookupEff_eq_none_of_getElem?_solution_none hget hsol)
+        (MStore.lookupMode_eq_none_of_getElem?_solution_none hget hsol) hmLevel)
   | some sol =>
       cases sol with
       | type ty =>
@@ -2012,13 +1667,14 @@ private theorem tyProjection_agree {store : MStore} {first second : Valuation} {
           rw [hlookup] at hsome
           simp at hsome
       | effect e =>
-          have hlookupEff := MStore.lookupEff_eq_some_of_getElem?_solution_some hget hsol
-          have hfirst := congrArg SSolution.tyOf
-            (firstModels.equationEff m e hlookupEff)
-          have hsecond := congrArg SSolution.tyOf
-            (secondModels.equationEff m e hlookupEff)
+          have hsome := MStore.lookupEff_eq_some_of_getElem?_solution_some hget hsol
           change (first m).tyOf = (second m).tyOf
-          rw [hfirst, hsecond]
+          rw [firstModels.equationEff m e hsome, secondModels.equationEff m e hsome]
+          rfl
+      | mode md =>
+          have hsome := MStore.lookupMode_eq_some_of_getElem?_solution_some hget hsol
+          change (first m).tyOf = (second m).tyOf
+          rw [firstModels.equationMode m md hsome, secondModels.equationMode m md hsome]
           rfl
 
 /-- Agreement on the effect value of an allocated metavariable that is not
@@ -2026,15 +1682,15 @@ solved as an effect. -/
 private theorem effProjection_agree {store : MStore} {first second : Valuation} {level : Nat}
     (firstModels : store.Models first) (secondModels : store.Models second)
     (agree : ∀ m, m < store.length → store.lookup m = none → store.lookupEff m = none →
-      store.levelOf m ≤ level → first m = second m)
+      store.lookupMode m = none → store.levelOf m ≤ level → first m = second m)
     {m : Nat} (halloc : m < store.length) (hmLevel : store.levelOf m ≤ level)
     (hlookup : store.lookupEff m = none) : first.eff m = second.eff m := by
   obtain ⟨entry, hget⟩ := MStore.getElem?_of_lt halloc
   cases hsol : entry.solution with
   | none =>
-      have hlookupTy : store.lookup m = none :=
-        MStore.lookup_eq_none_of_getElem?_solution_none hget hsol
-      exact congrArg SSolution.effOf (agree m halloc hlookupTy hlookup hmLevel)
+      exact congrArg SSolution.effOf (agree m halloc
+        (MStore.lookup_eq_none_of_getElem?_solution_none hget hsol) hlookup
+        (MStore.lookupMode_eq_none_of_getElem?_solution_none hget hsol) hmLevel)
   | some sol =>
       cases sol with
       | effect e =>
@@ -2042,13 +1698,45 @@ private theorem effProjection_agree {store : MStore} {first second : Valuation} 
           rw [hlookup] at hsome
           simp at hsome
       | type ty =>
-          have hlookupTy := MStore.lookup_eq_some_of_getElem?_solution_some hget hsol
-          have hfirst := congrArg SSolution.effOf
-            (firstModels.equation m ty hlookupTy)
-          have hsecond := congrArg SSolution.effOf
-            (secondModels.equation m ty hlookupTy)
+          have hsome := MStore.lookup_eq_some_of_getElem?_solution_some hget hsol
           change (first m).effOf = (second m).effOf
-          rw [hfirst, hsecond]
+          rw [firstModels.equation m ty hsome, secondModels.equation m ty hsome]
+          rfl
+      | mode md =>
+          have hsome := MStore.lookupMode_eq_some_of_getElem?_solution_some hget hsol
+          change (first m).effOf = (second m).effOf
+          rw [firstModels.equationMode m md hsome, secondModels.equationMode m md hsome]
+          rfl
+
+/-- Agreement on the mode value of an allocated metavariable that is not
+solved as a mode. -/
+private theorem modeProjection_agree {store : MStore} {first second : Valuation} {level : Nat}
+    (firstModels : store.Models first) (secondModels : store.Models second)
+    (agree : ∀ m, m < store.length → store.lookup m = none → store.lookupEff m = none →
+      store.lookupMode m = none → store.levelOf m ≤ level → first m = second m)
+    {m : Nat} (halloc : m < store.length) (hmLevel : store.levelOf m ≤ level)
+    (hlookup : store.lookupMode m = none) : first.mode m = second.mode m := by
+  obtain ⟨entry, hget⟩ := MStore.getElem?_of_lt halloc
+  cases hsol : entry.solution with
+  | none =>
+      exact congrArg SSolution.modeOf (agree m halloc
+        (MStore.lookup_eq_none_of_getElem?_solution_none hget hsol)
+        (MStore.lookupEff_eq_none_of_getElem?_solution_none hget hsol) hlookup hmLevel)
+  | some sol =>
+      cases sol with
+      | mode md =>
+          have hsome := MStore.lookupMode_eq_some_of_getElem?_solution_some hget hsol
+          rw [hlookup] at hsome
+          simp at hsome
+      | type ty =>
+          have hsome := MStore.lookup_eq_some_of_getElem?_solution_some hget hsol
+          change (first m).modeOf = (second m).modeOf
+          rw [firstModels.equation m ty hsome, secondModels.equation m ty hsome]
+          rfl
+      | effect e =>
+          have hsome := MStore.lookupEff_eq_some_of_getElem?_solution_some hget hsol
+          change (first m).modeOf = (second m).modeOf
+          rw [firstModels.equationEff m e hsome, secondModels.equationEff m e hsome]
           rfl
 
 /-- Two models agree on a type solution once they agree on the unsolved
@@ -2059,25 +1747,30 @@ private theorem realize_solution_eq {store : MStore} {first second : Valuation}
     (hget : store[id]? = some entry) (hsol : entry.solution = some (.type solved))
     (hlevel : store.levelOf id ≤ level)
     (agree : ∀ m, m < store.length → store.lookup m = none → store.lookupEff m = none →
-      store.levelOf m ≤ level → first m = second m) :
+      store.lookupMode m = none → store.levelOf m ≤ level → first m = second m) :
     solved.realize first = solved.realize second := by
   have lookupSome := MStore.lookup_eq_some_of_getElem?_solution_some hget hsol
   have hlevel' : store.levelOf id ≤ level := hlevel
   rw [MStore.levelOf_eq_of_getElem? hget] at hlevel'
+  have bounded : ∀ m ∈ solved.vars, store.levelOf m ≤ level := fun m hm =>
+    le_trans ((safe.leveled id entry (.type solved) hget hsol).2 m hm) hlevel'
   rw [Ty.realize, Ty.realize]
-  apply ModelsLib.Ty.bind_congr
+  apply Ty.bind_congr
   · intro m hm
     exact tyProjection_agree firstModels secondModels agree
       (safe.allocated id solved lookupSome m (mem_vars_of_mem_typeVars hm))
-      (le_trans ((safe.leveled id entry (.type solved) hget hsol).2 m
-        (mem_vars_of_mem_typeVars hm)) hlevel')
+      (bounded m (mem_vars_of_mem_typeVars hm))
       ((safe.normalized id solved lookupSome).1 m hm)
   · intro m hm
     exact effProjection_agree firstModels secondModels agree
       (safe.allocated id solved lookupSome m (mem_vars_of_mem_effectVars hm))
-      (le_trans ((safe.leveled id entry (.type solved) hget hsol).2 m
-        (mem_vars_of_mem_effectVars hm)) hlevel')
-      ((safe.normalized id solved lookupSome).2 m hm)
+      (bounded m (mem_vars_of_mem_effectVars hm))
+      ((safe.normalized id solved lookupSome).2.1 m hm)
+  · intro m hm
+    exact modeProjection_agree firstModels secondModels agree
+      (safe.allocated id solved lookupSome m (mem_vars_of_mem_modeVars hm))
+      (bounded m (mem_vars_of_mem_modeVars hm))
+      ((safe.normalized id solved lookupSome).2.2 m hm)
 
 /-- Two models agree on an effect solution once they agree on the unsolved
 metavariables at or below `level`. -/
@@ -2087,25 +1780,51 @@ private theorem realize_solution_eqEff {store : MStore} {first second : Valuatio
     (hget : store[id]? = some entry) (hsol : entry.solution = some (.effect solved))
     (hlevel : store.levelOf id ≤ level)
     (agree : ∀ m, m < store.length → store.lookup m = none → store.lookupEff m = none →
-      store.levelOf m ≤ level → first m = second m) :
+      store.lookupMode m = none → store.levelOf m ≤ level → first m = second m) :
     solved.realize first = solved.realize second := by
   have lookupSome := MStore.lookupEff_eq_some_of_getElem?_solution_some hget hsol
   have hlevel' : store.levelOf id ≤ level := hlevel
   rw [MStore.levelOf_eq_of_getElem? hget] at hlevel'
+  have bounded : ∀ m ∈ solved.vars, store.levelOf m ≤ level := fun m hm =>
+    le_trans ((safe.leveled id entry (.effect solved) hget hsol).2 m hm) hlevel'
   rw [Eff.realize, Eff.realize]
-  apply ModelsLib.Ty.Eff.bind_congr
+  apply Ty.Eff.bind_congr
   · intro m hm
     exact tyProjection_agree firstModels secondModels agree
       (safe.allocatedEff id solved lookupSome m (Eff.mem_vars_of_mem_typeVars hm))
-      (le_trans ((safe.leveled id entry (.effect solved) hget hsol).2 m
-        (Eff.mem_vars_of_mem_typeVars hm)) hlevel')
+      (bounded m (Eff.mem_vars_of_mem_typeVars hm))
       ((safe.normalizedEff id solved lookupSome).1 m hm)
   · intro m hm
     exact effProjection_agree firstModels secondModels agree
       (safe.allocatedEff id solved lookupSome m (Eff.mem_vars_of_mem_effectVars hm))
-      (le_trans ((safe.leveled id entry (.effect solved) hget hsol).2 m
-        (Eff.mem_vars_of_mem_effectVars hm)) hlevel')
-      ((safe.normalizedEff id solved lookupSome).2 m hm)
+      (bounded m (Eff.mem_vars_of_mem_effectVars hm))
+      ((safe.normalizedEff id solved lookupSome).2.1 m hm)
+  · intro m hm
+    exact modeProjection_agree firstModels secondModels agree
+      (safe.allocatedEff id solved lookupSome m (Eff.mem_vars_of_mem_modeVars hm))
+      (bounded m (Eff.mem_vars_of_mem_modeVars hm))
+      ((safe.normalizedEff id solved lookupSome).2.2 m hm)
+
+/-- Two models agree on a mode solution once they agree on the unsolved
+metavariables at or below `level`. -/
+private theorem realize_solution_eqMode {store : MStore} {first second : Valuation}
+    (safe : store.Safe) (firstModels : store.Models first) (secondModels : store.Models second)
+    {id : Nat} {entry : MEntry} {solved : InfMode} {level : Nat}
+    (hget : store[id]? = some entry) (hsol : entry.solution = some (.mode solved))
+    (hlevel : store.levelOf id ≤ level)
+    (agree : ∀ m, m < store.length → store.lookup m = none → store.lookupEff m = none →
+      store.lookupMode m = none → store.levelOf m ≤ level → first m = second m) :
+    solved.realize first = solved.realize second := by
+  have lookupSome := MStore.lookupMode_eq_some_of_getElem?_solution_some hget hsol
+  have hlevel' : store.levelOf id ≤ level := hlevel
+  rw [MStore.levelOf_eq_of_getElem? hget] at hlevel'
+  rw [Mode.realize, Mode.realize]
+  apply Ty.Mode.bind_congr
+  intro m hm
+  exact modeProjection_agree firstModels secondModels agree
+    (safe.allocatedMode id solved lookupSome m hm)
+    (le_trans ((safe.leveled id entry (.mode solved) hget hsol).2 m hm) hlevel')
+    (safe.normalizedMode id solved lookupSome m hm)
 
 /-- Models agree at a metavariable whose solution lives at or below `level`,
 given agreement on the unsolved metavariables there. -/
@@ -2114,28 +1833,31 @@ private theorem agree_of_lookup {store : MStore} {first second : Valuation}
     {id level : Nat} {entry : MEntry} (hget : store[id]? = some entry)
     (hlevel : store.levelOf id ≤ level)
     (agree : ∀ m, m < store.length → store.lookup m = none → store.lookupEff m = none →
-      store.levelOf m ≤ level → first m = second m) :
+      store.lookupMode m = none → store.levelOf m ≤ level → first m = second m) :
     first id = second id := by
   cases hsol : entry.solution with
   | none =>
       exact agree id (MStore.lt_of_getElem? hget)
         (MStore.lookup_eq_none_of_getElem?_solution_none hget hsol)
-        (MStore.lookupEff_eq_none_of_getElem?_solution_none hget hsol) hlevel
+        (MStore.lookupEff_eq_none_of_getElem?_solution_none hget hsol)
+        (MStore.lookupMode_eq_none_of_getElem?_solution_none hget hsol) hlevel
   | some sol =>
       cases sol with
       | type solved =>
           have lookupSome := MStore.lookup_eq_some_of_getElem?_solution_some hget hsol
-          have firstEq := firstModels.equation id solved lookupSome
-          have secondEq := secondModels.equation id solved lookupSome
-          have realizeEq := realize_solution_eq safe firstModels secondModels hget hsol hlevel agree
-          rw [firstEq, secondEq, realizeEq]
+          rw [firstModels.equation id solved lookupSome,
+            secondModels.equation id solved lookupSome,
+            realize_solution_eq safe firstModels secondModels hget hsol hlevel agree]
       | effect solved =>
           have lookupSome := MStore.lookupEff_eq_some_of_getElem?_solution_some hget hsol
-          have firstEq := firstModels.equationEff id solved lookupSome
-          have secondEq := secondModels.equationEff id solved lookupSome
-          have realizeEq :=
-            realize_solution_eqEff safe firstModels secondModels hget hsol hlevel agree
-          rw [firstEq, secondEq, realizeEq]
+          rw [firstModels.equationEff id solved lookupSome,
+            secondModels.equationEff id solved lookupSome,
+            realize_solution_eqEff safe firstModels secondModels hget hsol hlevel agree]
+      | mode solved =>
+          have lookupSome := MStore.lookupMode_eq_some_of_getElem?_solution_some hget hsol
+          rw [firstModels.equationMode id solved lookupSome,
+            secondModels.equationMode id solved lookupSome,
+            realize_solution_eqMode safe firstModels secondModels hget hsol hlevel agree]
 
 /-- Anchored metavariables are determined by the older ones: models that
 agree before `start` agree on every metavariable at or below `level`. -/
@@ -2145,24 +1867,14 @@ theorem MStore.Anchored.agree {store : MStore} {first second : Valuation} (safe 
     (agree : Agree start first second) :
     ∀ id < store.length, store.levelOf id ≤ level → first id = second id := by
   have unsolvedAgree : ∀ id, id < store.length → store.lookup id = none →
-      store.lookupEff id = none → store.levelOf id ≤ level → first id = second id := by
-    intro id hid hlookup hlookupEff hlevel
+      store.lookupEff id = none → store.lookupMode id = none → store.levelOf id ≤ level →
+      first id = second id := by
+    intro id hid hlookup hlookupEff hlookupMode hlevel
     by_cases below : id < start
     · exact agree id below
     · obtain ⟨entry, hget⟩ := MStore.getElem?_of_lt hid
-      have hsolNone : entry.solution = none := by
-        cases hsol : entry.solution with
-        | none => rfl
-        | some sol =>
-            cases sol with
-            | type ty =>
-                have hsome := MStore.lookup_eq_some_of_getElem?_solution_some hget hsol
-                rw [hlookup] at hsome
-                simp at hsome
-            | effect e =>
-                have hsome := MStore.lookupEff_eq_some_of_getElem?_solution_some hget hsol
-                rw [hlookupEff] at hsome
-                simp at hsome
+      have hsolNone : entry.solution = none :=
+        MStore.solution_eq_none hget hlookup hlookupEff hlookupMode
       have hsorted := firstModels.sorted id entry hget hsolNone
       have hsorted₂ := secondModels.sorted id entry hget hsolNone
       have hsortOf : store.sortOf id = some entry.sort := by
@@ -2175,58 +1887,72 @@ theorem MStore.Anchored.agree {store : MStore} {first second : Valuation} (safe 
           rw [hsort] at hsorted hsorted₂
           obtain ⟨ty₁, hfirst⟩ := hsorted
           obtain ⟨ty₂, hsecond⟩ := hsorted₂
-          rcases anchored.1 id (by omega) hid hlevel hlookup hsortOf' with
-            ⟨outer, ty, outerLt, outerLookup, idMem⟩ |
-            ⟨outer, e, outerLt, outerLookup, idMem⟩
-          · have hproj : (first outer).tyOf = (second outer).tyOf :=
-              congrArg SSolution.tyOf (agree outer outerLt)
-            rw [firstModels.equation outer ty outerLookup,
-              secondModels.equation outer ty outerLookup] at hproj
-            have hprojId := (Ty.realize_eq_vars hproj).1 id idMem
-            have hty : ty₁ = ty₂ := by
-              change (first id).tyOf = (second id).tyOf at hprojId
-              rw [hfirst, hsecond] at hprojId
-              simpa [SSolution.tyOf] using hprojId
-            rw [hfirst, hsecond, hty]
-          · have hproj : (first outer).effOf = (second outer).effOf :=
-              congrArg SSolution.effOf (agree outer outerLt)
-            rw [firstModels.equationEff outer e outerLookup,
-              secondModels.equationEff outer e outerLookup] at hproj
-            have hprojId := (Eff.realize_eq_vars hproj).1 id idMem
-            have hty : ty₁ = ty₂ := by
-              change (first id).tyOf = (second id).tyOf at hprojId
-              rw [hfirst, hsecond] at hprojId
-              simpa [SSolution.tyOf] using hprojId
-            rw [hfirst, hsecond, hty]
+          have hty : (first id).tyOf = (second id).tyOf := by
+            rcases anchored.1 id (by omega) hid hlevel hlookup hsortOf' with
+              ⟨outer, ty, outerLt, outerLookup, idMem⟩ |
+              ⟨outer, e, outerLt, outerLookup, idMem⟩
+            · have hproj : (first outer).tyOf = (second outer).tyOf :=
+                congrArg SSolution.tyOf (agree outer outerLt)
+              rw [firstModels.equation outer ty outerLookup,
+                secondModels.equation outer ty outerLookup] at hproj
+              exact (Ty.realize_eq_vars hproj).1 id idMem
+            · have hproj : (first outer).effOf = (second outer).effOf :=
+                congrArg SSolution.effOf (agree outer outerLt)
+              rw [firstModels.equationEff outer e outerLookup,
+                secondModels.equationEff outer e outerLookup] at hproj
+              exact (Eff.realize_eq_vars hproj).1 id idMem
+          rw [hfirst, hsecond] at hty ⊢
+          exact congrArg SSolution.type hty
       | effect =>
           have hsortOf' : store.sortOf id = some .effect := by rw [hsortOf, hsort]
           rw [hsort] at hsorted hsorted₂
           obtain ⟨e₁, hfirst⟩ := hsorted
           obtain ⟨e₂, hsecond⟩ := hsorted₂
-          obtain ⟨outer, htype | heff⟩ :=
-            anchored.2 id (by omega) hid hlevel hlookupEff hsortOf'
-          · obtain ⟨ty, outerLt, outerLookup, idMem⟩ := htype
-            have hproj : (first outer).tyOf = (second outer).tyOf :=
-              congrArg SSolution.tyOf (agree outer outerLt)
-            rw [firstModels.equation outer ty outerLookup,
-              secondModels.equation outer ty outerLookup] at hproj
-            have hprojId := (Ty.realize_eq_vars hproj).2 id idMem
-            have he : e₁ = e₂ := by
-              change (first id).effOf = (second id).effOf at hprojId
-              rw [hfirst, hsecond] at hprojId
-              simpa [SSolution.effOf] using hprojId
-            rw [hfirst, hsecond, he]
-          · obtain ⟨e, outerLt, outerLookup, idMem⟩ := heff
-            have hproj : (first outer).effOf = (second outer).effOf :=
-              congrArg SSolution.effOf (agree outer outerLt)
-            rw [firstModels.equationEff outer e outerLookup,
-              secondModels.equationEff outer e outerLookup] at hproj
-            have hprojId := (Eff.realize_eq_vars hproj).2 id idMem
-            have he : e₁ = e₂ := by
-              change (first id).effOf = (second id).effOf at hprojId
-              rw [hfirst, hsecond] at hprojId
-              simpa [SSolution.effOf] using hprojId
-            rw [hfirst, hsecond, he]
+          have he : (first id).effOf = (second id).effOf := by
+            obtain ⟨outer, htype | heff⟩ :=
+              anchored.2.1 id (by omega) hid hlevel hlookupEff hsortOf'
+            · obtain ⟨ty, outerLt, outerLookup, idMem⟩ := htype
+              have hproj : (first outer).tyOf = (second outer).tyOf :=
+                congrArg SSolution.tyOf (agree outer outerLt)
+              rw [firstModels.equation outer ty outerLookup,
+                secondModels.equation outer ty outerLookup] at hproj
+              exact (Ty.realize_eq_vars hproj).2.1 id idMem
+            · obtain ⟨e, outerLt, outerLookup, idMem⟩ := heff
+              have hproj : (first outer).effOf = (second outer).effOf :=
+                congrArg SSolution.effOf (agree outer outerLt)
+              rw [firstModels.equationEff outer e outerLookup,
+                secondModels.equationEff outer e outerLookup] at hproj
+              exact (Eff.realize_eq_vars hproj).2.1 id idMem
+          rw [hfirst, hsecond] at he ⊢
+          exact congrArg SSolution.effect he
+      | mode =>
+          have hsortOf' : store.sortOf id = some .mode := by rw [hsortOf, hsort]
+          rw [hsort] at hsorted hsorted₂
+          obtain ⟨m₁, hfirst⟩ := hsorted
+          obtain ⟨m₂, hsecond⟩ := hsorted₂
+          have hm : (first id).modeOf = (second id).modeOf := by
+            obtain ⟨outer, htype | heff | hmode⟩ :=
+              anchored.2.2 id (by omega) hid hlevel hlookupMode hsortOf'
+            · obtain ⟨ty, outerLt, outerLookup, idMem⟩ := htype
+              have hproj : (first outer).tyOf = (second outer).tyOf :=
+                congrArg SSolution.tyOf (agree outer outerLt)
+              rw [firstModels.equation outer ty outerLookup,
+                secondModels.equation outer ty outerLookup] at hproj
+              exact (Ty.realize_eq_vars hproj).2.2 id idMem
+            · obtain ⟨e, outerLt, outerLookup, idMem⟩ := heff
+              have hproj : (first outer).effOf = (second outer).effOf :=
+                congrArg SSolution.effOf (agree outer outerLt)
+              rw [firstModels.equationEff outer e outerLookup,
+                secondModels.equationEff outer e outerLookup] at hproj
+              exact (Eff.realize_eq_vars hproj).2.2 id idMem
+            · obtain ⟨md, outerLt, outerLookup, idMem⟩ := hmode
+              have hproj : (first outer).modeOf = (second outer).modeOf :=
+                congrArg SSolution.modeOf (agree outer outerLt)
+              rw [firstModels.equationMode outer md outerLookup,
+                secondModels.equationMode outer md outerLookup] at hproj
+              exact Mode.realize_eq_vars hproj id idMem
+          rw [hfirst, hsecond] at hm ⊢
+          exact congrArg SSolution.mode hm
   intro id hid hlevel
   cases hget : store[id]? with
   | none =>
@@ -2239,16 +1965,18 @@ on every metavariable at or below `level`. -/
 theorem MStore.Models.agree_below {store : MStore} {first second : Valuation} (safe : store.Safe)
     (firstModels : store.Models first) (secondModels : store.Models second)
     (agree : ∀ id, store.lookup id = none → store.lookupEff id = none →
-      store.levelOf id ≤ level → first id = second id) :
+      store.lookupMode id = none → store.levelOf id ≤ level → first id = second id) :
     ∀ id, store.levelOf id ≤ level → first id = second id := by
   intro id hlevel
   cases hget : store[id]? with
   | none =>
       have hlookup : store.lookup id = none := by simp [MStore.lookup, hget]
       have hlookupEff : store.lookupEff id = none := by simp [MStore.lookupEff, hget]
-      exact agree id hlookup hlookupEff hlevel
+      have hlookupMode : store.lookupMode id = none := by simp [MStore.lookupMode, hget]
+      exact agree id hlookup hlookupEff hlookupMode hlevel
   | some entry =>
       exact agree_of_lookup safe firstModels secondModels hget hlevel
-        (fun m _ hlookup hlookupEff hlevel => agree m hlookup hlookupEff hlevel)
+        (fun m _ hlookup hlookupEff hlookupMode hlevel =>
+          agree m hlookup hlookupEff hlookupMode hlevel)
 
 end EPL
