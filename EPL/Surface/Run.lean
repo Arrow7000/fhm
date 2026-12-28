@@ -45,10 +45,6 @@ inductive Error where
   /-- The lowered signature of a program with a db does not declare `Db`. Not
   expected to happen. -/
   | noDb
-  /-- Evaluation stopped at a term that is not a value. The theorem that this
-  never happens to a program with a db (`program_no_stale_reads`) is not proved
-  yet, so it is checked. Not expected to happen. -/
-  | stuck
   deriving Repr
 
 /-! ## Doc comments
@@ -293,7 +289,6 @@ def run (source : String) (fuel : Nat := 100000) : Except Error RunResult := do
     | .noDb => .noDb
   if lowering.hasDb then
     let ⟨result, outcome⟩ ← (evaluateProgram lowering.sig lowering.term fuel).mapError located
-    if outcome.value?.any (!Eval.isValue ·) then throw .stuck
     pure { lowering, value := outcome.value?, ty := result.ty, store := outcome.store }
   else
     let ⟨result, outcome⟩ ← (evaluate lowering.sig lowering.term fuel).mapError located
@@ -906,7 +901,7 @@ def Error.span : Error → Option Span
   | .misplacedDoc span => some span
   | .notAffine span _ => some span
   | .noColumn _ span .. => some span
-  | .noDb | .stuck => none
+  | .noDb => none
 
 def _root_.EPL.AffineErrorReason.describe : AffineErrorReason → String
   | .consumedTwice => "this db has already been used up (given to a function that takes it)"
@@ -956,7 +951,6 @@ def Error.message : Error → String
   | .noColumn globals _ tyVars ty column =>
       s!"a `{showInfTy globals tyVars ty}` has no column `{column}`"
   | .noDb => "the program has a db, but its signature does not declare `Db`: this is a bug in EPL"
-  | .stuck => "evaluation got stuck: this is a bug in EPL"
   | .notAffine _ reason => reason.describe
 
 /-- `line:col: message` -/

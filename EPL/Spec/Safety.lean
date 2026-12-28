@@ -7,9 +7,11 @@ import EPL.Spec.OwnedSubst
 # Safety: an owned program never gets stuck
 
 `Config sig k ty store expr` is what holds all along a run: the store is well
-formed, and the program is `Owned` at the current version. Every step keeps it
-(`Config.step`), and it can always step, unless the program is a value
-(`Config.progress`). A read of a stale entity would be stuck, so there is none.
+formed, and the program is `Owned` at the current version. A step keeps it if
+the values in the store are exhaustive too, and then they stay so
+(`Config.step_of_exhaustive`), and the program can always step, unless it is a
+value (`Config.progress`). A read of a stale entity would be stuck, so there is
+none.
 -/
 
 namespace EPL
@@ -495,8 +497,12 @@ private theorem owned_ctor_spine {sig : Signature} {expr : Elab} (value : Eval.V
       exact ⟨ty, [], owned.runtimeTyping, .nil, .nil, fun _ h => (nomatch h)⟩
   | _ => cases head
 
-/-- `Owned.data_value`, for a declaration with constructors. -/
-private theorem data_form {sig : Signature} {expr : Elab} (value : Eval.Value expr) (found : sig.data? type = some decl)
+/-- A value of a data type is a constructor applied to its fields, each owned
+at its field type, for some choice `hidden` of the constructor's own
+variables. (`Db` and `Draft` are declared without constructors, but have
+values.) -/
+theorem Owned.data_value {sig : Signature} {expr : Elab} (value : Eval.Value expr)
+    (found : sig.data? type = some decl)
     (nonempty : decl.ctors ≠ [])
     (owned : Owned sig cur k [] 0 .pure ⟨[], state⟩ expr (Ty.apps (.con type) args) after) :
     ∃ (index : Nat) (ctor : CtorDecl) (hidden : List SemTy) (fields : List Elab),
@@ -543,27 +549,6 @@ private theorem data_form {sig : Signature} {expr : Elab} (value : Eval.Value ex
 
 namespace Owned
 
-/-- A value of a data type is a constructor applied to its fields, each owned
-at its field type, for some choice `hidden` of the constructor's own
-variables. -/
-theorem data_value (value : Eval.Value expr) (found : sig.data? type = some decl)
-    (owned : Owned sig cur k [] 0 .pure ⟨[], state⟩ expr (Ty.apps (.con type) args) after) :
-    ∃ (index : Nat) (ctor : CtorDecl) (hidden : List SemTy) (fields : List Elab),
-      decl.ctors[index]? = some ctor ∧ expr.spine = (.ctor ⟨type, index⟩, fields) ∧
-      hidden.length = ctor.existentials ∧
-      (∀ ty ∈ hidden, ty.WF k ∧ ¬ ty.Affine sig ∧ ty.ModesOk sig) ∧
-      List.Forall₂ (fun field ty => Eval.Value field ∧ ∃ state after,
-        Owned sig cur k [] 0 .pure ⟨[], state⟩ field (ty.instantiate (args ++ hidden) [] [])
-          after) fields ctor.fields ∧
-      (∀ field ∈ fields.dropLast, field.holdsDb = false) := by
-  -- PORT-QUESTION: false for `Db` and `Draft`, which are data declarations without
-  -- constructors but have values. With `sig = [.data boolDecl, .data dbDecl,
-  -- .data anyDbDecl, .data draftDecl]`, `Owned sig 0 1 [] 0 .pure ⟨[], .live⟩
-  -- (.versioned (.db 0)) (Ty.apps (.con 1) [.rigid 0]) ⟨[], .used⟩` holds (`Owned.db`),
-  -- `sig.data? 1 = some dbDecl`, and `dbDecl.ctors = []`. It holds with the extra
-  -- hypothesis `decl.ctors ≠ []` (`data_form`), which is all `Config` needs.
-  sorry
-
 /-- A value of an entity type is a row of it, read at that version. -/
 theorem entity_value {entity : DeclId} (value : Eval.Value expr) (found : sig.entity? entity = some decl)
     (owned : Owned sig cur k [] 0 .pure ⟨[], state⟩ expr (Ty.entity entity version) after) :
@@ -593,17 +578,6 @@ theorem db_value (hasDb : sig.HasDb) (value : Eval.Value expr)
   · cases owned with
     | db _ live _ => exact ⟨rfl, rfl, live⟩
   · simp [Ty.db, Ty.draft] at h
-
-/-- A value of a storable type, at whatever version, is plain data. -/
-theorem storable_value (value : Eval.Value expr) (storable : (ty : SemTy).Storable sig)
-    (owned : Owned sig cur k [] 0 .pure ⟨[], state⟩ expr (ty.instantiate [version] [] [])
-      after) :
-    expr.IsData := by
-  -- PORT-QUESTION: false for an arbitrary `version`: `ty := .bvar 0` is storable, so
-  -- with `version := .arrow (.prim .int) .borrow .pure (.prim .int)` the value
-  -- `.lambda none .borrow (.var 0)` is owned at `ty.instantiate [version] [] []` and is
-  -- not data. It holds with `version = .rigid tag` (`plain_data` below).
-  sorry
 
 end Owned
 
@@ -1118,19 +1092,6 @@ where
       rcases plain_spec fixed isPlain with ⟨_, he⟩ | ⟨d, hdd, ne, _⟩
       · rw [hasDb.2.2] at he; cases he
       · rw [hasDb.2.2] at hdd; cases hdd; exact absurd rfl ne
-/-- Plain data of a storable type at one version has that type at any other,
-once it is retagged. -/
-theorem Expr.IsData.retag_typing {expr : Elab} (data : expr.IsData) {ty : SemTy}
-    (storable : ty.Storable sig) (closed : ty.Scoped 0 1 0 0)
-    (typing : RuntimeTyping sig k [] .pure expr (ty.instantiate [version] [] []))
-    (inScope : tag' < k') :
-    RuntimeTyping sig k' [] .pure (expr.retag tag') (ty.instantiate [.rigid tag'] [] []) := by
-  -- PORT-QUESTION: false for an arbitrary `version`: with `sig = []`, `ty := .bvar 0`,
-  -- `version := .prim .int`, `expr := .lit (.int 0)` all the hypotheses hold, and the
-  -- conclusion is `RuntimeTyping [] k' [] .pure (.lit (.int 0)) (.rigid tag')`, which
-  -- does not. It holds with `version = .rigid tag` (`plain_data`).
-  sorry
-
 /-- Plain data of a type that is not affine is owned, in any state. -/
 theorem Expr.IsData.owned {expr : Elab} (data : expr.IsData) {ty : SemTy}
     (notAffine : ¬ ty.Affine sig)
@@ -2467,7 +2428,7 @@ private theorem retype {sig : Signature} {expr : Elab}
         Th.agree_eff conLow rfl effLow modeLow eff effWF heff,
         Th.agree_held modeLow below, Th.agree_held modeLow middleBelow] at result
       have e1 : consts.map θ'.ty = args₂ := by
-        refine List.ext_getElem (by simp [consts, l1, Th.sch]) fun i h1 h2 => ?_
+        refine List.ext_getElem (by simp [consts, l1]) fun i h1 h2 => ?_
         have hi : i < scheme.arity := by simpa [consts] using h1
         simp only [consts, List.getElem_map, List.getElem_range]
         show (if _ then _ else _) = _
@@ -2475,7 +2436,7 @@ private theorem retype {sig : Signature} {expr : Elab}
           List.getElem?_eq_getElem h2]
         rfl
       have e2 : (effRigidBlock k scheme.effects : List SemEff).map θ'.ef = effects₂ := by
-        refine List.ext_getElem (by simp [effRigidBlock, l2, Th.sch]) fun i h1 h2 => ?_
+        refine List.ext_getElem (by simp [effRigidBlock, l2]) fun i h1 h2 => ?_
         simp only [effRigidBlock, List.getElem_map, List.getElem_range]
         show (if _ then _ else _) = _
         rw [if_neg (Nat.not_lt.mpr (Nat.le_add_right _ _)), show k + i - k = i by omega, List.getD_eq_getElem?_getD,
@@ -2483,7 +2444,7 @@ private theorem retype {sig : Signature} {expr : Elab}
         rfl
       have e3 : (modeRigidBlock (k + scheme.effects) scheme.modes : List SemMode).map θ'.md =
           modes₂ := by
-        refine List.ext_getElem (by simp [modeRigidBlock, l3, Th.sch]) fun i h1 h2 => ?_
+        refine List.ext_getElem (by simp [modeRigidBlock, l3]) fun i h1 h2 => ?_
         simp only [modeRigidBlock, List.getElem_map, List.getElem_range]
         show (if _ then _ else _) = _
         rw [if_neg (Nat.not_lt.mpr (by omega : k ≤ k + scheme.effects + i)),
@@ -3189,7 +3150,6 @@ private theorem column_value {sig : Signature} {store : DbStore SemTy} (wf : sto
           exact ⟨_, List.getElem?_eq_getElem lt',
             by simpa using h.get lt' lt⟩
 
-
 /-! ## Configurations -/
 
 /-- What holds all along a run, at rigid depth `k`: one level per version so
@@ -3205,27 +3165,2342 @@ structure Config (sig : Signature) (k : Nat) (ty : SemTy) (store : DbStore SemTy
   exhaustive : Exhaustive sig expr
   owned : ∃ state after, Owned sig store.current k [] 0 .pure ⟨[], state⟩ expr ty after
 
-/-- A draft of the current version can be applied, and leaves the store well
-formed, with every row that was there. -/
-theorem DbStore.applyDraft_ok {sig : Signature} {store : DbStore SemTy} {draft : Elab}
-    (hasDb : sig.HasDb) (storeWF : store.WF sig) (value : Eval.Value draft)
-    (rows : ∀ entity row, (entity, row) ∈ draft.entityRows → row < store.count entity)
-    (owned : Owned sig cur k [] 0 .pure ⟨[], state⟩ draft (Ty.draft version) after) :
-    ∃ store', store.applyDraft draft = some store' ∧ store'.WF sig ∧
-      store'.current = store.current ∧ store'.fresh = store.fresh ∧
-      ∀ entity, store.count entity ≤ store'.count entity := by
-  sorry
+/-! ### Applying drafts -/
+
+private theorem columnValue_mono {sig : Signature} {store store' : DbStore SemTy} {c : SemTy}
+    {value : Elab} (h : store.ColumnValue sig c value)
+    (count : ∀ e, store.count e ≤ store'.count e) : store'.ColumnValue sig c value :=
+  ⟨h.isData, fun e r m => Nat.lt_of_lt_of_le (h.links e r m) (count e), h.typed⟩
+
+private theorem count_set (store : DbStore SemTy) (entity : DeclId) (row : RowId)
+    (column : ColumnIndex) (value : Elab) (e : DeclId) :
+    (store.set entity row column value).count e = store.count e := by
+  unfold DbStore.count DbStore.set
+  simp only [List.getElem?_modify]
+  cases store.rows[e]? with
+  | none => rfl
+  | some rows =>
+      simp only [Option.map_some, Option.getD_some]
+      split <;> simp [*]
+
+private theorem forall₂_set_right {R : α → β → Prop} {xs : List α} {ys : List β} {i : Nat}
+    {x : α} {y : β} (h : List.Forall₂ R xs ys) (at_ : xs[i]? = some x) (new : R x y) :
+    List.Forall₂ R xs (ys.set i y) := by
+  induction h generalizing i with
+  | nil => exact .nil
+  | cons head rest ih =>
+      cases i with
+      | zero => cases at_; exact .cons new rest
+      | succ i => exact .cons head (ih (by simpa using at_))
+
+private theorem wf_set {sig : Signature} {store : DbStore SemTy} (wf : store.WF sig)
+    {entity : DeclId} {row : RowId} {column : ColumnIndex} {value : Elab} {decl : EntityDecl}
+    (declared : sig.entity? entity = some decl) {c : SemTy} (at_ : decl.columns[column]? = some c)
+    (typed : store.ColumnValue sig c value) : (store.set entity row column value).WF sig := by
+  intro e rows found ne
+  have count : ∀ e, store.count e ≤ (store.set entity row column value).count e :=
+    fun e => le_of_eq (count_set _ _ _ _ _ _).symm
+  simp only [DbStore.set, List.getElem?_modify] at found
+  obtain ⟨old, hold, rfl⟩ := Option.map_eq_some_iff.mp found
+  have neOld : old ≠ [] := by
+    intro h; subst h; simp at ne
+  obtain ⟨d, hd, all⟩ := wf e old hold neOld
+  refine ⟨d, hd, fun items mem => ?_⟩
+  have mono : ∀ items ∈ old, List.Forall₂
+      ((store.set entity row column value).ColumnValue sig) d.columns items := fun items h =>
+    (all items h).imp fun _ _ h => columnValue_mono h count
+  split at mem
+  · rename_i eq
+    subst eq
+    obtain ⟨i, hi⟩ := List.getElem?_of_mem mem
+    rw [List.getElem?_modify] at hi
+    obtain ⟨before, hb, rfl⟩ := Option.map_eq_some_iff.mp hi
+    have memBefore := List.mem_of_getElem? hb
+    split
+    · rw [declared] at hd; cases hd
+      exact forall₂_set_right (mono _ memBefore) at_ (columnValue_mono typed count)
+    · exact mono _ memBefore
+  · exact mono _ mem
+
+private theorem insert_rows (store : DbStore SemTy) (entity : DeclId) (values : List Elab) :
+    ∃ padded : List (List (List Elab)), entity < padded.length ∧
+      (∀ e : Nat, ((padded[e]?).getD []) = ((store.rows[e]?).getD [])) ∧
+      (store.insert entity values).rows = padded.modify entity (· ++ [values]) := by
+  refine ⟨if entity < store.rows.length then store.rows
+    else store.rows ++ List.replicate (entity + 1 - store.rows.length) [], ?_, ?_, rfl⟩
+  · split
+    · assumption
+    · rw [List.length_append, List.length_replicate]
+      exact Nat.lt_of_lt_of_le (Nat.lt_succ_self entity)
+        (by rw [Nat.add_comm]; exact Nat.sub_le_iff_le_add.mp (le_refl _))
+  · intro e
+    split
+    · rfl
+    · by_cases h : e < store.rows.length
+      · rw [List.getElem?_append_left h]
+      · rw [List.getElem?_append_right (Nat.le_of_not_lt h),
+          List.getElem?_eq_none (Nat.le_of_not_lt h), List.getElem?_replicate]
+        split <;> rfl
+
+private theorem count_getD (store : DbStore SemTy) (e : DeclId) :
+    store.count e = ((store.rows[e]?).getD []).length := by
+  unfold DbStore.count
+  cases (store.rows[e]?) <;> rfl
+
+private theorem count_insert (store : DbStore SemTy) (entity : DeclId) (values : List Elab)
+    (e : DeclId) : store.count e ≤ (store.insert entity values).count e := by
+  obtain ⟨padded, lt, same, rows⟩ := insert_rows store entity values
+  rw [count_getD, count_getD, rows, ← same e, List.getElem?_modify]
+  cases padded[e]? with
+  | none => simp
+  | some r =>
+      simp only [Option.map_some, Option.getD_some]
+      split <;> simp
+
+private theorem wf_insert {sig : Signature} {store : DbStore SemTy} (wf : store.WF sig)
+    {entity : DeclId} {values : List Elab} {decl : EntityDecl}
+    (declared : sig.entity? entity = some decl)
+    (typed : List.Forall₂ (store.ColumnValue sig) decl.columns values) :
+    (store.insert entity values).WF sig := by
+  have count := count_insert store entity values
+  have mono : ∀ {cs : List SemTy} {items : List Elab},
+      List.Forall₂ (store.ColumnValue sig) cs items →
+      List.Forall₂ ((store.insert entity values).ColumnValue sig) cs items :=
+    fun h => h.imp fun _ _ h => columnValue_mono h count
+  have old : ∀ e, ((store.rows[e]?).getD []) ≠ [] → ∃ d, sig.entity? e = some d ∧
+      ∀ items ∈ (store.rows[e]?).getD [], List.Forall₂ (store.ColumnValue sig) d.columns items := by
+    intro e ne
+    cases h : store.rows[e]? with
+    | none => simp [h] at ne
+    | some r => exact wf e r h (by simpa [h] using ne)
+  intro e rows found ne
+  obtain ⟨padded, lt, same, eq⟩ := insert_rows store entity values
+  rw [eq, List.getElem?_modify] at found
+  obtain ⟨r, hr, rfl⟩ := Option.map_eq_some_iff.mp found
+  have rOld : r = (store.rows[e]?).getD [] := by rw [← same e, hr]; rfl
+  split
+  · rename_i h
+    subst h
+    refine ⟨decl, declared, fun items mem => ?_⟩
+    rcases List.mem_append.mp mem with mem | mem
+    · rw [rOld] at mem
+      obtain ⟨d, hd, all⟩ := old entity (List.ne_nil_of_mem mem)
+      rw [declared] at hd; cases hd
+      exact mono (all items mem)
+    · rw [List.mem_singleton] at mem; subst mem
+      exact mono typed
+  · rename_i h
+    rw [if_neg h] at ne
+    obtain ⟨d, hd, all⟩ := old e (rOld ▸ ne)
+    exact ⟨d, hd, fun items mem => mono (all items (rOld ▸ mem))⟩
+
+private theorem spine_two {expr : Elab} {head a b : Elab} (spine : expr.spine = (head, [a, b]))
+    (atom : head.spine = (head, [])) :
+    ∃ p v p' v', expr = .app (.app head a p v) b p' v' := by
+  cases expr with
+  | app f b' p' v' =>
+      have h : (f.spine.1, f.spine.2 ++ [b']) = (head, [a] ++ [b]) := spine
+      obtain ⟨h1, hargs⟩ := Prod.mk.injEq .. ▸ h
+      obtain ⟨hf, hb⟩ := List.append_inj' hargs rfl
+      cases hb
+      cases f with
+      | app g a' p v =>
+          have h1' : g.spine.1 = head := h1
+          have hf' : g.spine.2 ++ [a'] = [] ++ [a] := hf
+          obtain ⟨hg, ha⟩ := List.append_inj' hf' rfl
+          cases ha
+          cases g with
+          | app g' x q w =>
+              have : g'.spine.2 ++ [x] = [] := hg
+              simp at this
+          | _ => cases h1'; exact ⟨_, _, _, _, rfl⟩
+      | _ => cases hf
+  | _ => cases spine
+
+private theorem sizeOf_app_left (f a : Elab) (p : SemMode) (v : Via (Expr SemTy)) :
+    sizeOf f < sizeOf (Expr.app f a p v) := by
+  simp only [Expr.app.sizeOf_spec]; omega
+
+private theorem sizeOf_app_right (f a : Elab) (p : SemMode) (v : Via (Expr SemTy)) :
+    sizeOf a < sizeOf (Expr.app f a p v) := by
+  simp only [Expr.app.sizeOf_spec]; omega
+
+private theorem entity_rows_in {sig : Signature} {store : DbStore SemTy} {expr : Elab}
+    {entity : DeclId} (hasDb : sig.HasDb) (value : Eval.Value expr) (rows : RowsIn store expr)
+    (found : (sig.entity? entity).isSome)
+    (typing : RuntimeTyping sig k [] .pure expr (Ty.entity entity version)) :
+    ∃ row tag, expr = .versioned (.entity entity row tag) ∧ version = .rigid tag ∧ tag < k ∧
+      row < store.count entity := by
+  obtain ⟨row, tag, rfl, h, lt⟩ := entity_form value found (fun _ _ => hasDb) typing
+  exact ⟨row, tag, rfl, h, lt, rows _ _ (by simp [Expr.entityRows])⟩
+
+private theorem stored_value {sig : Signature} {store : DbStore SemTy} {value : Elab} {c : SemTy}
+    (hasDb : sig.HasDb) (isValue : Eval.Value value) (rows : RowsIn store value)
+    (closed : c.Scoped 0 1 0 0) (storable : c.Storable sig)
+    (typing : RuntimeTyping sig k [] .pure value (c.instantiate [.rigid tag] [] [])) :
+    store.ColumnValue sig c value := by
+  have good : Plainish sig value := .inr (.inl ⟨isValue, hasDb⟩)
+  obtain ⟨data, re⟩ := plain_data good storable.1 storable.2 typing
+  exact ⟨data, rows, fun k' tag' lt => re closed k' tag' lt⟩
+
+private theorem applyDraft_form {sig : Signature} (hasDb : sig.HasDb) (n : Nat) :
+    ∀ (draft : Elab), sizeOf draft = n → ∀ (store : DbStore SemTy), store.WF sig →
+      Eval.Value draft → RowsIn store draft →
+      RuntimeTyping sig k [] .pure draft (Ty.draft (.rigid tag)) →
+      ∃ store', store.applyDraft draft = some store' ∧ store'.WF sig ∧
+        store'.current = store.current ∧ store'.fresh = store.fresh ∧
+        ∀ entity, store.count entity ≤ store'.count entity := by
+  induction n using Nat.strong_induction_on with
+  | _ n ih =>
+    intro draft size store wf value rows typing
+    have shape : Ty.draft (.rigid tag : SemTy) = Ty.apps (.con 3) [.rigid tag] := rfl
+    have head : ∃ op, draft.spine.1 = .primOp op ∧ op.arity = none := by
+      rcases value_form value typing with ⟨l, _, h⟩ | ⟨d, m, e, c, h⟩ |
+        ⟨ref, args, hidden, decl, ctor, _, hd, hc, h, _⟩ | ⟨e', row, tag', _, h, ent, _⟩ |
+        ⟨tag', _, h, _⟩ | ⟨v, op, _, _, head, ha⟩
+      · rw [shape] at h; cases l <;> exact absurd h Ty.apps_con_ne_prim
+      · rw [shape] at h; exact absurd h Ty.apps_con_ne_arrow
+      · rw [shape] at h
+        obtain ⟨eq, _⟩ := Ty.apps_con_inj h
+        rw [← eq] at hd
+        rw [draft_noCtors hasDb hd] at hc
+        simp at hc
+      · simp only [Ty.entity, Ty.draft, Ty.app.injEq, Ty.con.injEq] at h
+        obtain ⟨rfl, -⟩ := h
+        exact (sig_of_entity ent hasDb.2.2).elim
+      · simp [Ty.db, Ty.draft] at h
+      · exact ⟨op, head, ha⟩
+    obtain ⟨op, head, arity⟩ := head
+    obtain ⟨headTy, domains, h1, h2, h3⟩ := spine_typing typing
+    have values := value_args value
+    have argRows : ∀ a ∈ draft.spine.2, RowsIn store a :=
+      fun a ha e r m => rows e r (spine_rows a ha m)
+    rw [head] at h1
+    cases h1 with
+    | primOp found inst =>
+        obtain ⟨_, ds, rfl, kind⟩ := builder_scheme found arity
+        obtain ⟨args, effects, modes, l1, l2, l3, _, _, _, rfl⟩ := inst
+        obtain ⟨x, rfl⟩ := List.length_eq_one_iff.mp l1
+        cases List.eq_nil_of_length_eq_zero l2
+        cases List.eq_nil_of_length_eq_zero l3
+        simp only [Scheme.inst, instantiate_arrows] at h2
+        obtain ⟨d1, d2, d3⟩ := peel_arrows (by intro d m e c h; cases h) h2
+        have full : domains = ds.map (·.instantiate [x] [] []) ∧ x = .rigid tag := by
+          cases rest : (ds.map (·.instantiate [x] [] [])).drop domains.length with
+          | cons d more => rw [rest] at d3; cases d3
+          | nil =>
+              rw [rest] at d3
+              have len : domains.length = (ds.map (·.instantiate [x] [] [])).length :=
+                Nat.le_antisymm d2 (by simpa using rest)
+              rw [len, List.take_length] at d1
+              refine ⟨d1, ?_⟩
+              change Ty.app (.con 3) (.rigid tag) = Ty.app (.con 3) x at d3
+              exact (Ty.app.injEq .. ▸ d3 : _ ∧ _).2.symm
+        obtain ⟨rfl, rfl⟩ := full
+        rw [List.forall₂_map_right_iff] at h3
+        rcases kind with ⟨entity, column, columnTy, rfl, hcol, rfl⟩ |
+          ⟨entity, decl, rfl, hent, rfl⟩ | ⟨rfl, rfl⟩
+        · -- assign
+          obtain ⟨target, newValue, spineArgs, ht, hv⟩ : ∃ a b, draft.spine.2 = [a, b] ∧
+              RuntimeTyping sig k [] .pure a
+                ((Ty.entity entity (.bvar 0)).instantiate [.rigid tag] [] []) ∧
+              RuntimeTyping sig k [] .pure b (columnTy.instantiate [.rigid tag] [] []) := by
+            cases e : draft.spine.2 with
+            | nil => rw [e] at h3; cases h3
+            | cons a rest =>
+                rw [e] at h3
+                cases h3 with
+                | cons ha h3 =>
+                    cases h3 with
+                    | cons hb h3 => cases h3; exact ⟨_, _, rfl, ha, hb⟩
+          rw [spineArgs] at values argRows
+          have hdecl : ∃ decl, sig.entity? entity = some decl ∧
+              decl.columns[column]? = some columnTy := by
+            unfold Signature.column? at hcol
+            cases hd : sig.entity? entity with
+            | none => simp [hd] at hcol
+            | some d => simp [hd] at hcol; exact ⟨d, rfl, hcol⟩
+          obtain ⟨decl, hdecl, hcolumn⟩ := hdecl
+          obtain ⟨row, tag', rfl, _, _, rowLt⟩ := entity_rows_in (entity := entity)
+            (version := .rigid tag) hasDb (values target (by simp))
+            (argRows target (by simp)) (by rw [hdecl]; rfl) ht
+          obtain ⟨closed, storable, _⟩ :=
+            (Signature.entity?_eq_some hdecl).2 columnTy (List.mem_of_getElem? hcolumn)
+          have typed := stored_value hasDb (values newValue (by simp))
+            (argRows newValue (by simp)) closed storable hv
+          have isSome : (store.column? entity row column).isSome := by
+            have countEq := count_getD store entity
+            cases hrows : store.rows[entity]? with
+            | none =>
+                rw [countEq, hrows] at rowLt
+                simp at rowLt
+            | some table =>
+                rw [hrows, Option.getD_some] at countEq
+                have lt : row < table.length := countEq ▸ rowLt
+                obtain ⟨d, hd, all⟩ := wf entity table hrows (fun h => by simp [h] at lt)
+                rw [hdecl] at hd; cases hd
+                have len := (all _ (List.getElem_mem lt)).length_eq
+                have colLt : column < table[row].length :=
+                  len ▸ (List.getElem?_eq_some_iff.mp hcolumn).1
+                simp [DbStore.column?, hrows, lt, colLt]
+          have full : draft.spine = (.primOp (.db (.assign entity column)),
+              [.versioned (.entity entity row tag'), newValue]) := by
+            rw [← head, ← spineArgs]
+          obtain ⟨p, v, p', v', eq⟩ := spine_two full rfl
+          refine ⟨store.set entity row column newValue, ?_, wf_set wf hdecl hcolumn typed, rfl,
+            rfl, fun e => le_of_eq (count_set _ _ _ _ _ _).symm⟩
+          rw [eq]
+          simp [DbStore.applyDraft, isSome]
+        · -- insert
+          have typed : List.Forall₂ (store.ColumnValue sig) decl.columns draft.spine.2 := by
+            have columns := (Signature.entity?_eq_some hent).2
+            have : ∀ (xs : List Elab) (cs : List SemTy), (∀ a ∈ xs, a ∈ draft.spine.2) →
+                (∀ c ∈ cs, c ∈ decl.columns) →
+                List.Forall₂ (fun a c => RuntimeTyping sig k [] .pure a
+                  (c.instantiate [.rigid tag] [] [])) xs cs →
+                List.Forall₂ (store.ColumnValue sig) cs xs := by
+              intro xs cs sub subc h
+              induction h with
+              | nil => exact .nil
+              | cons hx _ ih =>
+                  obtain ⟨closed, storable, _⟩ := columns _ (subc _ List.mem_cons_self)
+                  exact .cons (stored_value hasDb (values _ (sub _ List.mem_cons_self))
+                      (argRows _ (sub _ List.mem_cons_self)) closed storable hx)
+                    (ih (fun a h => sub a (List.mem_cons_of_mem _ h))
+                      (fun c h => subc c (List.mem_cons_of_mem _ h)))
+            exact this _ _ (fun _ h => h) (fun _ h => h) h3
+          refine ⟨store.insert entity draft.spine.2, ?_, wf_insert wf hent typed, rfl, rfl,
+            count_insert _ _ _⟩
+          have spine : draft.spine = (.primOp (.db (.insert entity)), draft.spine.2) := by
+            rw [← head]
+          unfold DbStore.applyDraft
+          split
+          · simp only [Expr.spine] at spine; cases spine
+          · simp only [Expr.spine] at spine; cases spine
+          · rw [spine]
+        · -- andThen
+          obtain ⟨first, second, spineArgs, hf, hs⟩ : ∃ a b, draft.spine.2 = [a, b] ∧
+              RuntimeTyping sig k [] .pure a (Ty.draft (.rigid tag)) ∧
+              RuntimeTyping sig k [] .pure b (Ty.draft (.rigid tag)) := by
+            cases e : draft.spine.2 with
+            | nil => rw [e] at h3; cases h3
+            | cons a rest =>
+                rw [e] at h3
+                cases h3 with
+                | cons ha h3 =>
+                    cases h3 with
+                    | cons hb h3 => cases h3; exact ⟨_, _, rfl, ha, hb⟩
+          rw [spineArgs] at values argRows
+          have full : draft.spine = (.primOp (.db .andThen), [first, second]) := by
+            rw [← head, ← spineArgs]
+          obtain ⟨p, v, p', v', eq⟩ := spine_two full rfl
+          have s1 : sizeOf first < n := by
+            rw [← size, eq]
+            exact Nat.lt_trans (sizeOf_app_right _ _ _ _) (sizeOf_app_left _ _ _ _)
+          have s2 : sizeOf second < n := by
+            rw [← size, eq]; exact sizeOf_app_right _ _ _ _
+          obtain ⟨store₁, a1, wf1, c1, f1, m1⟩ := ih _ s1 first rfl store wf
+            (values first (by simp)) (argRows first (by simp)) hf
+          obtain ⟨store₂, a2, wf2, c2, f2, m2⟩ := ih _ s2 second rfl store₁ wf1
+            (values second (by simp))
+            (fun e r m => Nat.lt_of_lt_of_le (argRows second (by simp) e r m) (m1 e)) hs
+          refine ⟨store₂, ?_, wf2, c2.trans c1, f2.trans f1, fun e => (m1 e).trans (m2 e)⟩
+          rw [eq]
+          simp [DbStore.applyDraft, a1, a2]
+
+/-! ### A step -/
+
+/-- What a step does to an owned program: it keeps it, using no more up, or
+it is a write, and the program is owned at the new version. -/
+private def Outcome (sig : Signature) (store store' : DbStore SemTy) (k : Nat) (state : DbState)
+    (ty : SemTy) (next : Elab) (after : Held) : Prop :=
+  (store' = store ∧ ∃ after', Owned sig store.current k [] 0 .pure ⟨[], state⟩ next ty after' ∧
+    after'.Le after) ∨
+  (store'.current = store.fresh ∧ store'.fresh = store.fresh + 1 ∧ store'.WF sig ∧
+    (∀ e, store.count e ≤ store'.count e) ∧ state = .live ∧ after = ⟨[], .used⟩ ∧
+    ∀ k₁, k ≤ k₁ → store.fresh < k₁ →
+      Owned sig store'.current k₁ [] 0 .pure ⟨[], .live⟩ next ty ⟨[], .used⟩)
+
+private theorem Outcome.same {sig : Signature} {store : DbStore SemTy} {next : Elab}
+    {after after' : Held}
+    (owned : Owned sig store.current k [] 0 .pure ⟨[], state⟩ next ty after')
+    (le : after'.Le after) : Outcome sig store store k state ty next after :=
+  .inl ⟨rfl, after', owned, le⟩
+
+private theorem free_of {sig : Signature} {expr : Elab} (value : Eval.Value expr)
+    (owned : Owned sig cur k [] 0 .pure ⟨[], state⟩ expr ty after)
+    (notAffine : ¬ ty.Affine sig) : expr.holdsDb = false := by
+  cases h : expr.holdsDb with
+  | false => rfl
+  | true => exact absurd (Owned.value_holds value h owned).2.2 notAffine
+
+private theorem value_anywhere {sig : Signature} {expr : Elab} (value : Eval.Value expr)
+    (owned : Owned sig cur k [] 0 .pure ⟨[], state⟩ expr ty after)
+    (notAffine : ¬ ty.Affine sig) (state' : DbState) :
+    Owned sig cur k [] 0 .pure ⟨[], state'⟩ expr ty ⟨[], state'⟩ :=
+  Owned.value_free value (free_of value owned notAffine) owned cur state'
+
+private theorem waiting_step {store store' : DbStore SemTy} {expr next : Elab}
+    (step : Eval.Step store expr store' next) (waiting : expr.Waiting) : next.Waiting := by
+  obtain ⟨op, operands, arity, spine, ha, lt⟩ := waiting
+  suffices h : ∀ op arity operands, expr.spine = (.primOp op, operands) → op.arity = some arity →
+      operands.length < arity → ∃ operands', next.spine = (.primOp op, operands') ∧
+        operands'.length = operands.length by
+    obtain ⟨ops', h1, h2⟩ := h op arity operands spine ha (by omega)
+    exact ⟨op, ops', arity, h1, ha, by omega⟩
+  clear spine ha lt
+  induction step with
+  | appFunction _ ih =>
+      intro op arity operands spine ha lt
+      simp only [Expr.spine, Prod.mk.injEq] at spine ⊢
+      obtain ⟨h1, rfl⟩ := spine
+      rw [List.length_append] at lt
+      obtain ⟨ops', e1, e2⟩ := ih op arity _ (by rw [← h1]) ha (Nat.lt_of_le_of_lt
+        (Nat.le_add_right _ _) lt)
+      rw [e1]
+      exact ⟨_, ⟨rfl, rfl⟩, by simp [e2]⟩
+  | appArgument _ _ _ =>
+      intro op arity operands spine ha lt
+      simp only [Expr.spine, Prod.mk.injEq] at spine ⊢
+      obtain ⟨h1, rfl⟩ := spine
+      exact ⟨_, ⟨h1, rfl⟩, by simp⟩
+  | beta =>
+      intro op arity operands spine ha lt
+      cases spine
+  | primOp h =>
+      intro op arity operands spine ha lt
+      have two : ∀ {o : PrimOp} {l r : PrimLit} {res : Elab}, o.eval l r = some res →
+          o.arity = some 2 := by
+        intro o l r res h
+        cases o with
+        | db _ => cases l <;> cases r <;> cases h
+        | _ => rfl
+      cases spine
+      rw [two h] at ha
+      cases ha
+      exact absurd lt (by simp [Expr.spine])
+  | field _ _ =>
+      intro op arity operands spine ha lt
+      cases spine
+      exact absurd (ha.symm.trans rfl : some arity = some 1) (by
+        intro h; cases h; exact absurd lt (by simp [Expr.spine]))
+  | id =>
+      intro op arity operands spine ha lt
+      cases spine
+      exact absurd (ha.symm.trans rfl : some arity = some 1) (by
+        intro h; cases h; exact absurd lt (by simp [Expr.spine]))
+  | fold _ _ _ =>
+      intro op arity operands spine ha lt
+      cases spine
+      exact absurd (ha.symm.trans rfl : some arity = some 3) (by
+        intro h; cases h; exact absurd lt (by simp [Expr.spine]))
+  | persist _ _ _ =>
+      intro op arity operands spine ha lt
+      cases spine
+      exact absurd (ha.symm.trans rfl : some arity = some 2) (by
+        intro h; cases h; exact absurd lt (by simp [Expr.spine]))
+  | matchScrutinee | matchCtor | letRhs | letValue | fixUnfold =>
+      intro op arity operands spine ha lt
+      cases spine
+
+private theorem boolDecl_data {sig : Signature} (has : sig.HasBool) :
+    sig.data? 0 = some boolDecl := by
+  unfold Signature.data?
+  rw [has]
+  refine if_pos ⟨?_, ?_, ?_, ?_⟩
+  · intro c hc f hf
+    simp [boolDecl, CtorDecl.plain] at hc
+    subst hc; cases hf
+  all_goals
+    intro
+    try intro c hc
+  all_goals
+    simp_all [boolDecl, CtorDecl.plain]
+
+private theorem owned_bool {sig : Signature} (has : sig.HasBool) (b : Bool) (held : Held) :
+    Owned sig cur k [] 0 .pure held (Eval.boolValue b) Ty.bool held := by
+  have found : sig.ctorScheme ⟨0, if b then 0 else 1⟩ =
+      some (boolDecl.ctorScheme sig 0 (.plain [])) := by
+    unfold Signature.ctorScheme
+    rw [boolDecl_data has]
+    cases b <;> rfl
+  exact .ctor found (Scheme.instanceIn_mono.mpr rfl)
+
+/-- A binary operator on two literals gives an owned value. -/
+private theorem owned_eval {sig : Signature} {op : PrimOp} {left right : PrimLit} {result : Elab}
+    (eval : op.eval left right = some result) {p v p' v'}
+    (typing : RuntimeTyping sig k [] .pure
+      (.app (.app (.primOp op) (.lit left) p v) (.lit right) p' v') ty) (held : Held) :
+    Owned sig cur k [] 0 .pure held result ty held := by
+  cases typing with
+  | app hf hr _ =>
+      cases hf with
+      | app hop hl _ =>
+          cases hop with
+          | primOp found inst =>
+              cases hl
+              cases hr
+              cases op with
+              | db _ => cases left <;> cases right <;> cases eval
+              | intAdd | intSub =>
+                  cases found
+                  cases left <;> cases right <;> cases eval
+                  all_goals
+                    cases Scheme.instanceIn_mono.mp inst
+                    exact .lit
+              | intLt | charLt =>
+                  simp only [PrimOp.scheme] at found
+                  split at found
+                  · rename_i has
+                    cases found
+                    cases left <;> cases right <;> cases eval
+                    all_goals
+                      cases Scheme.instanceIn_mono.mp inst
+                      exact owned_bool has _ _
+                  · cases found
+
+private theorem owned_foldRows {sig : Signature} {entity : DeclId} {f init : Elab} {r : SemTy}
+    (found : (sig.entity? entity).isSome) (lt : cur < k) (notAffine : ¬ r.Affine sig)
+    (hf : Owned sig cur k [] 0 .pure ⟨[], .live⟩ f
+      (.arrow (Ty.entity entity (.rigid cur)) .borrow (.reads (.rigid cur))
+        (.arrow r .borrow (.reads (.rigid cur)) r)) ⟨[], .live⟩)
+    (hinit : Owned sig cur k [] 0 .pure ⟨[], .live⟩ init r ⟨[], .live⟩) (n : Nat) :
+    Owned sig cur k [] 0 .pure ⟨[], .live⟩ (Eval.foldRows entity cur n f init) r
+      ⟨[], .live⟩ := by
+  induction n with
+  | zero => simpa [Eval.foldRows] using hinit
+  | succ n ih =>
+      rw [foldRows_succ']
+      refine .app (.app hf (.entity found lt) (.inr (not_affine_entity found))
+        (.inr (.live rfl lt))) ih (.inr notAffine) (.inr (.live rfl lt))
+
+/-- The body of a called function, ready to be substituted into. -/
+private theorem beta_body {sig : Signature} {paramTy bodyTy : SemTy} {body : Elab} {u : Usage}
+    {bodyEff : SemEff} {bodyAfter : Held}
+    (owned : Owned sig cur k [.mono paramTy] 1 bodyEff ⟨[u], .inside⟩ body bodyTy bodyAfter)
+    (state : DbState)
+    (ready : bodyEff = .pure ∨ (bodyEff = .reads (.rigid cur) ∧ state = .live ∧ cur < k)) :
+    ∃ u', Owned sig cur k [.mono paramTy] 1 .pure ⟨[u], state⟩ body bodyTy ⟨[u'], state⟩ := by
+  obtain ⟨_, h⟩ := Owned.enter (ctx := [.mono paramTy]) owned state ready
+  have len := h.le.1.length_eq
+  obtain ⟨u', eq⟩ := List.length_eq_one_iff.mp len.symm
+  rw [eq] at h
+  exact ⟨u', h⟩
+
+private theorem lambda_ready {sig : Signature} {param : Option SemTy} {mode : SemMode}
+    {body : Elab} {held : Held} {bodyEff : SemEff}
+    (ok : CallOk sig cur k [] 0 .pure held (.lambda param mode body) bodyEff) :
+    bodyEff = .pure ∨ (bodyEff = .reads (.rigid cur) ∧ held.db = .live ∧ cur < k) := by
+  rcases ok with ⟨⟨_, _, _, spine, _⟩, _⟩ | reads
+  · cases spine
+  · cases reads with
+    | pure => exact .inl rfl
+    | caller => exact .inl rfl
+    | var _ lt => exact absurd lt (Nat.not_lt_zero _)
+    | live h lt => exact .inr ⟨rfl, h, lt⟩
+
+private theorem asState_le (u : Usage) : (u.asState .used).Le .used := by
+  have : u.asState .used = .used ∨ u.asState .used = .live := by
+    unfold Usage.asState
+    split
+    · rename_i h; cases h
+    all_goals simp
+  rcases this with h | h <;> rw [h]
+  · exact .inl rfl
+  · exact .inr ⟨rfl, rfl⟩
+
+private theorem nil_le {a b : DbState} (le : a.Le b) : Held.Le ⟨[], a⟩ ⟨[], b⟩ := ⟨.nil, le⟩
+
+private theorem lambda_inv {sig : Signature} {param : Option SemTy} {recorded : SemMode}
+    {body : Elab} {held after : Held} {d r : SemTy} {mode : SemMode} {e : SemEff}
+    (owned : Owned sig cur k [] 0 .pure held (.lambda param recorded body) (.arrow d mode e r)
+      after) :
+    after = held ∧ ∃ bodyAfter, Owned sig cur k [.mono d] 1 e
+      (held.enter.bind (Usage.ofParam sig d mode)) body r bodyAfter := by
+  cases owned with
+  | lambda _ _ _ _ _ h => exact ⟨rfl, _, h⟩
+
+private theorem beta_app {sig : Signature} {store : DbStore SemTy} {param : Option SemTy}
+    {recorded : SemMode} {body argument : Elab} {middle after : Held} {domain resultTy : SemTy}
+    {mode : SemMode} {effect : SemEff} (value : Eval.Value argument) (fresh : store.current < k)
+    (hf : Owned sig store.current k [] 0 .pure ⟨[], state⟩ (.lambda param recorded body)
+      (.arrow domain mode effect resultTy) middle)
+    (ha : Owned sig store.current k [] 0 .pure middle argument domain after)
+    (hmode : mode = .own ∨ ¬ domain.Affine sig)
+    (hcall : CallOk sig store.current k [] 0 .pure after (.lambda param recorded body) effect) :
+    ∃ after', Owned sig store.current k [] 0 .pure ⟨[], state⟩ (body.subst1 argument) resultTy
+      after' ∧ after'.Le after := by
+  obtain ⟨rfl, bodyAfter, hbody⟩ := lambda_inv hf
+  have le := ha.le
+  obtain ⟨eq, stateLe⟩ := held_nil le
+  rw [eq] at ha hcall ⊢
+  have ready := lambda_ready hcall
+  cases holds : argument.holdsDb with
+  | false =>
+      obtain ⟨u', body'⟩ := beta_body hbody state (ready.imp_right fun ⟨e, live, lt⟩ =>
+        ⟨e, db_live_of_le stateLe live, lt⟩)
+      have result := Owned.subst_free (inner := []) (usages := []) (usages' := [])
+        body' ⟨rfl, rfl⟩ value holds (fun k' h t inst => by
+          obtain rfl := Scheme.instanceIn_mono.mp inst
+          exact ⟨_, _, ha.mono_depth h⟩)
+      exact ⟨_, relocals result (Nat.zero_le _) (le_refl 0), nil_le stateLe⟩
+  | true =>
+      obtain ⟨live, used, affine⟩ := Owned.value_holds value holds ha
+      have usedDb := congrArg Held.db used
+      simp only at usedDb
+      rw [usedDb] at ready ⊢
+      have own : mode = .own := hmode.resolve_right fun h => h affine
+      subst own
+      have usage : Usage.ofParam sig domain .own = .affine (.owned false) := by
+        simp [Usage.ofParam, Usage.ofTy, affine]
+      rw [show (Held.bind (Usage.ofParam sig domain .own) (Held.enter ⟨[], state⟩)) =
+        ⟨[.affine (.owned false)], .inside⟩ by rw [usage]; rfl] at hbody
+      obtain ⟨u', body'⟩ := beta_body hbody .used (ready.imp_right fun ⟨_, h, _⟩ => by
+        cases h)
+      have result := Owned.subst_holds (inner := []) (usages := []) (usages' := [])
+        body' ⟨rfl, rfl⟩ (by decide) (fun _ => ⟨_, rfl, by simp⟩) (by simp) value holds
+        (fun k' h t inst => by
+          obtain rfl := Scheme.instanceIn_mono.mp inst
+          have := ha.mono_depth h
+          rwa [live, used] at this)
+      rw [live]
+      exact ⟨_, relocals result (Nat.zero_le _) (le_refl 0), nil_le (asState_le u')⟩
+
+private theorem beta_appLend {sig : Signature} {store : DbStore SemTy} {param : Option SemTy}
+    {recorded : SemMode} {body argument : Elab} {middle after : Held} {version resultTy : SemTy}
+    {effect : SemEff} (fresh : store.current < k)
+    (hf : Owned sig store.current k [] 0 .pure ⟨[], state⟩ (.lambda param recorded body)
+      (.arrow (Ty.db version) .borrow effect resultTy) middle)
+    (hasDb : sig.HasDb) (lends : Lends store.current k [] 0 .pure middle argument version)
+    (hcall : CallOk sig store.current k [] 0 .pure middle (.lambda param recorded body) effect)
+    (le : middle.Le after) :
+    ∃ after', Owned sig store.current k [] 0 .pure ⟨[], state⟩ (body.subst1 argument) resultTy
+      after' ∧ after'.Le after := by
+  obtain ⟨rfl, bodyAfter, hbody⟩ := lambda_inv hf
+  cases lends with
+  | var get => simp at get
+  | inside _ _ h => cases h
+  | live live lt =>
+      have usage : Usage.ofParam sig (Ty.db (.rigid store.current)) .borrow =
+          .affine .borrowed := by
+        simp [Usage.ofParam, hasDb.affine]
+      change state = .live at live
+      have ready := lambda_ready hcall
+      subst live
+      rw [show (Held.bind (Usage.ofParam sig (Ty.db (.rigid store.current)) .borrow)
+        (Held.enter ⟨[], .live⟩)) = ⟨[.affine .borrowed], .inside⟩ by rw [usage]; rfl]
+        at hbody
+      obtain ⟨u', body'⟩ := beta_body hbody .live ready
+      have result := Owned.subst_lent (inner := []) (usages := []) (usages' := [])
+        body' ⟨rfl, rfl⟩ (by decide) (by simp) lt
+      exact ⟨_, relocals result (Nat.zero_le _) (le_refl 0), le⟩
+
+private theorem beta_appAt {sig : Signature} {store : DbStore SemTy} {param : Option SemTy}
+    {recorded : SemMode} {body argument : Elab} {middle after : Held} {version resultTy : SemTy}
+    {level : Nat} {effect : SemEff} (fresh : store.current < k)
+    (hf : Owned sig store.current k [] 0 .pure ⟨[], state⟩ (.lambda param recorded body)
+      (.arrow (Ty.db version) (.rigid level) effect resultTy) middle)
+    (hasDb : sig.HasDb)
+    (passes : PassesOn store.current k [] 0 level middle argument version after)
+    (hcall : CallOk sig store.current k [] 0 .pure after (.lambda param recorded body) effect) :
+    ∃ after', Owned sig store.current k [] 0 .pure ⟨[], state⟩ (body.subst1 argument) resultTy
+      after' ∧ after'.Le after := by
+  obtain ⟨rfl, bodyAfter, hbody⟩ := lambda_inv hf
+  cases passes with
+  | var get lt => exact absurd lt (Nat.not_lt_zero _)
+  | live live lt =>
+      have usage : Usage.ofParam sig (Ty.db (.rigid store.current)) (.rigid level) =
+          .affine (.atMode level false) := by
+        simp [Usage.ofParam, hasDb.affine]
+      change state = .live at live
+      have ready := lambda_ready hcall
+      subst live
+      rw [show (Held.bind (Usage.ofParam sig (Ty.db (.rigid store.current))
+          (.rigid level)) (Held.enter ⟨[], .live⟩)) =
+        ⟨[.affine (.atMode level false)], .inside⟩ by rw [usage]; rfl] at hbody
+      obtain ⟨u', body'⟩ := beta_body hbody .used (ready.imp_right fun ⟨_, h, _⟩ => by
+        cases h)
+      have result := Owned.subst_holds (inner := []) (usages := []) (usages' := [])
+        (value := .versioned (.db store.current))
+        body' ⟨rfl, rfl⟩ (by decide) (fun _ => ⟨_, rfl, by simp⟩) (by simp)
+        .versioned rfl (fun k' h t inst => by
+          obtain rfl := Scheme.instanceIn_mono.mp inst
+          exact .db hasDb rfl (Nat.lt_of_lt_of_le fresh h))
+      exact ⟨_, relocals result (Nat.zero_le _) (le_refl 0), nil_le (asState_le u')⟩
+
+private theorem step_beta {sig : Signature} {store : DbStore SemTy} {param mode body argument}
+    {lent via} (value : Eval.Value argument) (fresh : store.current < k)
+    (owned : Owned sig store.current k [] 0 .pure ⟨[], state⟩
+      (.app (.lambda param mode body) argument lent via) ty after) :
+    ∃ after', Owned sig store.current k [] 0 .pure ⟨[], state⟩ (body.subst1 argument) ty after' ∧
+      after'.Le after := by
+  cases owned with
+  | app hf ha hmode hcall => exact beta_app value fresh hf ha hmode hcall
+  | appLend hf hasDb lends hcall le => exact beta_appLend fresh hf hasDb lends hcall le
+  | appAt hf hasDb passes hcall => exact beta_appAt fresh hf hasDb passes hcall
+
+private theorem lends_live {held : Held} {argument : Elab} {version : SemTy}
+    (lends : Lends cur k [] 0 .pure held argument version) :
+    held.db = .live ∧ argument = .versioned (.db cur) ∧ version = .rigid cur := by
+  cases lends with
+  | var get => simp at get
+  | inside _ _ h => cases h
+  | live live _ => exact ⟨live, rfl, rfl⟩
+
+/-- The type of `fold db`, at the db's version. -/
+private theorem fold_one {sig : Signature} {entity : DeclId} {tag : VersionTag} {p v}
+    (typing : RuntimeTyping sig k [] .pure
+      (.app (.primOp (.db (.fold entity))) (.versioned (.db tag)) p v) σ) :
+    (sig.entity? entity).isSome ∧ ∃ r : SemTy, ¬ r.Affine sig ∧
+      σ = .arrow r .borrow (.reads (.rigid tag))
+        (.arrow (.arrow (Ty.entity entity (.rigid tag)) .borrow (.reads (.rigid tag))
+          (.arrow r .borrow (.reads (.rigid tag)) r)) .borrow (.reads (.rigid tag)) r) := by
+  cases typing with
+  | app h hdb _ =>
+      cases h with
+      | primOp scheme inst =>
+          simp only [PrimOp.scheme] at scheme
+          have hasDb := dbOp_scheme_hasDb scheme
+          simp only [DbOp.scheme, if_pos hasDb] at scheme
+          obtain ⟨d, hd, rfl⟩ := Option.map_eq_some_iff.mp scheme
+          obtain ⟨args, effects, modes, l1, l2, l3, hargs, _, _, eq⟩ := inst
+          obtain ⟨x, r, rfl⟩ := List.length_eq_two.mp l1
+          cases List.eq_nil_of_length_eq_zero l2
+          cases List.eq_nil_of_length_eq_zero l3
+          change Ty.arrow (Ty.app (.con 1) x) .borrow .pure (.arrow r .borrow (.reads x)
+            (.arrow (.arrow (Ty.app (.con entity) x) .borrow (.reads x)
+              (.arrow r .borrow (.reads x) r)) .borrow (.reads x) r)) =
+            Ty.arrow _ _ _ _ at eq
+          rw [Ty.arrow.injEq] at eq
+          obtain ⟨rfl, -, -, rfl⟩ := eq
+          have tagged : x = .rigid tag := by
+            generalize h : (Ty.app (.con 1) x : SemTy) = t at hdb
+            cases hdb with
+            | db _ => simp only [Ty.db, Ty.app.injEq] at h; exact h.2
+          subst tagged
+          exact ⟨by rw [hd]; rfl, r, (hargs r (by simp)).2.1, rfl⟩
+
+private theorem owned_fold {sig : Signature} {entity : DeclId} {init function : Elab}
+    {count : Nat} {p₁ v₁ p₂ v₂ p₃ v₃} (lt : cur < k) (vinit : Eval.Value init)
+    (vfun : Eval.Value function)
+    (owned : Owned sig cur k [] 0 .pure ⟨[], state⟩
+      (.app (.app (.app (.primOp (.db (.fold entity))) (.versioned (.db cur)) p₁ v₁) init p₂ v₂)
+        function p₃ v₃) ty after) :
+    Owned sig cur k [] 0 .pure ⟨[], state⟩ (Eval.foldRows entity cur count function init) ty
+      ⟨[], state⟩ ∧ Held.Le ⟨[], state⟩ after := by
+  refine ⟨?_, owned.le⟩
+  have notWaiting : ¬ (Expr.app (.app (.primOp (.db (.fold entity)))
+      (.versioned (.db cur)) p₁ v₁) init p₂ v₂).Waiting := by
+    rintro ⟨op, operands, arity, spine, ha, short⟩
+    cases spine
+    exact absurd (ha.symm.trans rfl : some arity = some 3)
+      (by intro h; cases h; exact absurd short (by simp [Expr.spine]))
+  -- what the type of `fold db init` says about the rest
+  have shape : ∀ {d m e σ before after}, Owned sig cur k [] 0 .pure before
+      (.app (.app (.primOp (.db (.fold entity))) (.versioned (.db cur)) p₁ v₁) init p₂ v₂)
+      (.arrow d m e σ) after →
+      (sig.entity? entity).isSome ∧ ¬ σ.Affine sig ∧ m = .borrow ∧ e = .reads (.rigid cur) ∧
+        d = .arrow (Ty.entity entity (.rigid cur)) .borrow (.reads (.rigid cur))
+          (.arrow σ .borrow (.reads (.rigid cur)) σ) ∧
+        RuntimeTyping sig k [] .pure init σ := by
+    intro d m e σ before after h
+    cases h.runtimeTyping with
+    | app h1 hi _ =>
+        obtain ⟨found, r, notAffine, eq⟩ := fold_one h1
+        simp only [Ty.arrow.injEq] at eq
+        obtain ⟨rfl, -, -, rfl, rfl, rfl, rfl⟩ := eq
+        exact ⟨found, notAffine, rfl, rfl, rfl, hi⟩
+  cases owned with
+  | appLend hf =>
+      obtain ⟨_, _, _, _, h, _⟩ := shape hf
+      cases h
+  | appAt hf =>
+      obtain ⟨_, _, h, _⟩ := shape hf
+      cases h
+  | app hinner hfun hmode hcall =>
+      obtain ⟨found, notAffine, -, rfl, rfl, _⟩ := shape hinner
+      have reads := hcall.resolve_left fun h => notWaiting h.1
+      have live : after.db = DbState.live := by
+        cases reads with
+        | live h _ => exact h
+        | var _ lt => exact absurd lt (Nat.not_lt_zero _)
+      have eqm := (held_nil hinner.le).1
+      rw [eqm] at hinner hfun
+      have stateLive : state = .live :=
+        db_live_of_le (held_nil hinner.le).2 (db_live_of_le (held_nil hfun.le).2 live)
+      subst stateLive
+      have hfun' := value_anywhere vfun hfun not_affine_arrow .live
+      have hinit : Owned sig cur k [] 0 .pure ⟨[], .live⟩ init ty ⟨[], .live⟩ := by
+        have typingInit : ∃ s a, Owned sig cur k [] 0 .pure ⟨[], s⟩ init ty a := by
+          cases hinner with
+          | appLend hf2 hasDb2 =>
+              cases hf2.runtimeTyping with
+              | app h2 _ _ =>
+                  obtain ⟨_, r, na, eq⟩ := fold_one hf2.runtimeTyping |>.imp_right id
+                  simp only [Ty.arrow.injEq] at eq
+                  exact absurd (eq.1 ▸ hasDb2.affine _ : r.Affine sig) na
+          | appAt hf2 =>
+              obtain ⟨_, r, _, eq⟩ := fold_one hf2.runtimeTyping
+              simp only [Ty.arrow.injEq] at eq
+              cases eq.2.1
+          | app hf2 hi =>
+              obtain ⟨_, r, _, eq⟩ := fold_one hf2.runtimeTyping
+              simp only [Ty.arrow.injEq] at eq
+              obtain ⟨rfl, -, -, -, -, -, -, rfl⟩ := eq
+              have eq2 := (held_nil hf2.le).1
+              rw [eq2] at hi
+              exact ⟨_, _, hi⟩
+        obtain ⟨s, a, h⟩ := typingInit
+        exact value_anywhere vinit h notAffine .live
+      exact owned_foldRows found lt notAffine hfun' hinit count
+
+/-- A substitution that fixes the constants and levels that a type mentions fixes
+the type. -/
+private theorem Th.ty_id {θ : Th} {N k : Nat} (con : ∀ c < N, θ.con c = .con c)
+    (rig : ∀ l < k, θ.rig l = .rigid l) (eff : ∀ l < k, θ.eff l = .rigid l)
+    (mode : ∀ l < k, θ.mode l = .rigid l) {b e m : Nat} :
+    ∀ (t : SemTy), t.Scoped k b e m → tyBound t ≤ N → θ.ty t = t := by
+  intro t
+  refine Ty.rec (motive_1 := fun t => t.Scoped k b e m → tyBound t ≤ N → θ.ty t = t)
+    (motive_2 := fun f => f.Scoped k b e m → effBound f ≤ N → θ.ef f = f)
+    ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ t
+  · intro p _ _; rfl
+  · intro d md f c ihd ihf ihc sc bd
+    simp only [tyBound, Nat.max_le] at bd
+    obtain ⟨s1, s2, s3, s4⟩ := sc
+    have hm : θ.md md = md := by
+      cases md with
+      | borrow | own | bvar _ => rfl
+      | rigid l => exact mode l s2
+      | var v => exact v.elim
+    rw [Th.ty, ihd s1 bd.1, ihf s3 bd.2.1, ihc s4 bd.2.2, hm]
+  · intro c _ bd
+    exact con c (by simpa [tyBound] using bd)
+  · intro x y ihx ihy sc bd
+    simp only [tyBound, Nat.max_le] at bd
+    rw [Th.ty, ihx sc.1 bd.1, ihy sc.2 bd.2]
+  · intro i _ _; rfl
+  · intro l sc _; exact rig l sc
+  · intro v; exact v.elim
+  · intro _ _; rfl
+  · intro v ih sc bd
+    rw [Th.ef, ih sc bd]
+  · intro i _ _; rfl
+  · intro l sc _; exact eff l sc
+  · intro v; exact v.elim
+
+/-- Every instance of a scheme comes from one instance, with constants that
+nothing declares for the type variables: a closed term that is owned at that one
+is owned at all of them. -/
+private theorem all_instances {sig : Signature} {scheme : Scheme Empty} {rhs : Elab}
+    (wf : scheme.WF k) (lt : cur < k) (tags : ∀ t ∈ Expr.tags rhs, t < k) :
+    ∃ K src, k ≤ K ∧ scheme.InstanceIn sig K src ∧
+      ∀ (state : DbState) (middle : Held), middle.usages = [] →
+      (Owned sig cur K [] 0 .pure ⟨[], state⟩ rhs src middle →
+        ∀ k', k ≤ k' → ∀ ty, scheme.InstanceIn sig k' ty →
+          Owned sig cur k' [] 0 .pure ⟨[], state⟩ rhs ty middle) := by
+  let N := sig.length + 4 + sigBound sig + tyBound scheme.body
+  let consts : List SemTy := (List.range scheme.arity).map fun i => .con (N + i)
+  have undeclared : ∀ c, N ≤ c → ¬ (Ty.con c : SemTy).Affine sig := by
+    intro c h
+    have : sig.length ≤ c := by omega
+    simp [Ty.Affine, Ty.head?, Signature.isAffine, List.getElem?_eq_none this]
+  refine ⟨k + scheme.effects + scheme.modes,
+    scheme.inst consts (effRigidBlock k scheme.effects)
+      (modeRigidBlock (k + scheme.effects) scheme.modes), by omega, ?_, ?_⟩
+  · refine ⟨_, _, _, by simp [consts], by simp [effRigidBlock], by simp [modeRigidBlock],
+      ?_, ?_, ?_, rfl⟩
+    · intro a h
+      obtain ⟨i, _, rfl⟩ := List.mem_map.mp h
+      exact ⟨trivial, undeclared _ (Nat.le_add_right _ _), trivial⟩
+    · intro f h
+      obtain ⟨i, hi, rfl⟩ := List.mem_map.mp h
+      rw [List.mem_range] at hi
+      show k + i < k + scheme.effects + scheme.modes
+      omega
+    · intro f h
+      obtain ⟨i, hi, rfl⟩ := List.mem_map.mp h
+      rw [List.mem_range] at hi
+      show k + scheme.effects + i < k + scheme.effects + scheme.modes
+      omega
+  · intro state middle usages source k' le target inst
+    obtain ⟨args, effects, modes, l1, l2, l3, ha, he, hm, rfl⟩ := inst
+    let θ : Th :=
+      { con := fun c => if N ≤ c ∧ c < N + scheme.arity then args.getD (c - N) (.con c) else .con c
+        rig := fun l => if l < k then .rigid l else .rigid cur
+        eff := fun l => if l < k then .rigid l else effects.getD (l - k) .pure
+        mode := fun l => if l < k then .rigid l else modes.getD (l - k - scheme.effects) .borrow }
+    have conLow : ∀ c < N, θ.con c = .con c := fun c h => if_neg (by omega)
+    have good : θ.Good sig k cur k' N (N + scheme.arity) := by
+      refine
+        { low := fun c h => if_neg (show ¬ (N ≤ c ∧ c < N + scheme.arity) by omega), con := ?_, rig := fun _ => rfl, eff := ?_,
+          mode := ?_, curLt := lt, le := le, sigLe := by omega, four := by omega,
+          bound := by omega, order := by omega }
+      · intro c hc
+        show (Ty.WF k' (if _ then _ else _)) ∧ ¬ (Ty.Affine sig (if _ then _ else _)) ∧
+          Ty.ModesOk sig (if _ then _ else _)
+        by_cases h : N ≤ c ∧ c < N + scheme.arity
+        · rw [if_pos h, List.getD_eq_getElem?_getD,
+            List.getElem?_eq_getElem (show c - N < args.length by rw [l1]; omega)]
+          exact ha _ (List.getElem_mem _)
+        · rw [if_neg h]; exact ⟨trivial, undeclared c hc, trivial⟩
+      · intro l
+        show Eff.Scoped k' 0 0 0 (if _ then _ else _)
+        split
+        · exact Nat.lt_of_lt_of_le (by assumption) le
+        · rw [List.getD_eq_getElem?_getD]
+          cases h : effects[l - k]? with
+          | none => trivial
+          | some f => exact he f (List.mem_of_getElem? h)
+      · intro l
+        show Mode.Scoped k' 0 (if _ then _ else _)
+        split
+        · exact Nat.lt_of_lt_of_le (by assumption) le
+        · rw [List.getD_eq_getElem?_getD]
+          cases h : modes[l - k - scheme.effects]? with
+          | none => trivial
+          | some f => exact hm f (List.mem_of_getElem? h)
+    have result := retype source θ k k' N _ good tags (fun _ h => nomatch h) trivial
+      (fun _ h => nomatch h)
+    have held : θ.held middle = middle := by
+      cases middle
+      cases usages
+      rfl
+    rw [held] at result
+    have e1 : consts.map θ.ty = args := by
+      refine List.ext_getElem (by simp [consts]; exact l1.symm) fun i h1 h2 => ?_
+      have hi : i < scheme.arity := by simpa [consts] using h1
+      simp only [consts, List.getElem_map, List.getElem_range]
+      show (if _ then _ else _) = _
+      rw [if_pos ⟨Nat.le_add_right _ _, Nat.add_lt_add_left hi _⟩,
+        show N + i - N = i by omega, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem h2]
+      rfl
+    have e2 : (effRigidBlock k scheme.effects : List SemEff).map θ.ef = effects := by
+      refine List.ext_getElem (by simp [effRigidBlock]; exact l2.symm) fun i h1 h2 => ?_
+      simp only [effRigidBlock, List.getElem_map, List.getElem_range]
+      show (if _ then _ else _) = _
+      rw [if_neg (Nat.not_lt.mpr (Nat.le_add_right _ _)), show k + i - k = i by omega,
+        List.getD_eq_getElem?_getD, List.getElem?_eq_getElem h2]
+      rfl
+    have e3 : (modeRigidBlock (k + scheme.effects) scheme.modes : List SemMode).map θ.md =
+        modes := by
+      refine List.ext_getElem (by simp [modeRigidBlock]; exact l3.symm) fun i h1 h2 => ?_
+      simp only [modeRigidBlock, List.getElem_map, List.getElem_range]
+      show (if _ then _ else _) = _
+      rw [if_neg (Nat.not_lt.mpr (by omega : k ≤ k + scheme.effects + i)),
+        show k + scheme.effects + i - k - scheme.effects = i by omega,
+        List.getD_eq_getElem?_getD, List.getElem?_eq_getElem h2]
+      rfl
+    have e4 : θ.ty (scheme.inst consts (effRigidBlock k scheme.effects)
+          (modeRigidBlock (k + scheme.effects) scheme.modes)) = scheme.inst args effects modes := by
+      unfold Scheme.inst
+      rw [Th.instantiate good, e1, e2, e3,
+        Th.ty_id conLow (fun l h => if_pos h) (fun l h => if_pos h) (fun l h => if_pos h)
+          scheme.body wf (by omega)]
+    rwa [e4] at result
+
+private theorem persist_one {sig : Signature} {draft : Elab} {p v}
+    (typing : RuntimeTyping sig k [] .pure (.app (.primOp (.db .persist)) draft p v)
+      (.arrow d m e σ)) :
+    sig.HasDb ∧ ∃ x : SemTy, d = Ty.db x ∧ m = .own ∧ σ = .anyDb ∧
+      RuntimeTyping sig k [] .pure draft (Ty.draft x) := by
+  cases typing with
+  | app h hd _ =>
+      cases h with
+      | primOp scheme inst =>
+          simp only [PrimOp.scheme] at scheme
+          have hasDb := dbOp_scheme_hasDb scheme
+          simp only [DbOp.scheme, if_pos hasDb] at scheme
+          cases scheme
+          obtain ⟨args, effects, modes, l1, l2, l3, _, _, _, eq⟩ := inst
+          obtain ⟨x, rfl⟩ := List.length_eq_one_iff.mp l1
+          cases List.eq_nil_of_length_eq_zero l2
+          cases List.eq_nil_of_length_eq_zero l3
+          change Ty.arrow (Ty.app (.con 3) x) .borrow .pure
+            (.arrow (Ty.app (.con 1) x) .own .pure (.con 2)) = Ty.arrow _ _ _ _ at eq
+          rw [Ty.arrow.injEq] at eq
+          obtain ⟨rfl, -, -, eq⟩ := eq
+          rw [Ty.arrow.injEq] at eq
+          obtain ⟨rfl, rfl, -, rfl⟩ := eq
+          exact ⟨hasDb, x, rfl, rfl, rfl, hd⟩
+
+private theorem anyDb_ctor {sig : Signature} (hasDb : sig.HasDb) {tag : Nat} (lt : tag < k) :
+    Owned sig cur k [] 0 .pure held (.ctor ⟨2, 0⟩) (.arrow (Ty.db (.rigid tag)) .own .pure .anyDb)
+      held := by
+  have data : sig.data? 2 = some anyDbDecl := by
+    unfold Signature.data?
+    rw [hasDb.2.1]
+    refine if_pos ⟨?_, ?_, ?_, ?_⟩
+    · intro c hc f hf
+      simp only [anyDbDecl, List.mem_singleton] at hc
+      subst hc
+      simp only [List.mem_singleton] at hf
+      subst hf
+      exact ⟨trivial, show 0 < 1 by omega⟩
+    · intro h; cases h
+    · intro c hc f hf
+      simp only [anyDbDecl, List.mem_singleton] at hc
+      subst hc
+      cases hf
+    · intro c hc f hf
+      simp only [anyDbDecl, List.mem_singleton] at hc
+      subst hc
+      simp only [List.mem_singleton] at hf
+      subst hf
+      exact ⟨trivial, trivial⟩
+  have found : sig.ctorScheme ⟨2, 0⟩ =
+      some (anyDbDecl.ctorScheme sig 2 ⟨1, [Ty.db (.bvar 0)]⟩) := by
+    unfold Signature.ctorScheme
+    rw [data]
+    rfl
+  refine .ctor found ⟨[.rigid tag], [], [], rfl, rfl, rfl, ?_, fun _ h => (nomatch h),
+    fun _ h => (nomatch h), ?_⟩
+  · intro a h
+    rw [List.mem_singleton] at h; subst h
+    exact ⟨lt, by simp [Ty.Affine, Ty.head?], trivial⟩
+  · have own : Ty.fieldMode sig (Ty.db (.bvar 0) : SemTy) = .own := if_pos (hasDb.affine _)
+    simp only [DataDecl.ctorScheme, anyDbDecl, List.foldr, own]
+    rfl
+
+private theorem step_persist {sig : Signature} {store store' : DbStore SemTy} {draft : Elab}
+    {p v p' v'} (wf : store.WF sig) (value : Eval.Value draft) (rows : RowsIn store draft)
+    (persisted : store.persist draft = some store')
+    (owned : Owned sig store.current k [] 0 .pure ⟨[], state⟩
+      (.app (.app (.primOp (.db .persist)) draft p v) (.versioned (.db store.current)) p' v')
+      ty after) :
+    Outcome sig store store' k state ty
+      (.app (.ctor ⟨2, 0⟩) (.versioned (.db store.fresh)) .own .pure) after := by
+  cases owned with
+  | appLend hf =>
+      obtain ⟨_, x, _, h, _⟩ := persist_one hf.runtimeTyping
+      cases h
+  | appAt hf =>
+      obtain ⟨_, x, _, h, _⟩ := persist_one hf.runtimeTyping
+      cases h
+  | app hf ha _ _ =>
+      obtain ⟨hasDb, x, rfl, _, rfl, typed⟩ := persist_one hf.runtimeTyping
+      have eq := (held_nil hf.le).1
+      have stateLe := (held_nil hf.le).2
+      rw [eq] at hf ha
+      have facts : x = .rigid store.current ∧ state = .live ∧ after = ⟨[], .used⟩ := by
+        generalize h : Ty.db x = t at ha
+        cases ha with
+        | db _ live _ =>
+            simp only [Ty.db, Ty.app.injEq] at h
+            exact ⟨h.2, db_live_of_le stateLe live, rfl⟩
+      obtain ⟨rfl, stateLive, final⟩ := facts
+      obtain ⟨store₁, applied, wf₁, _, _, count⟩ := applyDraft_form hasDb _ draft rfl store wf
+        value rows typed
+      simp only [DbStore.persist, applied] at persisted
+      cases persisted
+      refine .inr ⟨rfl, rfl, ?_, count, stateLive, final, fun k₁ _ lt => ?_⟩
+      · intro e table h ne
+        obtain ⟨d, hd, all⟩ := wf₁ e table h ne
+        exact ⟨d, hd, fun items mem =>
+          (all items mem).imp fun _ _ h => ⟨h.isData, h.links, h.typed⟩⟩
+      · exact .app (anyDb_ctor hasDb lt) (.db hasDb rfl lt) (.inl rfl) (.inr .pure)
+
+private theorem step_letValue {sig : Signature} {store : DbStore SemTy} {rhs body : Elab} {ann}
+    (value : Eval.Value rhs)
+    (owned : Owned sig store.current k [] 0 .pure ⟨[], state⟩ (.letIn ann rhs body) ty after) :
+    ∃ after', Owned sig store.current k [] 0 .pure ⟨[], state⟩ (body.subst1 rhs) ty after' ∧
+      after'.Le after := by
+  have outer := (held_nil owned.le).1
+  cases owned with
+  | letIn wf hrhs hbody =>
+      rename_i middle scheme bound
+      obtain ⟨t₀, inst₀⟩ := Scheme.InstanceIn.exists sig k scheme
+      have h₀ := hrhs k (le_refl _) t₀ inst₀
+      have eq := (held_nil h₀.le).1
+      have stateLe := (held_nil h₀.le).2
+      rw [eq] at hrhs hbody h₀
+      cases holds : rhs.holdsDb with
+      | false =>
+          have low : Held.Le ⟨[Usage.ofTy sig scheme.body], state⟩
+              (Held.bind (Usage.ofTy sig scheme.body) ⟨[], middle.db⟩) :=
+            ⟨usages_le_refl _, stateLe⟩
+          obtain ⟨body', le⟩ := hbody.lower low
+          have len := body'.le.1.length_eq
+          obtain ⟨u', hu⟩ := List.length_eq_one_iff.mp len.symm
+          have shape : Held.carry (Held.bind (Usage.ofTy sig scheme.body) ⟨[], middle.db⟩)
+              (Held.bind bound after) ⟨[Usage.ofTy sig scheme.body], state⟩ =
+              ⟨[u'], (Held.carry (Held.bind (Usage.ofTy sig scheme.body) ⟨[], middle.db⟩)
+                (Held.bind bound after) ⟨[Usage.ofTy sig scheme.body], state⟩).db⟩ := by
+            rw [← hu]
+          rw [shape] at body' le
+          have result := Owned.subst_free (inner := []) (usages := []) (usages' := [])
+            body' ⟨rfl, rfl⟩ value holds (fun k' h t inst =>
+              ⟨_, _, hrhs k' h t inst⟩)
+          refine ⟨_, relocals result (Nat.zero_le _) (le_refl 0), ?_⟩
+          have usages : after.usages = [] := congrArg Held.usages outer
+          exact ⟨by simp only [usages]; exact .nil, le.2⟩
+      | true =>
+          obtain ⟨live, used, affine⟩ := Owned.value_holds value holds h₀
+          have usedDb := congrArg Held.db used
+          simp only at usedDb
+          have affine' : scheme.body.Affine sig := inst₀.affine_iff.mp affine
+          have usage : Usage.ofTy sig scheme.body = .affine (.owned false) := if_pos affine'
+          rw [usage, usedDb] at hbody
+          have final : after.db = .used := used_le hbody.le.2
+          have shape : Held.bind bound after = ⟨[bound], after.db⟩ := by
+            simp only [Held.bind, show after.usages = [] from congrArg Held.usages outer]
+          rw [shape] at hbody
+          have result := Owned.subst_holds (inner := []) (usages := []) (usages' := [])
+            hbody ⟨rfl, rfl⟩ (show DbState.used ≠ .live by decide)
+            (fun _ => ⟨_, rfl, by simp⟩) (fun h => nomatch h) value holds
+            (fun k' h t inst => by
+              have o := hrhs k' h t inst
+              obtain ⟨_, used', _⟩ := Owned.value_holds value holds o
+              rw [live, used'] at o
+              exact o)
+          rw [live]
+          refine ⟨_, relocals result (Nat.zero_le _) (le_refl 0), ?_⟩
+          have usages : after.usages = [] := congrArg Held.usages outer
+          refine ⟨by simp only [usages]; exact .nil, ?_⟩
+          rw [final]
+          exact asState_le _
+
+private theorem owned_fix {sig : Signature} {self : Option SemTy} {body : Elab}
+    (owned : Owned sig cur k [] 0 .pure ⟨[], state⟩ (.fix self body) ty after) :
+    ∃ after', Owned sig cur k [] 0 .pure ⟨[], state⟩ (body.subst1 (.fix self body)) ty after' ∧
+      after'.Le after := by
+  have outer := owned.le
+  cases owned with
+  | fix wf ok notAffine hbody =>
+      obtain ⟨_, running⟩ := Owned.enter (ctx := [.mono ty]) hbody state (.inl rfl)
+      have closed : ∀ k', k ≤ k' → ∀ s, Owned sig cur k' [] 0 .pure ⟨[], s⟩ (.fix self body) ty
+          ⟨[], s⟩ := fun k' h s => (Owned.fix (cur := cur) (k := k) (locals := 0) (eff := .pure)
+            (held := ⟨[], s⟩) wf ok notAffine hbody).mono_depth h
+      have len := running.le.1.length_eq
+      have result := subst_closed running [] ty (.fix self body) rfl rfl notAffine closed
+      refine ⟨_, relocals result (Nat.zero_le _) (le_refl 0), ?_⟩
+      exact held_le_refl _
+
+private theorem findBranch_some {ref : CtorRef} {branches : List (Pattern × Elab)} {body : Elab}
+    (found : Expr.findBranch ref branches = some body) :
+    ∃ (i : Nat) (pattern : Pattern), branches[i]? = some (pattern, body) ∧ pattern.ctor = ref := by
+  unfold Expr.findBranch at found
+  obtain ⟨⟨p, b⟩, h, rfl⟩ := Option.map_eq_some_iff.mp found
+  obtain ⟨i, hi⟩ := List.getElem?_of_mem (List.mem_of_find?_eq_some h)
+  exact ⟨i, p, hi, by simpa using List.find?_some h⟩
+
+/-- The fields of a matched value that hold no db are substituted first. -/
+private theorem substMany_free {sig : Signature} {locals : Nat} {T : SemTy} {state state' : DbState}
+    (fields : List Elab) (tys : List SemTy) (base : Ctx Empty) (bu : List Usage)
+    (tail : List Elab) (blen : bu.length = base.length) (tlen : tail.length = base.length)
+    (values : List.Forall₂ (fun f t => Eval.Value f ∧ f.holdsDb = false ∧
+      ∀ k', k ≤ k' → ∃ s a, Owned sig cur k' [] 0 .pure ⟨[], s⟩ f t a) fields tys)
+    (body : Elab) {us' : List Usage}
+    (owned : Owned sig cur k (base ++ (tys.map Scheme.mono).reverse) locals .pure
+      ⟨bu ++ (tys.map (Usage.ofTy sig)).reverse, state⟩ body T ⟨us', state'⟩) :
+    ∃ body' bu', body.substMany (fields ++ tail) = body'.substMany tail ∧
+      Owned sig cur k base locals .pure ⟨bu, state⟩ body' T ⟨bu', state'⟩ := by
+  induction values generalizing body us' with
+  | nil => exact ⟨body, us', rfl, by simpa using owned⟩
+  | @cons f t fs ts h rest ih =>
+      obtain ⟨value, holds, typed⟩ := h
+      have lengths := rest.length_eq
+      have len := owned.le.1.length_eq
+      have eq1 : base ++ ((t :: ts).map Scheme.mono).reverse =
+          (base ++ (ts.map Scheme.mono).reverse) ++ [.mono t] := by simp
+      have eq2 : bu ++ ((t :: ts).map (Usage.ofTy sig)).reverse =
+          (bu ++ (ts.map (Usage.ofTy sig)).reverse) ++ [Usage.ofTy sig t] := by simp
+      rw [eq1, eq2] at owned
+      rw [eq2] at len
+      have ne : us' ≠ [] := by
+        intro h; subst h; simp at len
+      obtain ⟨front, last, rfl⟩ : ∃ front last, us' = front ++ [last] :=
+        ⟨_, _, (List.dropLast_append_getLast ne).symm⟩
+      have result := Owned.subst_free (inner := base ++ (ts.map Scheme.mono).reverse)
+        (usages := bu ++ (ts.map (Usage.ofTy sig)).reverse) (usages' := front) owned
+        ⟨by simp [blen], by
+          simp only [List.length_append, List.length_singleton, List.length_reverse,
+            List.length_map] at len ⊢
+          omega⟩ value holds (fun k' h ty inst => by
+            obtain rfl := Scheme.instanceIn_mono.mp inst
+            exact typed k' h)
+      obtain ⟨body', bu', e, o⟩ := ih _ result
+      refine ⟨body', bu', ?_, o⟩
+      have index : (base ++ (ts.map Scheme.mono).reverse).length = (fs ++ tail).length := by
+        simp [lengths, tlen, Nat.add_comm]
+      rw [index] at e
+      exact e
+
+private theorem step_matchCtor {sig : Signature} {store : DbStore SemTy} {scrutinee body : Elab}
+    {branches : List (Pattern × Elab)} {ref : CtorRef} {fields : List Elab}
+    (value : Eval.Value scrutinee) (spine : scrutinee.spine = (.ctor ref, fields))
+    (branch : Expr.findBranch ref branches = some body)
+    (owned : Owned sig store.current k [] 0 .pure ⟨[], state⟩ (.match scrutinee branches) ty
+      after) :
+    ∃ after', Owned sig store.current k [] 0 .pure ⟨[], state⟩ (body.substMany fields) ty after' ∧
+      after'.Le after := by
+  have outer := owned.le
+  cases owned with
+  | «match» hs found len notAffine ne pats binders hbranches drops =>
+      rename_i type args middle decl branchAfter
+      obtain ⟨i, pattern, get, patternRef⟩ := findBranch_some branch
+      have mem := (pats pattern (List.mem_map.mpr ⟨_, List.mem_of_getElem? get, rfl⟩))
+      have nonempty : decl.ctors ≠ [] := by
+        intro h; rw [h] at mem; exact Nat.not_lt_zero _ mem.2
+      have eq := (held_nil hs.le).1
+      have stateLe := (held_nil hs.le).2
+      rw [eq] at hs
+      obtain ⟨index, ctor, hidden, fields', getCtor, spine', hl, ok, values, dropLast⟩ :=
+        Owned.data_value value found nonempty hs
+      rw [spine] at spine'
+      simp only [Prod.mk.injEq, Expr.ctor.injEq] at spine'
+      obtain ⟨refEq, rfl⟩ := spine'
+      have getCtor' : decl.ctors[pattern.ctor.index]? = some ctor := by
+        rw [patternRef, refEq]; exact getCtor
+      have branchOwned := hbranches i pattern body ctor get getCtor' k (le_refl _) hidden hl ok
+      have drop := drops i pattern body ctor get getCtor'
+      rw [List.append_nil, Nat.zero_add] at branchOwned
+      have argsFree : ∀ a ∈ args ++ hidden, ¬ a.Affine sig := fun a h =>
+        (List.mem_append.mp h).elim (notAffine a) fun h => (ok a h).2.1
+      let tys := ctor.fields.map (·.instantiate (args ++ hidden) [] [])
+      have ctxEq : ctor.fieldCtx args hidden = (tys.map Scheme.mono).reverse := by
+        simp [CtorDecl.fieldCtx, tys, Function.comp_def]
+      have usagesEq : ctor.fieldUsages sig = (tys.map (Usage.ofTy sig)).reverse := by
+        simp only [CtorDecl.fieldUsages, tys, List.map_map]
+        exact congrArg List.reverse (List.map_congr_left fun f _ =>
+          (Usage.ofTy_instantiate argsFree).symm)
+      have ctxLen : (ctor.fieldCtx args hidden).length = ctor.fields.length := by
+        simp [CtorDecl.fieldCtx]
+      have values' : List.Forall₂ (fun f t => Eval.Value f ∧ ∃ s a,
+          Owned sig store.current k [] 0 .pure ⟨[], s⟩ f t a) fields tys := by
+        simp only [tys]
+        rw [List.forall₂_map_right_iff]
+        exact values
+      have middleUsages : middle.usages = [] := congrArg Held.usages eq
+      have startEq : middle.bindAll (ctor.fieldUsages sig) =
+          ⟨ctor.fieldUsages sig, middle.db⟩ := by
+        simp [Held.bindAll, middleUsages]
+      rw [startEq, ctxEq, usagesEq] at branchOwned
+      have afterUsages : after.usages = [] := congrArg Held.usages (held_nil outer).1
+      cases holds : scrutinee.holdsDb with
+      | false =>
+          have allFree : ∀ f ∈ fields, f.holdsDb = false := by
+            have := holds_args (ref := ref) (by rw [spine]) holds
+            rwa [spine] at this
+          have low : Held.Le ⟨(tys.map (Usage.ofTy sig)).reverse, state⟩
+              ⟨(tys.map (Usage.ofTy sig)).reverse, middle.db⟩ := ⟨usages_le_refl _, stateLe⟩
+          obtain ⟨lowered, loweredLe⟩ := branchOwned.lower low
+          have free : List.Forall₂ (fun f t => Eval.Value f ∧ f.holdsDb = false ∧
+              ∀ k', k ≤ k' → ∃ s a, Owned sig store.current k' [] 0 .pure ⟨[], s⟩ f t a)
+              fields tys := by
+            have : ∀ {xs : List Elab} {ys : List SemTy},
+                List.Forall₂ (fun f t => Eval.Value f ∧ ∃ s a,
+                  Owned sig store.current k [] 0 .pure ⟨[], s⟩ f t a) xs ys →
+                (∀ f ∈ xs, f.holdsDb = false) →
+                List.Forall₂ (fun f t => Eval.Value f ∧ f.holdsDb = false ∧
+                  ∀ k', k ≤ k' → ∃ s a, Owned sig store.current k' [] 0 .pure ⟨[], s⟩ f t a)
+                  xs ys := by
+              intro xs ys h
+              induction h with
+              | nil => intro _; exact .nil
+              | cons h _ ih =>
+                  intro all
+                  obtain ⟨v, s, a, o⟩ := h
+                  exact .cons ⟨v, all _ List.mem_cons_self,
+                      fun k' le => ⟨s, a, o.mono_depth le⟩⟩
+                    (ih fun f h => all f (List.mem_cons_of_mem _ h))
+            exact this values' allFree
+          have shape : Held.carry ⟨(tys.map (Usage.ofTy sig)).reverse, middle.db⟩ (branchAfter i)
+              ⟨(tys.map (Usage.ofTy sig)).reverse, state⟩ =
+              ⟨(Held.carry ⟨(tys.map (Usage.ofTy sig)).reverse, middle.db⟩ (branchAfter i)
+                ⟨(tys.map (Usage.ofTy sig)).reverse, state⟩).usages,
+               (Held.carry ⟨(tys.map (Usage.ofTy sig)).reverse, middle.db⟩ (branchAfter i)
+                ⟨(tys.map (Usage.ofTy sig)).reverse, state⟩).db⟩ := rfl
+          rw [shape] at lowered
+          obtain ⟨body', bu', e, o⟩ := substMany_free fields tys [] [] [] rfl rfl free body
+            (by simpa using lowered)
+          rw [List.append_nil] at e
+          have bu'nil : bu' = [] := by
+            have := o.le.1.length_eq
+            exact List.eq_nil_of_length_eq_zero this.symm
+          subst bu'nil
+          rw [e]
+          refine ⟨_, relocals o (Nat.zero_le _) (le_refl 0), ?_⟩
+          exact ⟨by rw [afterUsages]; exact .nil,
+            dbState_le_trans loweredLe.2 drop.2⟩
+      | true =>
+          obtain ⟨live, used, _⟩ := Owned.value_holds value holds hs
+          have middleUsed : middle.db = .used := congrArg Held.db used
+          have someHolds : ∃ f ∈ fields, f.holdsDb = true := by
+            have : ∀ e : Elab, e.spine.1 = .ctor ref → e.holdsDb = true →
+                ∃ f ∈ e.spine.2, f.holdsDb = true := by
+              intro e
+              induction e using Expr.induction with
+              | app f a p v ihf _ _ =>
+                  intro h hh
+                  have headf : f.spine.1 = .ctor ref := h
+                  simp only [Expr.holdsDb, headf, Bool.or_eq_true] at hh
+                  change ∃ x ∈ f.spine.2 ++ [a], x.holdsDb = true
+                  rcases hh with hh | hh
+                  · obtain ⟨x, hx, h⟩ := ihf headf hh
+                    exact ⟨x, List.mem_append_left _ hx, h⟩
+                  · exact ⟨a, by simp, hh⟩
+              | versioned => intro h; cases h
+              | _ => intro _ hh; simp [Expr.holdsDb] at hh
+            have := this scrutinee (by rw [spine]) holds
+            rwa [spine] at this
+          obtain ⟨f, hf, hfHolds⟩ := someHolds
+          have ne' : fields ≠ [] := List.ne_nil_of_mem hf
+          obtain ⟨init, lastField, rfl⟩ : ∃ init l, fields = init ++ [l] :=
+            ⟨_, _, (List.dropLast_append_getLast ne').symm⟩
+          have initFree : ∀ x ∈ init, x.holdsDb = false := by simpa using dropLast
+          have lastHolds : lastField.holdsDb = true := by
+            rcases List.mem_append.mp hf with h | h
+            · rw [initFree f h] at hfHolds; cases hfHolds
+            · rw [List.mem_singleton] at h; subst h; exact hfHolds
+          obtain ⟨tysInit, lastTy, tysEq, initValues, lastValue, sl, al, lastOwned⟩ :=
+            forall₂_snoc values'
+          obtain ⟨lastLive, lastUsed, lastAffine⟩ :=
+            Owned.value_holds lastValue lastHolds lastOwned
+          have usageLast : Usage.ofTy sig lastTy = .affine (.owned false) := if_pos lastAffine
+          rw [tysEq, middleUsed] at branchOwned
+          have final : (branchAfter i).db = .used := used_le branchOwned.le.2
+          have afterDb : after.db = .used := by
+            have : DbState.Le (branchAfter i).db after.db := drop.2
+            rw [final] at this
+            exact used_le this
+          have e1 : ((tysInit ++ [lastTy]).map Scheme.mono).reverse =
+              [.mono lastTy] ++ (tysInit.map Scheme.mono).reverse := by simp
+          have e2 : ((tysInit ++ [lastTy]).map (Usage.ofTy sig)).reverse =
+              [.affine (.owned false)] ++ (tysInit.map (Usage.ofTy sig)).reverse := by
+            simp [usageLast]
+          rw [e1, e2] at branchOwned
+          have free : List.Forall₂ (fun f t => Eval.Value f ∧ f.holdsDb = false ∧
+              ∀ k', k ≤ k' → ∃ s a, Owned sig store.current k' [] 0 .pure ⟨[], s⟩ f t a)
+              init tysInit := by
+            have : ∀ {xs : List Elab} {ys : List SemTy},
+                List.Forall₂ (fun f t => Eval.Value f ∧ ∃ s a,
+                  Owned sig store.current k [] 0 .pure ⟨[], s⟩ f t a) xs ys →
+                (∀ f ∈ xs, f.holdsDb = false) →
+                List.Forall₂ (fun f t => Eval.Value f ∧ f.holdsDb = false ∧
+                  ∀ k', k ≤ k' → ∃ s a, Owned sig store.current k' [] 0 .pure ⟨[], s⟩ f t a)
+                  xs ys := by
+              intro xs ys h
+              induction h with
+              | nil => intro _; exact .nil
+              | cons h _ ih =>
+                  intro all
+                  obtain ⟨v, s, a, o⟩ := h
+                  exact .cons ⟨v, all _ List.mem_cons_self,
+                      fun k' le => ⟨s, a, o.mono_depth le⟩⟩
+                    (ih fun f h => all f (List.mem_cons_of_mem _ h))
+            exact this initValues initFree
+          obtain ⟨body', bu', e, o⟩ := substMany_free init tysInit [.mono lastTy]
+            [.affine (.owned false)] [lastField] rfl rfl free body branchOwned
+          have len := o.le.1.length_eq
+          obtain ⟨u', rfl⟩ := List.length_eq_one_iff.mp len.symm
+          have result := Owned.subst_holds (inner := []) (usages := []) (usages' := [])
+            o ⟨rfl, rfl⟩ (show DbState.used ≠ .live by decide)
+            (fun _ => ⟨_, rfl, by simp⟩) (fun h => nomatch h) lastValue
+            lastHolds (fun k' h t inst => by
+              obtain rfl := Scheme.instanceIn_mono.mp inst
+              have := lastOwned.mono_depth h
+              rwa [lastLive, lastUsed] at this)
+          rw [final] at result
+          rw [e, live]
+          refine ⟨_, relocals result (Nat.zero_le _) (le_refl 0), ?_⟩
+          refine ⟨by rw [afterUsages]; exact .nil, ?_⟩
+          rw [afterDb]
+          exact asState_le _
+
+private theorem step_letRhs {sig : Signature} {store store' : DbStore SemTy} {rhs rhs' body : Elab}
+    {ann} (ih : ∀ (k : Nat) (state : DbState) (ty : SemTy) (after : Held),
+      store.current < store.fresh → store.fresh ≤ k →
+      Owned sig store.current k [] 0 .pure ⟨[], state⟩ rhs ty after →
+      Outcome sig store store' k state ty rhs' after)
+    (cur : store.current < store.fresh) (fresh : store.fresh ≤ k)
+    (owned : Owned sig store.current k [] 0 .pure ⟨[], state⟩ (.letIn ann rhs body) ty after) :
+    Outcome sig store store' k state ty (.letIn ann rhs' body) after := by
+  have outer := owned.le
+  have lt : store.current < k := Nat.lt_of_lt_of_le cur fresh
+  cases owned with
+  | letIn wf hrhs hbody =>
+      rename_i middle scheme bound
+      obtain ⟨t₀, inst₀⟩ := Scheme.InstanceIn.exists sig k scheme
+      have h₀ := hrhs k (le_refl _) t₀ inst₀
+      have eq := (held_nil h₀.le).1
+      have middleUsages : middle.usages = [] := congrArg Held.usages eq
+      have afterUsages : after.usages = [] := congrArg Held.usages (held_nil outer).1
+      rw [eq] at hrhs hbody h₀
+      rcases ih k state _ _ cur fresh h₀ with ⟨same, after₀, o₀, le₀⟩ |
+        ⟨c, f, wf', count, live, used, _⟩
+      · subst same
+        have tags := tags_lt o₀.runtimeTyping
+        obtain ⟨K, src, kK, source, all⟩ := all_instances (sig := sig) (rhs := rhs') wf lt tags
+        have uniform : ∃ d : DbState, d.Le middle.db ∧ ∀ k', k ≤ k' → ∀ t,
+            scheme.InstanceIn sig k' t →
+              Owned sig store'.current k' [] 0 .pure ⟨[], state⟩ rhs' t ⟨[], d⟩ := by
+          rcases ih K state _ _ cur (le_trans fresh kK) (hrhs K kK src source) with
+            ⟨_, a, o, le⟩ | ⟨_, f, _⟩
+          · have eqa := (held_nil o.le).1
+            rw [eqa] at o
+            exact ⟨a.db, le.2, all state ⟨[], a.db⟩ rfl o⟩
+          · exact (Nat.succ_ne_self _ f.symm).elim
+        obtain ⟨d, dle, instances⟩ := uniform
+        have low : Held.Le (Held.bind (Usage.ofTy sig scheme.body) ⟨[], d⟩)
+            (Held.bind (Usage.ofTy sig scheme.body) ⟨[], middle.db⟩) :=
+          ⟨usages_le_refl _, dle⟩
+        obtain ⟨body', le⟩ := hbody.lower low
+        have len := body'.le.1.length_eq
+        have shape : Held.carry (Held.bind (Usage.ofTy sig scheme.body) ⟨[], middle.db⟩)
+            (Held.bind bound after) (Held.bind (Usage.ofTy sig scheme.body) ⟨[], d⟩) =
+            Held.bind bound ⟨[], (Held.carry (Held.bind (Usage.ofTy sig scheme.body)
+              ⟨[], middle.db⟩) (Held.bind bound after)
+              (Held.bind (Usage.ofTy sig scheme.body) ⟨[], d⟩)).db⟩ := by
+          have shape' : Held.bind bound after = ⟨[bound], after.db⟩ := by
+            show (⟨bound :: after.usages, after.db⟩ : Held) = _
+            rw [afterUsages]
+          rw [shape']
+          have one : ∀ u : Usage, [if u = bound then u else bound] = [bound] := fun u => by
+            by_cases h : u = bound <;> simp [h]
+          exact congrArg (fun us => (⟨us, _⟩ : Held)) (one _)
+        rw [shape] at body' le
+        refine .same (.letIn (middle := ⟨[], d⟩) wf instances body') ?_
+        exact ⟨by rw [afterUsages]; exact .nil, le.2⟩
+      · have middleUsed : middle.db = .used := congrArg Held.db used
+        have final : after = ⟨[], .used⟩ := by
+          have h1 := hbody.le.2
+          change middle.db.Le after.db at h1
+          rw [middleUsed] at h1
+          rw [← used_le h1, ← afterUsages]
+        refine .inr ⟨c, f, wf', count, live, final, fun k₁ le lt₁ => ?_⟩
+        rw [middleUsed] at hbody hrhs
+        obtain ⟨sameDb, moved⟩ := hbody.retarget (show DbState.used ≠ .live by decide)
+          store'.current
+        rw [final] at moved
+        refine .letIn (middle := ⟨[], .used⟩) (Ty.Scoped.mono wf le (le_refl _) (le_refl _) (le_refl _)) (fun k' h t inst => ?_)
+          (moved.mono_depth le)
+        have hk : k ≤ k' := le_trans le h
+        rcases ih k' state _ _ cur (le_trans fresh hk) (hrhs k' hk t inst) with
+          ⟨same, _⟩ | ⟨_, _, _, _, _, _, o⟩
+        · rw [same] at f; exact (Nat.succ_ne_self _ f.symm).elim
+        · exact o k' (le_refl _) (Nat.lt_of_lt_of_le lt₁ h)
+
+private theorem step_matchScrutinee {sig : Signature} {store store' : DbStore SemTy}
+    {scrutinee scrutinee' : Elab} {branches : List (Pattern × Elab)}
+    (ih : ∀ (k : Nat) (state : DbState) (ty : SemTy) (after : Held),
+      store.current < store.fresh → store.fresh ≤ k →
+      Owned sig store.current k [] 0 .pure ⟨[], state⟩ scrutinee ty after →
+      Outcome sig store store' k state ty scrutinee' after)
+    (cur : store.current < store.fresh) (fresh : store.fresh ≤ k)
+    (owned : Owned sig store.current k [] 0 .pure ⟨[], state⟩ (.match scrutinee branches) ty
+      after) :
+    Outcome sig store store' k state ty (.match scrutinee' branches) after := by
+  have outer := owned.le
+  cases owned with
+  | «match» hs found len notAffine ne pats binders hbranches drops =>
+      rename_i type args middle decl branchAfter
+      have eq := (held_nil hs.le).1
+      have middleUsages : middle.usages = [] := congrArg Held.usages eq
+      have afterUsages : after.usages = [] := congrArg Held.usages (held_nil outer).1
+      rw [eq] at hs
+      have start : ∀ (d : DbState) (us : List Usage),
+          (⟨[], d⟩ : Held).bindAll us = ⟨us, d⟩ := fun d us => by simp [Held.bindAll]
+      have middleStart : ∀ us, middle.bindAll us = ⟨us, middle.db⟩ := fun us => by
+        simp [Held.bindAll, middleUsages]
+      rcases ih k state _ _ cur fresh hs with ⟨same, after₁, o, le⟩ |
+        ⟨c, f, wf', count, live, used, moved⟩
+      · subst same
+        have eq₁ := (held_nil o.le).1
+        rw [eq₁] at o
+        let us : Nat → List Usage := fun i =>
+          ((branches[i]?.bind fun b => decl.ctors[b.1.ctor.index]?).map
+            (·.fieldUsages sig)).getD []
+        have usEq : ∀ i pattern body ctor, branches[i]? = some (pattern, body) →
+            decl.ctors[pattern.ctor.index]? = some ctor → us i = ctor.fieldUsages sig := by
+          intro i pattern body ctor get getCtor
+          simp [us, get, getCtor]
+        have low : ∀ i, Held.Le ⟨us i, after₁.db⟩ ⟨us i, middle.db⟩ :=
+          fun i => ⟨usages_le_refl _, le.2⟩
+        refine .same (.match (middle := ⟨[], after₁.db⟩) (after := after)
+          (branchAfter := fun i => Held.carry ⟨us i, middle.db⟩ (branchAfter i)
+            ⟨us i, after₁.db⟩) o found len notAffine ne pats binders ?_ ?_) (held_le_refl _)
+        · intro i pattern body ctor get getCtor k' h hidden hl ok
+          have branch := hbranches i pattern body ctor get getCtor k' h hidden hl ok
+          rw [middleStart, ← usEq i pattern body ctor get getCtor] at branch
+          rw [start, ← usEq i pattern body ctor get getCtor]
+          exact (branch.lower (low i)).1
+        · intro i pattern body ctor get getCtor
+          have branch := hbranches i pattern body ctor get getCtor k (le_refl _)
+            (List.replicate ctor.existentials (.prim .unit)) List.length_replicate
+            (fun t h => by
+              obtain ⟨_, rfl⟩ := List.mem_replicate.mp h
+              exact ⟨trivial, not_affine_prim, trivial⟩)
+          rw [middleStart, ← usEq i pattern body ctor get getCtor] at branch
+          exact held_le_trans (held_le_drop (branch.lower (low i)).2 _)
+            (drops i pattern body ctor get getCtor)
+      · have middleUsed : middle.db = .used := congrArg Held.db used
+        have afterUsed : after.db = .used := by
+          obtain ⟨b, hb⟩ := List.exists_mem_of_ne_nil _ ne
+          obtain ⟨i, get⟩ := List.getElem?_of_mem hb
+          have idx := (pats b.1 (List.mem_map_of_mem hb)).2
+          have getCtor := List.getElem?_eq_getElem idx
+          have branch := hbranches i b.1 b.2 _ get getCtor k (le_refl _)
+            (List.replicate _ (.prim .unit)) List.length_replicate
+            (fun t h => by
+              obtain ⟨_, rfl⟩ := List.mem_replicate.mp h
+              exact ⟨trivial, not_affine_prim, trivial⟩)
+          have h1 := branch.le.2
+          change middle.db.Le (branchAfter i).db at h1
+          rw [middleUsed] at h1
+          have h2 : (branchAfter i).db.Le after.db := (drops i b.1 b.2 _ get getCtor).2
+          rw [used_le h1] at h2
+          exact used_le h2
+        have final : after = ⟨[], .used⟩ := by rw [← afterUsed, ← afterUsages]
+        refine .inr ⟨c, f, wf', count, live, final, fun k₁ le lt => ?_⟩
+        rw [final] at drops
+        refine .match (middle := ⟨[], .used⟩) (branchAfter := branchAfter) (moved k₁ le lt)
+          found len notAffine ne pats binders ?_ drops
+        intro i pattern body ctor get getCtor k' h hidden hl ok
+        have branch := hbranches i pattern body ctor get getCtor k' (le_trans le h) hidden hl ok
+        rw [middleStart, middleUsed] at branch
+        rw [start]
+        exact (branch.retarget (show DbState.used ≠ .live by decide) store'.current).2
+
+private theorem owned_step {sig : Signature} {store store' : DbStore SemTy} {expr next : Elab}
+    (step : Eval.Step store expr store' next) :
+    store.WF sig → RowsIn store expr → ∀ (k : Nat) (state : DbState) (ty : SemTy) (after : Held),
+      store.current < store.fresh → store.fresh ≤ k →
+      Owned sig store.current k [] 0 .pure ⟨[], state⟩ expr ty after →
+      Outcome sig store store' k state ty next after := by
+  induction step with
+  | beta value =>
+      intro _ _ k state ty after cur fresh owned
+      obtain ⟨after', h, le⟩ := step_beta value (Nat.lt_of_lt_of_le cur fresh) owned
+      exact .same h le
+  | @appFunction store function store' function' argument lent via hstep ih =>
+      intro wf rows k state ty after cur fresh owned
+      have rowsF : RowsIn store function :=
+        fun e r h => rows e r (by rw [entityRows_app]; exact List.mem_append_left _ h)
+      cases owned with
+      | app hf ha hmode hcall =>
+          have eq := (held_nil hf.le).1
+          rw [eq] at hf ha
+          rcases ih wf rowsF k state _ _ cur fresh hf with ⟨rfl, after₁, h, le⟩ |
+            ⟨c, f, wf', count, live, used, h⟩
+          · obtain ⟨moved, le'⟩ := ha.lower le
+            exact .same (.app h moved hmode
+              (callOk_le hcall le' (waiting_step hstep))) le'
+          · have middleUsed := congrArg Held.db used
+            simp only at middleUsed
+            rw [middleUsed] at hf ha
+            obtain ⟨afterUsed, moved⟩ := ha.retarget (by simp) store'.current
+            have final : after = ⟨[], .used⟩ := by
+              have := (held_nil ha.le).1
+              rw [this, afterUsed]
+            refine .inr ⟨c, f, wf', count, live, final, fun k₁ le lt => ?_⟩
+            rw [final] at moved hcall
+            refine .app (h k₁ le lt) (moved.mono_depth le) hmode ?_
+            rcases hcall with ⟨w, read⟩ | reads
+            · refine .inl ⟨waiting_step hstep w, ?_⟩
+              cases read with
+              | pure => exact .pure
+              | caller => exact .caller
+              | var => exact absurd ‹([] : Ctx Empty)[_]? = some _› (by simp)
+              | db => exact .db (Nat.lt_of_lt_of_le (by assumption) (by assumption))
+            · refine .inr ?_
+              cases reads with
+              | pure => exact .pure
+              | caller => exact .caller
+              | var _ lt => exact absurd lt (Nat.not_lt_zero _)
+              | live => exact absurd ‹DbState.used = DbState.live› (by decide)
+      | appLend hf hasDb lends hcall le =>
+          have eq := (held_nil hf.le).1
+          have middleLive := (lends_live lends).1
+          rw [eq, middleLive] at hf lends hcall le
+          rcases ih wf rowsF k state _ _ cur fresh hf with ⟨rfl, after₁, h, le₁⟩ |
+            ⟨_, _, _, _, _, used, _⟩
+          · have e1 := (held_nil h.le).1
+            have live1 : after₁.db = .live := db_live_of_le le₁.2 rfl
+            rw [e1, live1] at h
+            exact .same (.appLend h hasDb lends
+              (callOk_le hcall (held_le_refl _) (waiting_step hstep)) le) (held_le_refl _)
+          · cases used
+      | appWaiting => cases hstep
+      | appAt hf hasDb passes hcall =>
+          have eq := (held_nil hf.le).1
+          cases passes with
+          | var _ lt => exact absurd lt (Nat.not_lt_zero _)
+          | live live lt =>
+              rw [eq, live] at hf hcall ⊢
+              rcases ih wf rowsF k state _ _ cur fresh hf with ⟨rfl, after₁, h, le₁⟩ |
+                ⟨_, _, _, _, _, used, _⟩
+              · have e1 := (held_nil h.le).1
+                have live1 : after₁.db = .live := db_live_of_le le₁.2 rfl
+                rw [e1, live1] at h
+                exact .same (.appAt h hasDb (.live rfl lt)
+                  (callOk_le hcall (held_le_refl _) (waiting_step hstep))) (held_le_refl _)
+              · cases used
+  | @appArgument function store argument store' argument' lent via value hstep ih =>
+      intro wf rows k state ty after cur fresh owned
+      have rowsA : RowsIn store argument :=
+        fun e r h => rows e r (by rw [entityRows_app]; exact List.mem_append_right _ h)
+      cases owned with
+      | app hf ha hmode hcall =>
+          have eq := (held_nil hf.le).1
+          have stateLe := (held_nil hf.le).2
+          rw [eq] at hf ha
+          rcases ih wf rowsA k _ _ _ cur fresh ha with ⟨rfl, after₁, h, le⟩ |
+            ⟨c, f, wf', count, live, used, h⟩
+          · exact .same (.app hf h hmode (callOk_le hcall le id)) le
+          · rw [live] at hf stateLe
+            have stateLive : state = .live := by
+              rcases stateLe with h | ⟨_, h⟩
+              · exact h
+              · cases h
+            have holds : function.holdsDb = false := by
+              cases hh : function.holdsDb with
+              | false => rfl
+              | true =>
+                  have := (Owned.value_holds value hh hf).2.1
+                  cases this
+            refine .inr ⟨c, f, wf', count, stateLive, used, fun k₁ le lt => ?_⟩
+            have moved := (Owned.value_free value holds hf store'.current .live).mono_depth le
+            refine .app moved (h k₁ le lt) hmode ?_
+            rw [used] at hcall
+            rcases hcall with ⟨w, read⟩ | reads
+            · refine .inl ⟨w, ?_⟩
+              cases read with
+              | pure => exact .pure
+              | caller => exact .caller
+              | var => exact absurd ‹([] : Ctx Empty)[_]? = some _› (by simp)
+              | db => exact .db (Nat.lt_of_lt_of_le (by assumption) (by assumption))
+            · refine .inr ?_
+              cases reads with
+              | pure => exact .pure
+              | caller => exact .caller
+              | var _ lt => exact absurd lt (Nat.not_lt_zero _)
+              | live => exact absurd ‹DbState.used = DbState.live› (by decide)
+      | appLend _ _ lends _ _ =>
+          cases lends with
+          | var get => simp at get
+          | live => cases hstep
+          | inside => cases hstep
+      | appWaiting => cases hstep
+      | appAt _ _ passes _ =>
+          cases passes with
+          | var _ lt => exact absurd lt (Nat.not_lt_zero _)
+          | live => cases hstep
+  | primOp eval =>
+      intro _ _ k state ty after _ _ owned
+      exact .same (owned_eval eval owned.runtimeTyping _) owned.le
+  | @field tag value store entity column row lent via current found =>
+      intro wf _ k state ty after _ _ owned
+      have typing := owned.runtimeTyping
+      cases typing with
+      | app hop ha _ =>
+          cases hop with
+          | primOp scheme inst =>
+              simp only [PrimOp.scheme] at scheme
+              have hasDb := dbOp_scheme_hasDb scheme
+              simp only [DbOp.scheme, if_pos hasDb] at scheme
+              obtain ⟨c, hc, rfl⟩ := Option.map_eq_some_iff.mp scheme
+              have hdecl : ∃ decl, sig.entity? entity = some decl ∧
+                  decl.columns[column]? = some c := by
+                unfold Signature.column? at hc
+                cases hd : sig.entity? entity with
+                | none => simp [hd] at hc
+                | some d => simp [hd] at hc; exact ⟨d, rfl, hc⟩
+              obtain ⟨decl, hdecl, hcolumn⟩ := hdecl
+              obtain ⟨args, effects, modes, l1, l2, l3, _, _, _, eq⟩ := inst
+              obtain ⟨x, rfl⟩ := List.length_eq_one_iff.mp l1
+              cases List.eq_nil_of_length_eq_zero l2
+              cases List.eq_nil_of_length_eq_zero l3
+              change Ty.arrow (Ty.app (.con entity) x) _ _ (c.instantiate [x] [] []) =
+                Ty.arrow _ _ _ _ at eq
+              rw [Ty.arrow.injEq] at eq
+              obtain ⟨rfl, -, -, rfl⟩ := eq
+              have tagged : x = .rigid tag ∧ tag < k := by
+                generalize h : Ty.app (.con entity) x = t at ha
+                cases ha with
+                | entity _ lt =>
+                    simp only [Ty.entity, Ty.app.injEq] at h
+                    exact ⟨h.2, lt⟩
+              obtain ⟨rfl, lt⟩ := tagged
+              obtain ⟨c', hc', stored⟩ := column_value wf found hdecl
+              rw [hcolumn] at hc'; cases hc'
+              obtain ⟨_, _, notAffine⟩ :=
+                (Signature.entity?_eq_some hdecl).2 c (List.mem_of_getElem? hcolumn)
+              have data : (value.retag tag).IsData := by
+                have : ∀ {e : Elab}, e.IsData → (e.retag tag).IsData := by
+                  intro e h
+                  induction h with
+                  | lit => simpa only [Expr.retag] using Expr.IsData.lit
+                  | entity => simpa only [Expr.retag] using Expr.IsData.entity
+                  | ctor => simpa only [Expr.retag] using Expr.IsData.ctor
+                  | app _ _ ihf iha =>
+                      obtain ⟨v', eq⟩ := retag_app (tag := tag) _ _ _ _
+                      rw [eq]; exact .app ihf iha
+                exact this stored.isData
+              refine .same (Expr.IsData.owned data ?_ (stored.typed k tag lt) _ _) owned.le
+              rw [Ty.affine_instantiate]
+              · exact notAffine
+              · intro a h
+                rw [List.mem_singleton] at h; subst h
+                simp [Ty.Affine, Ty.head?]
+  | id =>
+      intro _ _ k state ty after _ _ owned
+      have typing := owned.runtimeTyping
+      cases typing with
+      | app hop _ _ =>
+          cases hop with
+          | primOp scheme inst =>
+              simp only [PrimOp.scheme] at scheme
+              have hasDb := dbOp_scheme_hasDb scheme
+              simp only [DbOp.scheme, if_pos hasDb] at scheme
+              obtain ⟨d, _, rfl⟩ := Option.map_eq_some_iff.mp scheme
+              obtain ⟨args, effects, modes, _, _, _, _, _, _, eq⟩ := inst
+              have : ty = .prim .int := by
+                simp only [Scheme.inst, Ty.instantiate, Ty.subst, Ty.arrow.injEq] at eq
+                exact eq.2.2.2.symm
+              subst this
+              exact .same .lit owned.le
+  | @fold tag init function store entity lent₁ via₁ lent₂ via₂ lent₃ via₃ current vinit vfun =>
+      intro _ _ k state ty after cur fresh owned
+      have lt : store.current < k := Nat.lt_of_lt_of_le cur fresh
+      subst current
+      exact .same (owned_fold (count := store.count entity) lt vinit vfun owned).1
+        (owned_fold (count := store.count entity) lt vinit vfun owned).2
+  | @persist tag draft store' store lent via lent' via' current vdraft persisted =>
+      intro wf rows k state ty after _ _ owned
+      subst current
+      exact step_persist wf vdraft (fun e r h => rows e r (by
+        simp only [entityRows_app, List.mem_append]; exact .inl (.inr h))) persisted owned
+  | matchScrutinee hstep ih =>
+      intro wf rows k state ty after cur fresh owned
+      exact step_matchScrutinee (ih wf fun e r h => rows e r (by
+        simp only [Expr.entityRows, List.mem_append]; exact .inl h)) cur fresh owned
+  | matchCtor value spine found =>
+      intro _ _ k state ty after _ _ owned
+      obtain ⟨after', h, le⟩ := step_matchCtor value spine found owned
+      exact .same h le
+  | letRhs hstep ih =>
+      intro wf rows k state ty after cur fresh owned
+      exact step_letRhs (ih wf fun e r h => rows e r (by
+        simp only [Expr.entityRows, List.mem_append]; exact .inl h)) cur fresh owned
+  | letValue value =>
+      intro _ _ k state ty after _ _ owned
+      obtain ⟨after', h, le⟩ := step_letValue value owned
+      exact .same h le
+  | fixUnfold =>
+      intro _ _ k state ty after _ _ owned
+      obtain ⟨after', h, le⟩ := owned_fix owned
+      exact .same h le
+/-! ### The rows of the next program -/
+
+private theorem next_rows {sig : Signature} {store store' : DbStore SemTy} {expr next : Elab}
+    (step : Eval.Step store expr store' next) (wf : store.WF sig) :
+    ∀ p ∈ next.entityRows, p ∈ expr.entityRows ∨ p.2 < store.count p.1 := by
+  induction step with
+  | beta _ =>
+      intro p h
+      rcases substAt_rows (show p ∈ (Expr.substAt _ 0 _).entityRows from h) with h | h
+      · exact .inl (by
+          rw [entityRows_app, List.mem_append]
+          exact .inl (by simpa only [Expr.entityRows] using h))
+      · exact .inl (by rw [entityRows_app, List.mem_append]; exact .inr h)
+  | appFunction _ ih =>
+      intro p h
+      rw [entityRows_app, List.mem_append] at h ⊢
+      rcases h with h | h
+      · exact (ih wf p h).imp_left .inl
+      · exact .inl (.inr h)
+  | appArgument _ _ ih =>
+      intro p h
+      rw [entityRows_app, List.mem_append] at h ⊢
+      rcases h with h | h
+      · exact .inl (.inl h)
+      · exact (ih wf p h).imp_left .inr
+  | primOp eval =>
+      intro p h
+      unfold PrimOp.eval at eval
+      split at eval <;> cases eval <;> simp [Eval.boolValue, Expr.entityRows] at h
+  | field _ found =>
+      intro p h
+      rw [retag_rows] at h
+      right
+      unfold DbStore.column? at found
+      rename_i tag value store entity column row _ _ _
+      cases hrows : store.rows[entity]? with
+      | none => simp [hrows] at found
+      | some table =>
+          cases hrow : table[row]? with
+          | none => simp [hrows, hrow] at found
+          | some items =>
+              simp [hrows, hrow] at found
+              have mem := List.mem_of_getElem? hrow
+              obtain ⟨d, _, all⟩ := wf entity table hrows (fun h => by simp [h] at mem)
+              have columns := all items mem
+              obtain ⟨lt, eq⟩ := List.getElem?_eq_some_iff.mp found
+              have lt' : column < d.columns.length := columns.length_eq ▸ lt
+              have typed := columns.get lt' lt
+              simp only [List.get_eq_getElem, eq] at typed
+              exact typed.links _ _ h
+  | id => intro p h; simp [Expr.entityRows] at h
+  | fold _ _ _ =>
+      intro p h
+      rcases foldRows_rows h with h | h | ⟨e, lt⟩
+      · exact .inl (by simp only [entityRows_app, List.mem_append]; exact .inr h)
+      · exact .inl (by simp only [entityRows_app, List.mem_append]; exact .inl (.inr h))
+      · exact .inr (e ▸ lt)
+  | persist _ _ _ => intro p h; simp [Expr.entityRows] at h
+  | matchScrutinee _ ih =>
+      intro p h
+      simp only [Expr.entityRows, List.mem_append] at h ⊢
+      rcases h with h | h
+      · exact (ih wf p h).imp_left .inl
+      · exact .inl (.inr h)
+  | matchCtor _ spine found =>
+      intro p h
+      left
+      simp only [Expr.entityRows, List.mem_append, mem_entityRowsBranches]
+      rcases substMany_rows h with h | ⟨f, hf, h⟩
+      · obtain ⟨i, pattern, get, _⟩ := findBranch_some found
+        exact .inr ⟨_, List.mem_of_getElem? get, h⟩
+      · exact .inl (spine_rows f (by rw [spine]; exact hf) h)
+  | letRhs _ ih =>
+      intro p h
+      simp only [Expr.entityRows, List.mem_append] at h ⊢
+      rcases h with h | h
+      · exact (ih wf p h).imp_left .inl
+      · exact .inl (.inr h)
+  | letValue _ =>
+      intro p h
+      left
+      simp only [Expr.entityRows, List.mem_append]
+      rcases substAt_rows (show p ∈ (Expr.substAt _ 0 _).entityRows from h) with h | h
+      · exact .inr h
+      · exact .inl h
+  | fixUnfold =>
+      intro p h
+      left
+      rcases substAt_rows (show p ∈ (Expr.substAt _ 0 _).entityRows from h) with h | h
+      · simpa only [Expr.entityRows] using h
+      · exact h
+
+/-! ### Progress -/
+
+private theorem db_form {sig : Signature} {expr : Elab} (hasDb : sig.HasDb)
+    (value : Eval.Value expr) (typing : RuntimeTyping sig k [] eff expr (Ty.db version)) :
+    ∃ tag, expr = .versioned (.db tag) ∧ version = .rigid tag := by
+  have shape : Ty.db version = Ty.apps (.con 1) [version] := rfl
+  rcases value_form value typing with ⟨l, _, h⟩ | ⟨d, m, e, c, h⟩ |
+    ⟨ref, args, hidden, decl, ctor, _, hd, hc, h, _⟩ | ⟨e', row, tag, _, h, ent, _⟩ |
+    ⟨tag, rfl, h, _⟩ | ⟨v, op, h, _⟩
+  · rw [shape] at h; cases l <;> exact absurd h Ty.apps_con_ne_prim
+  · rw [shape] at h; exact absurd h Ty.apps_con_ne_arrow
+  · rw [shape] at h
+    obtain ⟨eq, _⟩ := Ty.apps_con_inj h
+    rw [← eq] at hd
+    rw [db_noCtors hasDb hd] at hc
+    simp at hc
+  · simp only [Ty.entity, Ty.db, Ty.app.injEq, Ty.con.injEq] at h
+    obtain ⟨rfl, -⟩ := h
+    exact (sig_of_entity ent hasDb.1).elim
+  · simp only [Ty.db, Ty.app.injEq, true_and] at h
+    exact ⟨tag, rfl, h⟩
+  · simp [Ty.db, Ty.draft] at h
+
+private theorem spine_one {expr : Elab} {head a : Elab} (spine : expr.spine = (head, [a]))
+    (atom : head.spine = (head, [])) : ∃ p v, expr = .app head a p v := by
+  cases expr with
+  | app f a' p v =>
+      have h : (f.spine.1, f.spine.2 ++ [a']) = (head, [] ++ [a]) := spine
+      obtain ⟨h1, h2⟩ := Prod.mk.injEq .. ▸ h
+      obtain ⟨hf, hb⟩ := List.append_inj' h2 rfl
+      cases hb
+      cases f with
+      | app g x q w =>
+          have : g.spine.2 ++ [x] = [] := hf
+          simp at this
+      | _ => cases h1; exact ⟨_, _, rfl⟩
+  | _ => cases spine
+
+private theorem lit_int {sig : Signature} {expr : Elab} (value : Eval.Value expr)
+    (typing : RuntimeTyping sig k [] eff expr (.prim .int)) : ∃ n, expr = .lit (.int n) := by
+  obtain ⟨l, rfl, h⟩ := lit_form value typing
+  cases l with
+  | int n => exact ⟨n, rfl⟩
+  | unit => cases h
+  | char => cases h
+
+private theorem lit_char {sig : Signature} {expr : Elab} (value : Eval.Value expr)
+    (typing : RuntimeTyping sig k [] eff expr (.prim .char)) : ∃ c, expr = .lit (.char c) := by
+  obtain ⟨l, rfl, h⟩ := lit_form value typing
+  cases l with
+  | char c => exact ⟨c, rfl⟩
+  | unit => cases h
+  | int => cases h
+
+/-- A value applied to a value is a value, or a redex that can be contracted. -/
+private theorem redex {sig : Signature} {store : DbStore SemTy} {function argument : Elab}
+    {passing : SemMode} {via : Via (Expr SemTy)} {d r : SemTy} {m : SemMode} {effect : SemEff}
+    (wf : store.WF sig) (vf : Eval.Value function) (va : Eval.Value argument)
+    (rowsF : RowsIn store function) (rowsA : RowsIn store argument)
+    (tf : RuntimeTyping sig k [] .pure function (.arrow d m effect r))
+    (ta : RuntimeTyping sig k [] .pure argument d)
+    (reads : ¬ function.Waiting → effect = .pure ∨ effect = .reads (.rigid store.current))
+    (current : ∀ t, argument = .versioned (.db t) → t = store.current) :
+    Eval.Value (.app function argument passing via) ∨
+      ∃ store' next, Eval.Step store (.app function argument passing via) store' next := by
+  have args := value_args vf
+  have values : ∀ a ∈ function.spine.2 ++ [argument], Eval.Value a := fun a h => by
+    rcases List.mem_append.mp h with h | h
+    · exact args a h
+    · rw [List.mem_singleton] at h; subst h; exact va
+  have spineApp : ∀ head, function.spine.1 = head →
+      (Expr.app function argument passing via).spine =
+        (head, function.spine.2 ++ [argument]) := fun head h => by rw [← h]; rfl
+  rcases value_head vf with ⟨l, rfl⟩ | ⟨p, mode, body, rfl⟩ | ⟨op, head, short⟩ | ⟨ref, head⟩ |
+    ⟨v, rfl⟩
+  · generalize h : (Ty.arrow d m effect r : SemTy) = t at tf
+    cases tf
+    cases l <;> cases h
+  · exact .inr ⟨_, _, .beta va⟩
+  · cases arity : op.arity with
+    | none => exact .inl (.draft (spineApp _ head) arity values)
+    | some n =>
+        have lt := short n arity
+        by_cases more : function.spine.2.length + 1 < n
+        · exact .inl (.primOp (spineApp _ head) arity (by simpa using more) values)
+        have full : function.spine.2.length + 1 = n := by omega
+        have notWaiting : ¬ function.Waiting := by
+          rintro ⟨op', ops, ar, spine, ha, h⟩
+          rw [spine] at head full
+          cases head
+          rw [arity] at ha
+          cases ha
+          exact more (by rw [spine]; exact h)
+        obtain ⟨headTy, domains, h1, h2, h3⟩ := spine_typing tf
+        rw [head] at h1
+        have spine : function.spine = (.primOp op, function.spine.2) := by rw [← head]
+        cases h1 with
+        | primOp found inst =>
+          cases op with
+          | intAdd | intSub =>
+              cases arity
+              obtain ⟨x, hx⟩ := List.length_eq_one_iff.mp
+                (show function.spine.2.length = 1 by omega)
+              rw [hx] at h3 spine args
+              cases found
+              cases Scheme.instanceIn_mono.mp inst
+              cases h3 with
+              | cons tx h3 =>
+                cases h3
+                cases h2 with
+                | cons h2 =>
+                  cases h2
+                  obtain ⟨pp, vv, rfl⟩ := spine_one spine rfl
+                  obtain ⟨n₁, rfl⟩ := lit_int (args x (by simp)) tx
+                  obtain ⟨n₂, rfl⟩ := lit_int va ta
+                  exact .inr ⟨_, _, .primOp rfl⟩
+          | intLt =>
+              cases arity
+              obtain ⟨x, hx⟩ := List.length_eq_one_iff.mp
+                (show function.spine.2.length = 1 by omega)
+              rw [hx] at h3 spine args
+              simp only [PrimOp.scheme] at found
+              split at found
+              · cases found
+                cases Scheme.instanceIn_mono.mp inst
+                cases h3 with
+                | cons tx h3 =>
+                  cases h3
+                  cases h2 with
+                  | cons h2 =>
+                    cases h2
+                    obtain ⟨pp, vv, rfl⟩ := spine_one spine rfl
+                    obtain ⟨n₁, rfl⟩ := lit_int (args x (by simp)) tx
+                    obtain ⟨n₂, rfl⟩ := lit_int va ta
+                    exact .inr ⟨_, _, .primOp rfl⟩
+              · cases found
+          | charLt =>
+              cases arity
+              obtain ⟨x, hx⟩ := List.length_eq_one_iff.mp
+                (show function.spine.2.length = 1 by omega)
+              rw [hx] at h3 spine args
+              simp only [PrimOp.scheme] at found
+              split at found
+              · cases found
+                cases Scheme.instanceIn_mono.mp inst
+                cases h3 with
+                | cons tx h3 =>
+                  cases h3
+                  cases h2 with
+                  | cons h2 =>
+                    cases h2
+                    obtain ⟨pp, vv, rfl⟩ := spine_one spine rfl
+                    obtain ⟨n₁, rfl⟩ := lit_char (args x (by simp)) tx
+                    obtain ⟨n₂, rfl⟩ := lit_char va ta
+                    exact .inr ⟨_, _, .primOp rfl⟩
+              · cases found
+          | db op =>
+              simp only [PrimOp.scheme] at found
+              have hasDb := dbOp_scheme_hasDb found
+              simp only [DbOp.scheme, if_pos hasDb] at found
+              obtain ⟨sargs, effects, modes, l1, l2, l3, _, _, _, eq⟩ := inst
+              cases op with
+              | assign => cases arity
+              | insert => cases arity
+              | andThen => cases arity
+              | field entity column =>
+                  cases arity
+                  obtain ⟨c, hc, rfl⟩ := Option.map_eq_some_iff.mp found
+                  have nil : function.spine.2 = [] := List.eq_nil_of_length_eq_zero (by omega)
+                  rw [nil] at h3
+                  cases h3
+                  have headEq := h2.nil_inv
+                  obtain ⟨x, rfl⟩ := List.length_eq_one_iff.mp l1
+                  cases List.eq_nil_of_length_eq_zero l2
+                  cases List.eq_nil_of_length_eq_zero l3
+                  rw [headEq] at eq
+                  change Ty.arrow (Ty.entity entity x) .borrow (.reads x)
+                    (c.instantiate [x] [] []) = Ty.arrow d m effect r at eq
+                  rw [Ty.arrow.injEq] at eq
+                  obtain ⟨rfl, -, rfl, -⟩ := eq
+                  have version : x = .rigid store.current := by
+                    rcases reads notWaiting with h | h
+                    · cases h
+                    · exact Eff.reads.inj h
+                  subst version
+                  have hdecl : ∃ decl, sig.entity? entity = some decl ∧
+                      decl.columns[column]? = some c := by
+                    unfold Signature.column? at hc
+                    cases hd : sig.entity? entity with
+                    | none => simp [hd] at hc
+                    | some d => simp [hd] at hc; exact ⟨d, rfl, hc⟩
+                  obtain ⟨decl, hdecl, hcolumn⟩ := hdecl
+                  obtain ⟨row, tag, rfl, h, _, rowLt⟩ := entity_rows_in (entity := entity)
+                    (version := .rigid store.current) hasDb va rowsA (by rw [hdecl]; rfl) ta
+                  cases h
+                  have isSome : ∃ value, store.column? entity row column = some value := by
+                    have countEq := count_getD store entity
+                    cases hrows : store.rows[entity]? with
+                    | none =>
+                        rw [countEq, hrows] at rowLt
+                        simp at rowLt
+                    | some table =>
+                        rw [hrows, Option.getD_some] at countEq
+                        have lt : row < table.length := countEq ▸ rowLt
+                        obtain ⟨d', hd, all⟩ := wf entity table hrows (fun h => by simp [h] at lt)
+                        rw [hdecl] at hd; cases hd
+                        have len := (all _ (List.getElem_mem lt)).length_eq
+                        have colLt : column < table[row].length :=
+                          len ▸ (List.getElem?_eq_some_iff.mp hcolumn).1
+                        exact ⟨table[row][column], by simp [DbStore.column?, hrows, lt, colLt]⟩
+                  obtain ⟨value, found'⟩ := isSome
+                  have bare : function = .primOp (.db (.field entity column)) := by
+                    cases function with
+                    | app g x q w => change g.spine.2 ++ [x] = [] at nil; simp at nil
+                    | primOp o => cases head; rfl
+                    | _ => cases head
+                  subst bare
+                  exact .inr ⟨_, _, .field rfl found'⟩
+              | id entity =>
+                  cases arity
+                  obtain ⟨decl, hd, rfl⟩ := Option.map_eq_some_iff.mp found
+                  have nil : function.spine.2 = [] := List.eq_nil_of_length_eq_zero (by omega)
+                  rw [nil] at h3
+                  cases h3
+                  have headEq := h2.nil_inv
+                  obtain ⟨x, rfl⟩ := List.length_eq_one_iff.mp l1
+                  cases List.eq_nil_of_length_eq_zero l2
+                  cases List.eq_nil_of_length_eq_zero l3
+                  rw [headEq] at eq
+                  change Ty.arrow (Ty.entity entity x) .borrow .pure (.prim .int) =
+                    Ty.arrow d m effect r at eq
+                  rw [Ty.arrow.injEq] at eq
+                  obtain ⟨rfl, -, -, -⟩ := eq
+                  obtain ⟨row, tag, rfl, _⟩ := entity_rows_in (entity := entity)
+                    (version := x) hasDb va rowsA (by rw [hd]; rfl) ta
+                  have bare : function = .primOp (.db (.id entity)) := by
+                    cases function with
+                    | app g x q w => change g.spine.2 ++ [x] = [] at nil; simp at nil
+                    | primOp o => cases head; rfl
+                    | _ => cases head
+                  subst bare
+                  exact .inr ⟨_, _, .id⟩
+              | fold entity =>
+                  cases arity
+                  obtain ⟨decl, hd, rfl⟩ := Option.map_eq_some_iff.mp found
+                  obtain ⟨x, init, two⟩ := List.length_eq_two.mp
+                    (show function.spine.2.length = 2 by omega)
+                  rw [two] at h3 spine args
+                  obtain ⟨y, z, rfl⟩ := List.length_eq_two.mp l1
+                  cases List.eq_nil_of_length_eq_zero l2
+                  cases List.eq_nil_of_length_eq_zero l3
+                  change Ty.arrow (Ty.db y) .borrow .pure (.arrow z .borrow (.reads y)
+                    (.arrow (.arrow (Ty.entity entity y) .borrow (.reads y)
+                      (.arrow z .borrow (.reads y) z)) .borrow (.reads y) z)) = _ at eq
+                  subst eq
+                  cases h3 with
+                  | cons tx h3 =>
+                    cases h3 with
+                    | cons ti h3 =>
+                      cases h3
+                      cases h2 with
+                      | cons h2 =>
+                        cases h2 with
+                        | cons h2 =>
+                          have last := h2.nil_inv
+                          rw [Ty.arrow.injEq] at last
+                          obtain ⟨-, -, rfl, -⟩ := last
+                          have version : y = .rigid store.current := by
+                            rcases reads notWaiting with h | h
+                            · cases h
+                            · exact Eff.reads.inj h
+                          subst version
+                          obtain ⟨tag, rfl, h⟩ := db_form hasDb (args x (by simp)) tx
+                          cases h
+                          have atom : (Expr.primOp (.db (.fold entity)) : Elab).spine =
+                              (.primOp (.db (.fold entity)), []) := rfl
+                          obtain ⟨p₁, v₁, p₂, v₂, rfl⟩ := spine_two spine atom
+                          exact .inr ⟨_, _, .fold rfl (args init (by simp)) va⟩
+              | persist =>
+                  cases arity
+                  cases found
+                  obtain ⟨x, hx⟩ := List.length_eq_one_iff.mp
+                    (show function.spine.2.length = 1 by omega)
+                  rw [hx] at h3 spine args
+                  obtain ⟨y, rfl⟩ := List.length_eq_one_iff.mp l1
+                  cases List.eq_nil_of_length_eq_zero l2
+                  cases List.eq_nil_of_length_eq_zero l3
+                  change Ty.arrow (Ty.draft y) .borrow .pure
+                    (.arrow (Ty.db y) .own .pure .anyDb) = _ at eq
+                  subst eq
+                  cases h3 with
+                  | cons tx h3 =>
+                    cases h3
+                    cases h2 with
+                    | cons h2 =>
+                      have last := h2.nil_inv
+                      rw [Ty.arrow.injEq] at last
+                      obtain ⟨rfl, -, -, -⟩ := last
+                      obtain ⟨tag, rfl, h⟩ := db_form hasDb va ta
+                      have tagEq := current tag rfl
+                      subst tagEq h
+                      obtain ⟨pp, vv, rfl⟩ := spine_one spine rfl
+                      have rowsX : RowsIn store x := fun e r h => rowsF e r (by
+                        rw [entityRows_app, List.mem_append]; exact .inr h)
+                      obtain ⟨store₁, applied, _⟩ := applyDraft_form hasDb _ x rfl store wf
+                        (args x (by simp)) rowsX tx
+                      have persisted : ∃ store', store.persist x = some store' := by
+                        simp [DbStore.persist, applied]
+                      obtain ⟨store', persisted⟩ := persisted
+                      exact .inr ⟨_, _, .persist rfl (args x (by simp)) persisted⟩
+  · exact .inl (.ctor (spineApp _ head) values)
+  · generalize h : (Ty.arrow d m effect r : SemTy) = t at tf
+    cases tf <;> cases h
+
+private theorem letIn_rhs {sig : Signature} {ann : Option (PolyAnn SemTy)} {rhs body : Elab}
+    (owned : Owned sig cur k [] 0 .pure ⟨[], state⟩ (.letIn ann rhs body) ty after) :
+    ∃ t a, Owned sig cur k [] 0 .pure ⟨[], state⟩ rhs t a := by
+  cases owned with
+  | letIn _ hrhs _ =>
+      obtain ⟨t, inst⟩ := Scheme.InstanceIn.exists sig k _
+      exact ⟨t, _, hrhs k (le_refl _) t inst⟩
+
+private theorem match_parts {sig : Signature} {scrutinee : Elab}
+    {branches : List (Pattern × Elab)}
+    (owned : Owned sig cur k [] 0 .pure ⟨[], state⟩ (.match scrutinee branches) ty after) :
+    ∃ (type : DeclId) (args : List SemTy) (decl : DataDecl) (a : Held),
+      Owned sig cur k [] 0 .pure ⟨[], state⟩ scrutinee (Ty.apps (.con type) args) a ∧
+      sig.data? type = some decl ∧ branches ≠ [] ∧
+      (∀ pattern ∈ branches.map (·.1),
+        pattern.ctor.type = type ∧ pattern.ctor.index < decl.ctors.length) := by
+  cases owned with
+  | «match» hs found _ _ ne pats => exact ⟨_, _, _, _, hs, found, ne, pats⟩
+
+private theorem progress_aux {sig : Signature} {store : DbStore SemTy} (wf : store.WF sig)
+    (lt : store.current < k) (expr : Elab) :
+    RowsIn store expr → Exhaustive sig expr → ∀ (state : DbState) (ty : SemTy) (after : Held),
+      Owned sig store.current k [] 0 .pure ⟨[], state⟩ expr ty after →
+      Eval.Value expr ∨ ∃ store' next, Eval.Step store expr store' next := by
+  induction expr using Expr.induction with
+  | lit => intros; exact .inl .lit
+  | ctor => intros; exact .inl (.ctor rfl (fun _ h => nomatch h))
+  | versioned => intros; exact .inl .versioned
+  | lambda => intros; exact .inl .lambda
+  | primOp op =>
+      intros
+      cases arity : op.arity with
+      | none => exact .inl (.draft rfl arity (fun _ h => nomatch h))
+      | some n =>
+          refine .inl (.primOp rfl arity ?_ (fun _ h => nomatch h))
+          cases op with
+          | intAdd | intSub | intLt | charLt => cases arity; decide
+          | db op => cases op <;> cases arity <;> decide
+  | var index =>
+      intro _ _ state ty after owned
+      cases owned with
+      | varFree get => simp at get
+      | varConsume get => simp at get
+  | fix self body => intros; exact .inr ⟨_, _, .fixUnfold⟩
+  | letIn ann rhs body ihr _ =>
+      intro rows exhaustive state ty after owned
+      cases exhaustive with
+      | letIn exRhs _ =>
+          obtain ⟨t, a, h⟩ := letIn_rhs owned
+          rcases ihr (fun e r m => rows e r (by
+              simp only [Expr.entityRows, List.mem_append]; exact .inl m)) exRhs _ _ _ h with
+            value | ⟨_, _, step⟩
+          · exact .inr ⟨_, _, .letValue value⟩
+          · exact .inr ⟨_, _, .letRhs step⟩
+  | «match» scrutinee branches ihs _ =>
+      intro rows exhaustive state ty after owned
+      cases exhaustive with
+      | «match» exScrutinee _ covers =>
+          obtain ⟨type, args, decl, a, hs, found, ne, pats⟩ := match_parts owned
+          rcases ihs (fun e r m => rows e r (by
+              simp only [Expr.entityRows, List.mem_append]; exact .inl m)) exScrutinee
+              _ _ _ hs with value | ⟨_, _, step⟩
+          · obtain ⟨b, hb⟩ := List.exists_mem_of_ne_nil _ ne
+            have memPattern : b.1 ∈ branches.map (·.1) := List.mem_map_of_mem hb
+            have nonempty : decl.ctors ≠ [] := by
+              intro h
+              have := (pats _ memPattern).2
+              rw [h] at this
+              exact Nat.not_lt_zero _ this
+            obtain ⟨index, ctor, hidden, fields, getCtor, spine, _⟩ :=
+              Owned.data_value value found nonempty hs
+            have covered : (⟨type, index⟩ : CtorRef) ∈ branches.map (·.1.ctor) := by
+              have h := covers b.1.ctor (List.mem_map.mpr ⟨b, hb, rfl⟩) decl (by
+                  rw [(pats _ memPattern).1]; exact (Signature.data?_eq_some found).1) index
+                (List.getElem?_eq_some_iff.mp getCtor).1
+              rwa [(pats _ memPattern).1] at h
+            obtain ⟨c, hc, hcref⟩ := List.mem_map.mp covered
+            have : ∃ body, Expr.findBranch ⟨type, index⟩ branches = some body := by
+              unfold Expr.findBranch
+              cases h : branches.find? (·.1.ctor == ⟨type, index⟩) with
+              | none =>
+                  have := List.find?_eq_none.mp h c hc
+                  simp [hcref] at this
+              | some x => exact ⟨x.2, rfl⟩
+            obtain ⟨body, branch⟩ := this
+            exact .inr ⟨_, _, .matchCtor value spine branch⟩
+          · exact .inr ⟨_, _, .matchScrutinee step⟩
+  | app function argument passing via ihf iha _ =>
+      intro rows exhaustive state ty after owned
+      have rowsF : RowsIn store function :=
+        fun e r h => rows e r (by rw [entityRows_app]; exact List.mem_append_left _ h)
+      have rowsA : RowsIn store argument :=
+        fun e r h => rows e r (by rw [entityRows_app]; exact List.mem_append_right _ h)
+      cases exhaustive with
+      | app exF exA =>
+          have ihF := ihf rowsF exF
+          have ihA := iha rowsA exA
+          have reading : ∀ {held effect}, CallOk sig store.current k [] 0 .pure held function
+              effect → ¬ function.Waiting →
+              effect = .pure ∨ effect = .reads (.rigid store.current) := by
+            intro held effect ok notWaiting
+            rcases ok with ⟨w, _⟩ | reads
+            · exact absurd w notWaiting
+            · cases reads with
+              | pure => exact .inl rfl
+              | caller => exact .inl rfl
+              | var _ lt => exact absurd lt (Nat.not_lt_zero _)
+              | live => exact .inr rfl
+          cases owned with
+          | app hf ha _ call =>
+              rcases ihF _ _ _ hf with vf | ⟨_, _, step⟩
+              · have typing := hf.runtimeTyping
+                rw [(held_nil hf.le).1] at ha
+                rcases ihA _ _ _ ha with va | ⟨_, _, step⟩
+                · refine redex wf vf va rowsF rowsA typing ha.runtimeTyping (reading call) ?_
+                  intro t h
+                  subst h
+                  cases ha with
+                  | db => rfl
+                · exact .inr ⟨_, _, .appArgument vf step⟩
+              · exact .inr ⟨_, _, .appFunction step⟩
+          | appLend hf hasDb lends call =>
+              rcases ihF _ _ _ hf with vf | ⟨_, _, step⟩
+              · have typing := hf.runtimeTyping
+                rw [(held_nil hf.le).1] at lends
+                obtain ⟨_, rfl, rfl⟩ := lends_live lends
+                exact redex wf vf .versioned rowsF rowsA typing (.db lt) (reading call)
+                  (fun t h => by cases h; rfl)
+              · exact .inr ⟨_, _, .appFunction step⟩
+          | appWaiting found inst waiting =>
+              obtain ⟨op, operands, arity, spine, ha, short⟩ := waiting
+              cases spine
+              refine .inl (.primOp rfl ha (by simpa using short) fun a h => ?_)
+              rw [List.mem_singleton.mp h]
+              exact .versioned
+          | appAt hf hasDb passes call =>
+              rcases ihF _ _ _ hf with vf | ⟨_, _, step⟩
+              · have typing := hf.runtimeTyping
+                rw [(held_nil hf.le).1] at passes
+                cases passes with
+                | var _ lt => exact absurd lt (Nat.not_lt_zero _)
+                | live =>
+                    exact redex wf vf .versioned rowsF rowsA typing (.db lt) (reading call)
+                      (fun t h => by cases h; rfl)
+              · exact .inr ⟨_, _, .appFunction step⟩
+/-! ## The run -/
+
+private theorem Expr.IsData.exhaustive {expr : Elab} (data : expr.IsData) : Exhaustive sig expr := by
+  induction data with
+  | lit => exact .lit
+  | entity => exact .versioned
+  | ctor => exact .ctor
+  | app _ _ functionIh argumentIh => exact .app functionIh argumentIh
+
+/-- A well-formed store's values are plain data, so they are exhaustive. -/
+private theorem DbStore.WF.exhaustive {store : DbStore SemTy} (wf : store.WF sig) :
+    store.Exhaustive sig := by
+  intro entity row column value found
+  simp only [DbStore.column?, Option.bind_eq_bind, Option.bind_eq_some_iff] at found
+  obtain ⟨rows, foundRows, values, foundRow, foundValue⟩ := found
+  have rowMem := List.mem_of_getElem? foundRow
+  obtain ⟨decl, _, ok⟩ := wf entity rows foundRows (List.ne_nil_of_mem rowMem)
+  have all := ok values rowMem
+  have valueMem := List.mem_of_getElem? foundValue
+  clear foundValue foundRow rowMem
+  generalize decl.columns = columns at all
+  induction all with
+  | nil => cases valueMem
+  | cons head _ ih =>
+      rcases List.mem_cons.mp valueMem with rfl | mem
+      · exact head.isData.exhaustive
+      · exact ih mem
 
 /-- Every step keeps the configuration, one version deeper if it is a write. -/
 theorem Config.step (config : Config sig k ty store expr)
     (step : Eval.Step store expr store' next) :
     ∃ k', k ≤ k' ∧ Config sig k' ty store' next := by
-  sorry
+  obtain ⟨state, after, owned⟩ := config.owned
+  have exhaustive := Exhaustive.step config.storeWF.exhaustive config.exhaustive step
+  have rows : ∀ count : DeclId → Nat, (∀ e, store.count e ≤ count e) →
+      ∀ entity row, (entity, row) ∈ next.entityRows → row < count entity := by
+    intro count le entity row h
+    refine Nat.lt_of_lt_of_le ?_ (le entity)
+    rcases next_rows step config.storeWF _ h with h | h
+    · exact config.rows _ _ h
+    · exact h
+  have fresh := config.fresh
+  have cur : store.current < store.fresh := fresh ▸ config.current
+  rcases owned_step step config.storeWF config.rows k state ty after cur (le_of_eq fresh) owned
+    with ⟨rfl, after', h, _⟩ | ⟨c, f, wf', count, _, _, h⟩
+  · exact ⟨k, le_refl _, ⟨config.storeWF, fresh, config.current,
+      rows _ (fun _ => le_rfl), exhaustive, _, _, h⟩⟩
+  · have lt : store.fresh < k + 1 := fresh ▸ Nat.lt_succ_self k
+    refine ⟨k + 1, Nat.le_succ _, ⟨wf', ?_, ?_, rows _ count, exhaustive, _, _,
+      h (k + 1) (Nat.le_succ _) lt⟩⟩
+    · rw [f, fresh]
+    · rw [c]; exact lt
 
 /-- A program that is not a value can step. -/
 theorem Config.progress (config : Config sig k ty store expr) :
     Eval.Value expr ∨ ∃ store' next, Eval.Step store expr store' next := by
-  sorry
+  obtain ⟨state, after, owned⟩ := config.owned
+  exact progress_aux config.storeWF config.current expr config.rows config.exhaustive
+    state ty after owned
 
 /-- So the whole run is safe. -/
 theorem Config.steps (config : Config sig k ty store expr)

@@ -1,15 +1,9 @@
-import EPL.Least
-import EPL.Programs
-import EPL.Spec.Eval
 import EPL.Spec.Affine
+import EPL.Spec.Resolve
+import EPL.Spec.Start
 
 /-!
 # EPL: the headline theorems
-
-**Statements only, for now.** Effects, ownership, affinity and the versioned
-store changed every definition the proofs in `EPL.Spec` are about; the
-proofs are being redone, and until they are, most theorems here are `sorry`.
-The axiom guards at the end come back with the proofs.
 
 There are two kinds of program: closed ones (`infer`), and whole programs that
 get a db (`inferProgram`). For each:
@@ -25,19 +19,65 @@ get a db (`inferProgram`). For each:
   it never happens.
 * `evaluate`, `evaluateProgram`: infer, check, and run, returning a typed value
   or a typed term that can still step.
+
+The proofs are in `EPL.Spec`: `EPL.Spec.Resolve` for inference, and
+`EPL.Spec.Safety` for evaluation, with the invariant `Owned`
+(`EPL.Spec.Owned`).
 -/
 
 namespace EPL
 
 /-! ## Inference -/
 
+private theorem Ctx.wf_nil {k : Nat} : Ctx.WF k ([] : Ctx Empty) := by simp [Ctx.WF]
+
+private theorem Ctx.modesOk_nil {sig : Signature} : Ctx.ModesOk sig ([] : Ctx Empty) := by
+  simp [Ctx.ModesOk]
+
+private theorem programCtx_wf : programCtx.WF 1 := by
+  intro scheme mem
+  simp only [programCtx, List.mem_singleton] at mem
+  subst mem
+  simp [Scheme.WF, Scheme.mono, Ty.db, Ty.Scoped]
+
+private theorem programCtx_modesOk {sig : Signature} : Ctx.ModesOk sig programCtx := by
+  intro scheme mem
+  simp only [programCtx, List.mem_singleton] at mem
+  subst mem
+  simp [Scheme.mono, Ty.db, Ty.ModesOk]
+
+/-- `infer_eq_ok_iff`, for any context. -/
+private theorem inferIn_eq_ok_iff {sig : Signature} {k : Nat} {ctx : Ctx Empty} {src : Source}
+    {result : InferenceResult} (ctxWF : ctx.WF k) (ctxOk : ctx.ModesOk sig) :
+    (inferIn sig k ctx src).map Prod.fst = .ok result ↔
+      IsLeastTyping sig k ctx src result ∧
+        ∀ error, (inferIn sig k ctx src).map Prod.fst = .error error →
+          ¬ error.reason.IsAmbiguity := by
+  cases run : inferIn sig k ctx src with
+  | ok found =>
+      obtain ⟨found, types⟩ := found
+      have least := inferIn_ok ctxWF ctxOk run
+      constructor
+      · intro equal
+        cases equal
+        exact ⟨least, fun error rejected => by cases rejected⟩
+      · rintro ⟨least', -⟩
+        rw [least'.unique least]
+        rfl
+  | error error =>
+      constructor
+      · intro equal
+        cases equal
+      · rintro ⟨least, clear⟩
+        exact (inferIn_error ctxWF ctxOk run (clear error rfl) ⟨result, least⟩).elim
+
 /-- **Soundness and completeness.** `infer` returns `result` exactly if it is
 the program's least typing and inference finds nothing ambiguous. -/
 theorem infer_eq_ok_iff {sig : Signature} {src : Source} {result : InferenceResult} :
     infer sig src = .ok result ↔
       IsLeastTyping sig 0 [] src result ∧
-        ∀ error, infer sig src = .error error → ¬ error.reason.IsAmbiguity := by
-  sorry
+        ∀ error, infer sig src = .error error → ¬ error.reason.IsAmbiguity :=
+  inferIn_eq_ok_iff Ctx.wf_nil Ctx.modesOk_nil
 
 /-- `infer` rejects exactly the programs that have no least typing, and those
 in which it finds something ambiguous. So any other error, such as a type
@@ -80,43 +120,45 @@ theorem infer_least {sig : Signature} {src : Source} {result : InferenceResult}
 /-- An accepted program is typed at the inferred elaboration and type. -/
 theorem infer_typing {sig : Signature} {src : Source} {result : InferenceResult}
     (accepted : infer sig src = .ok result) :
-    Typing sig 0 [] 0 .pure src result.elaboration result.ty := by
-  sorry
+    Typing sig 0 [] 0 .pure src result.elaboration result.ty :=
+  (infer_sound accepted).typing
 
 /-- The inferred type is closed. -/
 theorem infer_ty_wf {sig : Signature} {src : Source} {result : InferenceResult}
-    (accepted : infer sig src = .ok result) : result.ty.WF 0 := by
-  sorry
+    (accepted : infer sig src = .ok result) : result.ty.WF 0 :=
+  TypingWith.regular Ctx.wf_nil (infer_sound accepted)
 
 /-- `infer_eq_ok_iff` for a whole program: `src` with its db the variable 0, at
 version `rigid 0` (`programCtx`). -/
 theorem inferProgram_eq_ok_iff {sig : Signature} {src : Source} {result : InferenceResult} :
     inferProgram sig src = .ok result ↔
       IsLeastTyping sig 1 programCtx src result ∧
-        ∀ error, inferProgram sig src = .error error → ¬ error.reason.IsAmbiguity := by
-  sorry
-
-/-! ## Checks -/
-
-/-- The exhaustiveness check decides the relation. -/
-theorem Expr.exhaustive_iff' {sig : Signature} {expr : Expr A} :
-    expr.exhaustive sig = true ↔ Exhaustive sig expr := by
-  sorry
+        ∀ error, inferProgram sig src = .error error → ¬ error.reason.IsAmbiguity :=
+  inferIn_eq_ok_iff programCtx_wf programCtx_modesOk
 
 /-! ## Accepted programs run safely -/
 
-/-- An accepted program's elaboration is typed as a running program. -/
-theorem infer_runtimeTyping {sig : Signature} {src : Source} {result : InferenceResult}
-    (accepted : infer sig src = .ok result) :
-    RuntimeTyping sig 0 [] .pure result.elaboration result.ty := by
-  sorry
+/-- The empty store is well formed: the theorems about stores apply to a program
+that starts with no rows. -/
+theorem DbStore.wf_empty {sig : Signature} : (DbStore.empty : DbStore SemTy).WF sig := by
+  intro entity rows found
+  simp [DbStore.empty] at found
 
-/-- Every term an accepted program reaches has its type. -/
+private theorem Config.typed (config : Config sig k ty store expr) :
+    RuntimeTyping sig k [] .pure expr ty := by
+  obtain ⟨_, _, owned⟩ := config.owned
+  exact owned.runtimeTyping
+
+/-- Every term an accepted program reaches has its type. (At some depth: one
+rigid level per version of the db, see `RuntimeTyping`.) -/
 theorem infer_steps_typed {sig : Signature} {src : Source} {result : InferenceResult}
-    (accepted : infer sig src = .ok result) (affine : Affine sig [] result.elaboration after)
+    (accepted : infer sig src = .ok result) (exhaustive : Exhaustive sig src)
+    (affine : Affine sig [] result.elaboration after)
     (steps : Eval.Steps result.start (store, expr)) :
-    RuntimeTyping sig 0 [] .pure expr result.ty := by
-  sorry
+    ∃ k, RuntimeTyping sig k [] .pure expr result.ty := by
+  obtain ⟨k, -, config⟩ := (Config.start (infer_sound accepted) exhaustive affine
+    DbStore.wf_empty ⟨rfl, rfl⟩).steps steps
+  exact ⟨k, config.typed⟩
 
 /-- **Type safety.** An accepted program whose matches are exhaustive and whose
 use of dbs is affine never gets stuck. -/
@@ -125,7 +167,9 @@ theorem infer_type_safety {sig : Signature} {src : Source} {result : InferenceRe
     (affine : Affine sig [] result.elaboration after)
     (steps : Eval.Steps result.start (store, expr)) :
     Eval.Value expr ∨ ∃ store' next, Eval.Step store expr store' next := by
-  sorry
+  obtain ⟨_, -, config⟩ := (Config.start (infer_sound accepted) exhaustive affine
+    DbStore.wf_empty ⟨rfl, rfl⟩).steps steps
+  exact config.progress
 
 /-! ## Whole programs: no stale reads -/
 
@@ -134,11 +178,14 @@ theorem infer_type_safety {sig : Signature} {src : Source} {result : InferenceRe
 theorem program_steps_typed {sig : Signature} {src : Source} {result : InferenceResult}
     {store₀ store : DbStore SemTy} {expr : Elab} {after : List Usage}
     (hasDb : sig.HasDb) (accepted : inferProgram sig src = .ok result)
+    (exhaustive : Exhaustive sig src)
     (affine : Affine sig [.affine (.owned false)] result.elaboration after)
     (storeWF : store₀.WF sig) (initial : store₀.current = 0 ∧ store₀.fresh = 1)
     (steps : Eval.Steps (result.startProgram store₀) (store, expr)) :
     ∃ k, RuntimeTyping sig k [] .pure expr result.ty := by
-  sorry
+  obtain ⟨k, -, config⟩ := (Config.startProgram hasDb (inferProgram_eq_ok_iff.mp accepted).1.1
+    exhaustive affine storeWF initial).steps steps
+  exact ⟨k, config.typed⟩
 
 /-- **No stale reads.** A whole program that is accepted, exhaustive and
 affine (its db owned), run against a well-formed store at version 0, never
@@ -153,13 +200,9 @@ theorem program_no_stale_reads {sig : Signature} {src : Source} {result : Infere
     (storeWF : store₀.WF sig) (initial : store₀.current = 0 ∧ store₀.fresh = 1)
     (steps : Eval.Steps (result.startProgram store₀) (store, expr)) :
     Eval.Value expr ∨ ∃ store' next, Eval.Step store expr store' next := by
-  sorry
-
-/-- The empty store is well formed, so the two theorems above apply to a
-program that starts with no rows. -/
-theorem DbStore.wf_empty {sig : Signature} : (DbStore.empty : DbStore SemTy).WF sig := by
-  intro entity rows found
-  simp [DbStore.empty] at found
+  obtain ⟨_, -, config⟩ := (Config.startProgram hasDb (inferProgram_eq_ok_iff.mp accepted).1.1
+    exhaustive affine storeWF initial).steps steps
+  exact config.progress
 
 /-! ## A proof-carrying pipeline -/
 
@@ -234,9 +277,10 @@ def evaluate (sig : Signature) (src : Source) (fuel : Nat) :
         | .error error => .error (.notAffine error)
         | .ok _ =>
             .ok ⟨result, Eval.outcome fuel result.start result.ty
-              (fun _ _ steps => ⟨0, infer_steps_typed accepted (checkAffine_sound checked) steps⟩)
+              (fun _ _ steps => infer_steps_typed accepted (Expr.exhaustive_iff.mp exhaustive)
+                (checkAffine_sound checked) steps)
               (fun _ _ steps =>
-                infer_type_safety accepted (Expr.exhaustive_iff'.mp exhaustive)
+                infer_type_safety accepted (Expr.exhaustive_iff.mp exhaustive)
                   (checkAffine_sound checked) steps)⟩
       else .error .notExhaustive
 
@@ -254,11 +298,41 @@ def evaluateProgram (sig : Signature) (src : Source) (fuel : Nat) :
           | .ok _ =>
               .ok ⟨result, Eval.outcome fuel (result.startProgram .empty) result.ty
                 (fun _ _ steps =>
-                  program_steps_typed hasDb accepted (checkAffine_sound checked) DbStore.wf_empty ⟨rfl, rfl⟩ steps)
+                  program_steps_typed hasDb accepted (Expr.exhaustive_iff.mp exhaustive)
+                    (checkAffine_sound checked) DbStore.wf_empty ⟨rfl, rfl⟩ steps)
                 (fun _ _ steps => program_no_stale_reads hasDb accepted
-                  (Expr.exhaustive_iff'.mp exhaustive) (checkAffine_sound checked)
+                  (Expr.exhaustive_iff.mp exhaustive) (checkAffine_sound checked)
                   DbStore.wf_empty ⟨rfl, rfl⟩ steps)⟩
         else .error .notExhaustive
   else .error .noDb
+
+/-! ## Axioms
+
+The build fails if a headline theorem comes to depend on anything but Lean's
+three standard axioms. -/
+
+/-- info: 'EPL.infer_eq_ok_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms infer_eq_ok_iff
+
+/-- info: 'EPL.infer_eq_error_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms infer_eq_error_iff
+
+/-- info: 'EPL.inferProgram_eq_ok_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms inferProgram_eq_ok_iff
+
+/-- info: 'EPL.infer_type_safety' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms infer_type_safety
+
+/-- info: 'EPL.program_steps_typed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms program_steps_typed
+
+/-- info: 'EPL.program_no_stale_reads' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms program_no_stale_reads
+
+/-- info: 'EPL.evaluate' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms evaluate
+
+/-- info: 'EPL.evaluateProgram' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms evaluateProgram
 
 end EPL
