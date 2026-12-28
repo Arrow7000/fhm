@@ -562,5 +562,11 @@ def programRejection (src : Source) : Option InferErrorReason :=
     (.match (.var 0) [(⟨⟨5, 0⟩, 0⟩, int 0), (⟨⟨5, 1⟩, 1⟩, int 1)])) =
   some (.affineInstantiation (Ty.db (.rigid 0)))
 
-end EPL.DbTests
+-- `fun (x : !_) => ()`: `x` must be affine, but nothing says what it is.
+#guard match programRejection (lamOwn (.lit .unit)) with
+  | some (.undeterminedOwned (.var _)) => true
+  | _ => false
+-- Applied to the db, it is known.
+#guard programRejection (app (lamOwn (.lit .unit)) (.var 0)) = none
 
+end EPL.DbTests

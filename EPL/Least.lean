@@ -100,14 +100,15 @@ def IsLeastTyping (sig : Signature) (k : Nat) (ctx : Ctx Empty) (src : Source)
       result.elaboration.Le elaboration ∧ result.ty.Le ty
 
 /-- Inference gave up because something is ambiguous where it had to decide:
-which db a call reads through, or a hole in a signature. These are the only
+which db a call reads through, a hole in a signature, or whether something
+that is taken with `!` is a db. These are the only
 errors that a program with a least typing can get, when that typing only
 shows by trying out the possibilities, which inference does not do. For
 example, with `db : !Db v` a parameter and `p : Person _` another, in a
 function whose signature says that it reads nothing, `p.age` can only read
 through `db`, so `_` must be `v`; inference asks for `v` to be written. -/
 def InferErrorReason.IsAmbiguity : InferErrorReason → Prop
-  | .ambiguousRead | .ambiguousSignature .. => True
+  | .ambiguousRead | .ambiguousSignature .. | .undeterminedOwned _ => True
   | _ => False
 
 end EPL

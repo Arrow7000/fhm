@@ -20,8 +20,10 @@ certain, so it goes in rounds until nothing changes (`decideRounds`):
 * at every explicit let, for the calls of its right-hand side, before its
   annotation's holes are generalised: a hole may be fixed only by what a call
   in the definition reads;
-* at the end of the program (`resolveCalls`), where every effect that nothing
-  constrains then becomes `pure`, and every mode `borrow`.
+* at the end of the program. Then every effect that nothing constrains
+  becomes `pure`, and every mode `borrow`; a call that is still undecided
+  because of its effect is pure, and any other one is ambiguous
+  (`PendingCall.open?`).
 
 The store's length is the allocation frontier: `?store.length` is the next
 fresh metavariable.
@@ -212,6 +214,10 @@ inductive InferErrorReason where
   /-- Which db this call reads through is not determined: its version is
   unknown, and it could be one of the dbs in scope. -/
   | ambiguousRead
+  /-- Something of type `ty` is owned (or taken at a mode variable) here, or may
+  have to be lent, but nothing determines `ty`, so it is not known whether it
+  is a db. -/
+  | undeterminedOwned (ty : InfTy)
   /-- A type variable (of a polymorphic binding, constructor or operator) is
   instantiated here with an affine type: that would let it be copied. -/
   | affineInstantiation (ty : InfTy)
@@ -332,48 +338,59 @@ structure PendingLambda where
 def PendingLambda.under (step : ExprStep) (pending : PendingLambda) : PendingLambda :=
   { pending with path := step :: pending.path }
 
-/-- Types that must not be affine and must follow the kind rule for modes
-(`Ty.ModesOk`), checked after solving. -/
-structure PendingNonAffine where
+/-- Why the types of a `PendingTypes` are checked. -/
+inductive PendingKind where
+  /-- A scheme's type variables are instantiated with them
+  (`Scheme.InstanceIn`): they are not affine and follow the kind rule for
+  modes (`Ty.ModesOk`). -/
+  | instantiation
+  /-- The type of a `fix`: the same. -/
+  | fix
+  /-- The type of an explicit let: it follows the kind rule for modes. -/
+  | annotation
+  deriving DecidableEq, Repr
+
+/-- Types to check once they are solved. -/
+structure PendingTypes where
   path : List ExprStep
-  /-- The type of a `fix`, rather than the types that a scheme's type
-  variables are instantiated with (`Scheme.InstanceIn`). -/
-  isFix : Bool
+  kind : PendingKind
   types : List InfTy
   deriving Repr
 
-def PendingNonAffine.under (step : ExprStep) (pending : PendingNonAffine) : PendingNonAffine :=
+def PendingTypes.under (step : ExprStep) (pending : PendingTypes) : PendingTypes :=
   { pending with path := step :: pending.path }
 
-/-- What is left to check once the whole program has been inferred. -/
+/-- What is left to decide and to check. The calls and the lambdas are in the
+order of their nodes: an application before those inside it, a function before
+its argument, and so on (see `Expr.fill`). -/
 structure Pending where
   calls : List PendingCall
-  nonAffine : List PendingNonAffine
+  types : List PendingTypes
   lambdas : List PendingLambda
   deriving Repr
 
 instance : Append Pending := ⟨fun left right => ⟨left.calls ++ right.calls,
-  left.nonAffine ++ right.nonAffine, left.lambdas ++ right.lambdas⟩⟩
+  left.types ++ right.types, left.lambdas ++ right.lambdas⟩⟩
 
 def Pending.empty : Pending := ⟨[], [], []⟩
 
 /-- Instantiating a scheme's type variables with `args`, here. -/
-def Pending.instance (args : List InfTy) : Pending := ⟨[], [⟨[], false, args⟩], []⟩
+def Pending.instance (args : List InfTy) : Pending := ⟨[], [⟨[], .instantiation, args⟩], []⟩
 
 def Pending.under (step : ExprStep) (pending : Pending) : Pending :=
-  ⟨pending.calls.map (.under step), pending.nonAffine.map (.under step),
+  ⟨pending.calls.map (.under step), pending.types.map (.under step),
     pending.lambdas.map (.under step)⟩
 
 /-- Renumber the branch of every path, as `InferError.nextBranch`. -/
 def Pending.nextBranch (pending : Pending) : Pending :=
   ⟨pending.calls.map fun call => { call with path := nextBranchPath call.path },
-    pending.nonAffine.map fun types => { types with path := nextBranchPath types.path },
+    pending.types.map fun types => { types with path := nextBranchPath types.path },
     pending.lambdas.map fun lambda => { lambda with path := nextBranchPath lambda.path }⟩
 
 structure Inferred where
   ty : InfTy
-  /-- The elaboration, with every note still `.own`/`.pure`, and every
-lambda's mode the written one. -/
+  /-- The elaboration, with every note still `.own`/`.pure`, and every lambda's
+  mode the written one (see `Expr.fill`). -/
   elaboration : Expr InfTy
   store : MStore
   /-- The type of every node, as inferred so far (see `TypeTree`). -/
@@ -396,7 +413,7 @@ def InfTy.dbVersion? : InfTy → Option InfTy
 
 /-- The kind rule for modes (`Ty.ModesOk`) on lambdas whose parameter type is
 known by now not to be affine: they borrow it. A lambda that was written to
-own it is left for the final check (`Expr.firstModeError`) to report. -/
+own it is left for the final check (`PendingLambda.problem`) to report. -/
 def PendingLambda.applyKindRule (sig : Signature) (store : MStore) :
     List PendingLambda → MStore
   | [] => store
@@ -451,16 +468,12 @@ if not). Only an affine argument asks for anything:
   variable, whichever the mode says;
 * a db variable from outside the current function body can only be lent, which
   reads it: the mode is `borrow`, and the body reads its version;
-* anything else can only be given away: the mode is `own`.
-
-`final`: no more solving will happen, so an argument whose type is still
-unknown is not affine (any choice for it would do, and a non-affine one is
-allowed). -/
-def PendingCall.decideArgument (sig : Signature) (final : Bool) (call : PendingCall)
-    (store : MStore) : Except InferError (Option MStore) :=
+* anything else can only be given away: the mode is `own`. -/
+def PendingCall.decideArgument (sig : Signature) (call : PendingCall) (store : MStore) :
+    Except InferError (Option MStore) :=
   let argumentTy := store.apply call.argumentTy
   match InfTy.affinity sig argumentTy with
-  | none => pure (if final then some store else none)
+  | none => pure none
   | some false =>
       -- The kind rule (`Ty.ModesOk`): a function borrows what is not affine.
       (some <$> store.unifyMode call.mode .borrow).mapError fun _ =>
@@ -482,53 +495,51 @@ def PendingCall.decideArgument (sig : Signature) (final : Bool) (call : PendingC
 
 /-- Which db the call reads through (`CallEffect`), if that is decided: none
 for a pure call; the innermost local db of its version; or the caller's, as a
-read of the current function body (which unifies). `final`: report a call that
-is still undecided. -/
-def PendingCall.decideVia (final : Bool) (call : PendingCall) (store : MStore) :
+read of the current function body (which unifies). -/
+def PendingCall.decideVia (call : PendingCall) (store : MStore) :
     Except InferError (Option (Via Nat × MStore)) :=
-  let undecided := if final then throw ⟨call.path, .ambiguousRead⟩ else pure none
   match store.applyEff call.effect with
   | .pure => pure (some (.pure, store))
   | .reads version =>
       match findCatcher store version call.locals 0 with
       | .found index => pure (some (.db index, store))
       | .none => do pure (some (.caller, ← call.ambient store (.reads version)))
-      | .undecided => undecided
+      | .undecided => pure none
   | .var id =>
       -- With no db among the locals, the call is pure or a read of the
       -- function body; if the body reads nothing, it must be pure.
-      if call.locals.any (fun ty => ty.any fun ty => (store.apply ty).couldBeDb) then undecided
+      if call.locals.any (fun ty => ty.any fun ty => (store.apply ty).couldBeDb) then pure none
       else
         match store.applyEff call.eff with
         | .pure => do
             let store ← (store.unifyEff (.var id) .pure).mapError fun _ =>
               ⟨call.path, .ambiguousRead⟩
             pure (some (.pure, store))
-        | _ => undecided
+        | _ => pure none
   | effect => do pure (some (.caller, ← call.ambient store effect))
 
 /-- Decide what can be decided about a call. -/
-def PendingCall.decide (sig : Signature) (final : Bool) (call : PendingCall)
-    (store : MStore) : Except InferError (PendingCall × MStore) := do
+def PendingCall.decide (sig : Signature) (call : PendingCall) (store : MStore) :
+    Except InferError (PendingCall × MStore) := do
   let (call, store) ←
     if call.argumentDecided then pure (call, store)
     else
-      match ← call.decideArgument sig final store with
+      match ← call.decideArgument sig store with
       | some store => pure ({ call with argumentDecided := true }, store)
       | none => pure (call, store)
   if call.via.isSome then pure (call, store)
   else
-    match ← call.decideVia final store with
+    match ← call.decideVia store with
     | some (via, store) => pure ({ call with via := some via }, store)
     | none => pure (call, store)
 
 /-- One round: every call in order. -/
-def decideRound (sig : Signature) (final : Bool) :
+def decideRound (sig : Signature) :
     List PendingCall → MStore → Except InferError (List PendingCall × MStore)
   | [], store => pure ([], store)
   | call :: rest, store => do
-      let (call, store) ← call.decide sig final store
-      let (rest, store) ← decideRound sig final rest store
+      let (call, store) ← call.decide sig store
+      let (rest, store) ← decideRound sig rest store
       pure (call :: rest, store)
 
 /-- How many decisions are still to be made (two per call). -/
@@ -541,7 +552,7 @@ def decideRounds (sig : Signature) :
     Nat → List PendingCall → MStore → Except InferError (List PendingCall × MStore)
   | 0, calls, store => pure (calls, store)
   | fuel + 1, calls, store => do
-      let (decided, store) ← decideRound sig false calls store
+      let (decided, store) ← decideRound sig calls store
       if undecidedCount decided = undecidedCount calls then pure (decided, store)
       else decideRounds sig fuel decided store
 
@@ -550,66 +561,108 @@ def decideCalls (sig : Signature) (calls : List PendingCall) (store : MStore) :
     Except InferError (List PendingCall × MStore) :=
   decideRounds sig (undecidedCount calls + 1) calls store
 
-/-- The notes decided for the call at `path`. -/
-abbrev Notes := List (List ExprStep × SemMode × Via Nat)
+/-! ## The notes in the elaboration -/
 
-/-- The notes of a decided call: an affine argument is passed as the
-function takes it (lent if it borrows it, at a mode variable if it takes it
-at one), any other argument is given. -/
-def PendingCall.notes (sig : Signature) (store : MStore) (call : PendingCall) :
-    List ExprStep × SemMode × Via Nat :=
+/-- The notes of an application (see `Expr.app`), the db as its variable. -/
+abbrev Note := SemMode × Via Nat
+
+/-- The notes of a call, when no more solving will happen: an affine argument
+is passed as the function takes it (lent if it borrows it, at a mode variable
+if it takes it at one), any other argument is given. An unsolved mode counts
+as `borrow`, and a call that is undecided because of its effect as pure. -/
+def PendingCall.note (sig : Signature) (store : MStore) (call : PendingCall) : Note :=
   let passing : SemMode :=
     if InfTy.affinity sig (store.apply call.argumentTy) = some true then
       match store.applyMode call.mode with
-      | .borrow => .borrow
+      | .borrow | .var _ => .borrow
       | .rigid level => .rigid level
       | _ => .own
     else .own
-  (call.path, passing, call.via.getD .pure)
+  (passing, call.via.getD .pure)
 
-/-- Decide every call, at the end of the program: as far as the types allow,
-then with the remaining effects `pure`, then finally. The modes that are left
-come last: no decision depends on them. -/
-def resolveCalls (sig : Signature) (calls : List PendingCall) (store : MStore) :
-    Except InferError (MStore × Notes) := do
-  let (calls, store) ← decideCalls sig calls store
-  let (calls, store) ← decideCalls sig calls store.defaultEffects
-  let (calls, store) ← decideRound sig true calls store
-  let store := store.defaultModes
-  pure (store, calls.map (·.notes sig store))
+/-- Whether something is still open about a call when no more solving will
+happen.
 
-/-- Change the subexpression at `path` by `f`. -/
-def Expr.modifyAt (f : Expr InfTy → Expr InfTy) : List ExprStep → Expr InfTy → Expr InfTy
-  | [], expr => f expr
-  | .lambdaBody :: path, .lambda param mode body =>
-      .lambda param mode (Expr.modifyAt f path body)
-  | .appFunction :: path, .app function argument passing via =>
-      .app (Expr.modifyAt f path function) argument passing via
-  | .appArgument :: path, .app function argument passing via =>
-      .app function (Expr.modifyAt f path argument) passing via
-  | .letRhs :: path, .letIn ann rhs body => .letIn ann (Expr.modifyAt f path rhs) body
-  | .letBody :: path, .letIn ann rhs body => .letIn ann rhs (Expr.modifyAt f path body)
-  | .fixBody :: path, .fix self body => .fix self (Expr.modifyAt f path body)
-  | .matchScrutinee :: path, .match scrutinee branches =>
-      .match (Expr.modifyAt f path scrutinee) branches
-  | .matchBranch index :: path, .match scrutinee branches =>
-      .match scrutinee (branches.modify index fun (pattern, body) =>
-        (pattern, Expr.modifyAt f path body))
-  | _, expr => expr
+* An argument of unknown type is taken not to be affine (any choice for its
+  type would do, so one that is not affine does), so the function must be
+  able to borrow it.
+* If the call's effect is unknown, the call is pure. If it reads, but which db
+  it reads through is undecided, that is ambiguous. -/
+def PendingCall.open? (sig : Signature) (store : MStore) (call : PendingCall) :
+    Option InferErrorReason :=
+  let argumentTy := store.apply call.argumentTy
+  let argument : Option InferErrorReason :=
+    if call.argumentDecided then none
+    else
+      match InfTy.affinity sig argumentTy, store.applyMode call.mode with
+      | none, .borrow | none, .var _ => none
+      | _, _ => some (.undeterminedOwned argumentTy)
+  let via : Option InferErrorReason :=
+    if call.via.isSome then none
+    else
+      match store.applyEff call.effect with
+      | .pure | .var _ => none
+      | _ => some .ambiguousRead
+  argument <|> via
 
-/-- Write the notes of the application at `path`. -/
-def Expr.setNotes (passing : SemMode) (via : Via Nat) (path : List ExprStep)
-    (expr : Expr InfTy) : Expr InfTy :=
-  Expr.modifyAt (fun
-    | .app function argument _ _ => .app function argument passing (via.map .var)
-    | expr => expr) path expr
+mutual
+/-- The number of applications in the expression. -/
+def Expr.callCount : Expr A → Nat
+  | .lit _ | .primOp _ | .ctor _ | .var _ | .versioned _ => 0
+  | .lambda _ _ body | .fix _ body => body.callCount
+  | .app function argument _ _ => function.callCount + argument.callCount + 1
+  | .letIn _ rhs body => rhs.callCount + body.callCount
+  | .match scrutinee branches => scrutinee.callCount + Expr.callCountBranches branches
 
-/-- Write the mode of the lambda at `path`. -/
-def Expr.setLambdaMode (mode : SemMode) (path : List ExprStep) (expr : Expr InfTy) :
-    Expr InfTy :=
-  Expr.modifyAt (fun
-    | .lambda param _ body => .lambda param mode body
-    | expr => expr) path expr
+/-- `Expr.callCount` of all branch bodies. -/
+def Expr.callCountBranches : List (Pattern × Expr A) → Nat
+  | [] => 0
+  | (_, body) :: rest => body.callCount + Expr.callCountBranches rest
+end
+
+mutual
+/-- The number of lambdas in the expression. -/
+def Expr.lambdaCount : Expr A → Nat
+  | .lit _ | .primOp _ | .ctor _ | .var _ | .versioned _ => 0
+  | .lambda _ _ body => body.lambdaCount + 1
+  | .fix _ body => body.lambdaCount
+  | .app function argument _ _ => function.lambdaCount + argument.lambdaCount
+  | .letIn _ rhs body => rhs.lambdaCount + body.lambdaCount
+  | .match scrutinee branches => scrutinee.lambdaCount + Expr.lambdaCountBranches branches
+
+/-- `Expr.lambdaCount` of all branch bodies. -/
+def Expr.lambdaCountBranches : List (Pattern × Expr A) → Nat
+  | [] => 0
+  | (_, body) :: rest => body.lambdaCount + Expr.lambdaCountBranches rest
+end
+
+mutual
+/-- Write the notes of the applications and the modes of the lambdas, given in
+the order of `Pending`. -/
+def Expr.fill : Expr A → List Note → List SemMode → Expr A
+  | .lambda param _ body, notes, mode :: modes => .lambda param mode (body.fill notes modes)
+  | .app function argument _ _, (passing, via) :: notes, modes =>
+      .app (function.fill (notes.take function.callCount) (modes.take function.lambdaCount))
+        (argument.fill (notes.drop function.callCount) (modes.drop function.lambdaCount))
+        passing (via.map .var)
+  | .letIn ann rhs body, notes, modes =>
+      .letIn ann (rhs.fill (notes.take rhs.callCount) (modes.take rhs.lambdaCount))
+        (body.fill (notes.drop rhs.callCount) (modes.drop rhs.lambdaCount))
+  | .fix self body, notes, modes => .fix self (body.fill notes modes)
+  | .match scrutinee branches, notes, modes =>
+      .match (scrutinee.fill (notes.take scrutinee.callCount) (modes.take scrutinee.lambdaCount))
+        (Expr.fillBranches branches (notes.drop scrutinee.callCount)
+          (modes.drop scrutinee.lambdaCount))
+  | expr, _, _ => expr
+
+/-- `Expr.fill` on the branch bodies, in order. -/
+def Expr.fillBranches :
+    List (Pattern × Expr A) → List Note → List SemMode → List (Pattern × Expr A)
+  | [], _, _ => []
+  | (pattern, body) :: rest, notes, modes =>
+      (pattern, body.fill (notes.take body.callCount) (modes.take body.lambdaCount)) ::
+        Expr.fillBranches rest (notes.drop body.callCount) (modes.drop body.lambdaCount)
+end
 
 /-! ## The algorithm -/
 
@@ -737,7 +790,8 @@ def inferAt (sig : Signature) (k : Nat) (ctx : Ctx Nat) (locals : Nat) (eff : In
         .letIn (some ⟨ann.arity, ann.effects, ann.modes, completed⟩) rhsResult.elaboration
           bodyResult.elaboration,
         bodyResult.store, .node bodyResult.ty [rhsResult.types, bodyResult.types],
-        rhsPending.under .letRhs ++ bodyResult.pending.under .letBody⟩
+        ⟨[], [⟨[], .annotation, [completed]⟩], []⟩ ++
+          rhsPending.under .letRhs ++ bodyResult.pending.under .letBody⟩
   | .fix self body, store => do
       let (selfTy, store) ← (paramTy k store self).getDM (throw (.here .illScopedAnnotation))
       let bodyResult ← (inferAt sig k (.mono selfTy :: ctx) 1 .pure body store).mapError
@@ -745,7 +799,7 @@ def inferAt (sig : Signature) (k : Nat) (ctx : Ctx Nat) (locals : Nat) (eff : In
       let store ← bodyResult.store.unifyAt [] bodyResult.ty selfTy
       pure ⟨selfTy, .fix (some selfTy) bodyResult.elaboration, store,
         .node selfTy [bodyResult.types],
-        ⟨[], [⟨[], true, [selfTy]⟩], []⟩ ++ bodyResult.pending.under .fixBody⟩
+        ⟨[], [⟨[], .fix, [selfTy]⟩], []⟩ ++ bodyResult.pending.under .fixBody⟩
   | .match scrutinee branches, store => do
       -- The first pattern names the type; every pattern must be one of its
       -- constructors.
@@ -810,74 +864,74 @@ def inferBranches (sig : Signature) (k : Nat) (ctx : Ctx Nat) (locals : Nat) (ef
         bodyResult.pending.under (.matchBranch 0) ++ restPending.nextBranch)
 end
 
-/-- The first type that must not be affine and is, as an error. -/
-def firstAffine (sig : Signature) (store : MStore) : List PendingNonAffine → Option InferError
-  | [] => none
-  | pending :: rest =>
-      match pending.types.find? fun ty => InfTy.affinity sig (store.apply ty) = some true with
-      | some ty =>
-          let ty := store.apply ty
-          some ⟨pending.path, if pending.isFix then .affineFix ty else .affineInstantiation ty⟩
-      | none => firstAffine sig store rest
+/-! ## Checks on the solved types -/
 
-/-- Set every lambda's mode in the elaboration, as solved. A lambda without
-`!` that must own its parameter is an error. -/
-def setLambdaModes (store : MStore) (elaboration : Expr InfTy) :
-    List PendingLambda → Except InferError (Expr InfTy)
-  | [] => pure elaboration
-  | lambda :: rest => do
-      let mode := (store.applyMode lambda.mode).ground.getD .borrow
-      if lambda.written = .borrow ∧ mode = .own then
-        throw ⟨lambda.path, .unwrittenOwn (store.apply lambda.paramTy)⟩
-      setLambdaModes store (elaboration.setLambdaMode mode lambda.path) rest
+/-- What is wrong with a function that takes a `domain` in `mode`, by the kind
+rule for modes (`Ty.ModesOk`). An unsolved mode will be `borrow`. -/
+def modeProblem (sig : Signature) (domain : InfTy) : InfMode → Option InferErrorReason
+  | .borrow | .var _ => none
+  | mode =>
+      match InfTy.affinity sig domain with
+      | some true => none
+      | some false => some (.ownNotAffine domain mode)
+      | none => some (.undeterminedOwned domain)
 
-/-- The first arrow of `ty` that breaks the kind rule for modes
-(`Ty.ModesOk`): its argument type and mode. -/
-def Ty.firstModeError (sig : Signature) : Ty V → Option (Ty V × Mode V)
+/-- The first arrow of a type that breaks the kind rule for modes. -/
+def InfTy.modesProblem (sig : Signature) : InfTy → Option InferErrorReason
   | .arrow domain mode _ codomain =>
-      if mode.IsBorrow ∨ domain.Affine sig then
-        domain.firstModeError sig <|> codomain.firstModeError sig
-      else some (domain, mode)
-  | .app function argument => function.firstModeError sig <|> argument.firstModeError sig
+      modeProblem sig domain mode <|> InfTy.modesProblem sig domain <|>
+        InfTy.modesProblem sig codomain
+  | .app function argument =>
+      InfTy.modesProblem sig function <|> InfTy.modesProblem sig argument
   | .prim _ | .con _ | .bvar _ | .rigid _ | .var _ => none
 
-/-- The kind rule for modes as an error at `path`, for the type `ty`. -/
-def modeErrorAt (sig : Signature) (path : List ExprStep) (ty : SemTy) : Option InferError :=
-  (ty.firstModeError sig).map fun (domain, mode) =>
-    ⟨path, .ownNotAffine domain.lift mode.lift⟩
+/-- What is wrong with types that had to be checked once solved. -/
+def PendingTypes.problem (sig : Signature) (store : MStore) (pending : PendingTypes) :
+    Option InferErrorReason :=
+  let types := pending.types.map store.apply
+  let affine : Option InferErrorReason :=
+    (types.find? fun ty => InfTy.affinity sig ty = some true).bind fun ty =>
+      match pending.kind with
+      | .instantiation => some (.affineInstantiation ty)
+      | .fix => some (.affineFix ty)
+      | .annotation => none
+  affine <|> types.findSome? (InfTy.modesProblem sig)
 
-mutual
-/-- The first place where the elaboration breaks the kind rule for modes: a
-lambda that owns (or takes at a mode variable) a parameter that is not
-affine, or a recorded type with such an arrow (`Ty.ModesOk`). -/
-def Expr.firstModeError (sig : Signature) : Elab → Option InferError
-  | .lit _ | .primOp _ | .ctor _ | .var _ | .versioned _ => none
-  | .lambda param mode body =>
-      (param.bind fun paramTy =>
-        if mode.IsBorrow ∨ paramTy.Affine sig then modeErrorAt sig [] paramTy
-        else some (.here (.ownNotAffine paramTy.lift mode.lift))) <|>
-        ((body.firstModeError sig).map (.under .lambdaBody))
-  | .app function argument _ _ =>
-      ((function.firstModeError sig).map (.under .appFunction)) <|>
-        ((argument.firstModeError sig).map (.under .appArgument))
-  | .letIn ann rhs body =>
-      (ann.bind fun ann => modeErrorAt sig [] ann.body) <|>
-        ((rhs.firstModeError sig).map (.under .letRhs)) <|>
-          ((body.firstModeError sig).map (.under .letBody))
-  | .fix self body =>
-      (self.bind (modeErrorAt sig [])) <|> ((body.firstModeError sig).map (.under .fixBody))
-  | .match scrutinee branches =>
-      ((scrutinee.firstModeError sig).map (.under .matchScrutinee)) <|>
-        Expr.firstModeErrorBranches sig 0 branches
+/-- What is wrong with a lambda's mode, once solved: a lambda without `!` that
+must own its parameter, or one that breaks the kind rule for modes. -/
+def PendingLambda.problem (sig : Signature) (store : MStore) (lambda : PendingLambda) :
+    Option InferErrorReason :=
+  let paramTy := store.apply lambda.paramTy
+  let mode := store.applyMode lambda.mode
+  if lambda.written = .borrow ∧ mode = .own then some (.unwrittenOwn paramTy)
+  else modeProblem sig paramTy mode <|> InfTy.modesProblem sig paramTy
 
-/-- `Expr.firstModeError` on the branch bodies, the first numbered `index`. -/
-def Expr.firstModeErrorBranches (sig : Signature) (index : Nat) :
-    List (Pattern × Elab) → Option InferError
-  | [] => none
-  | (_, body) :: rest =>
-      ((body.firstModeError sig).map (.under (.matchBranch index))) <|>
-        Expr.firstModeErrorBranches sig (index + 1) rest
-end
+/-- The head of a type, if it is a metavariable: `?f` in `?f Int`. -/
+def InfTy.headVar? : InfTy → Option Nat
+  | .var id => some id
+  | .app function _ => InfTy.headVar? function
+  | _ => none
+
+/-- A call whose argument could have been lent if its type were a db's, but
+nothing determines the type, nor says that it is not affine. (Not expected
+to happen in a program whose recorded types are all determined: a variable's
+type is recorded where it is bound, unless a match binds it.) -/
+def PendingCall.openArgument? (sig : Signature) (store : MStore) (types : List PendingTypes)
+    (call : PendingCall) : Option InferErrorReason :=
+  let argumentTy := store.apply call.argumentTy
+  let notAffine : List InfTy :=
+    (types.filter (·.kind ≠ .annotation)).flatMap fun pending => pending.types.map store.apply
+  if call.lendable ∧ InfTy.affinity sig argumentTy = none ∧
+      ¬ notAffine.any (fun ty => InfTy.headVar? ty = InfTy.headVar? argumentTy) then
+    some (.undeterminedOwned argumentTy)
+  else none
+
+/-- The first problem in a list, as an error at its path. -/
+def firstProblem (path : α → List ExprStep) (problem : α → Option InferErrorReason)
+    (items : List α) : Except InferError Unit :=
+  match items.findSome? fun item => (problem item).map (InferError.mk (path item)) with
+  | some error => throw error
+  | none => pure ()
 
 /-! ## Closed programs -/
 
@@ -915,16 +969,6 @@ def Expr.firstUndeterminedBranches (index : Nat) :
         Expr.firstUndeterminedBranches (index + 1) rest
 end
 
-/-- The first instantiation, or `fix`, whose type breaks the kind rule for
-modes, as an error. -/
-def firstInstanceModeError (sig : Signature) (store : MStore) :
-    List PendingNonAffine → Option InferError
-  | [] => none
-  | pending :: rest =>
-      match pending.types.findSome? fun ty => (store.apply ty).firstModeError sig with
-      | some (domain, mode) => some ⟨pending.path, .ownNotAffine domain mode⟩
-      | none => firstInstanceModeError sig store rest
-
 /-- A read with no db for it, where the innermost function body or recursive
 definition around it is a recursive definition, says so. -/
 def InferError.inRecursion (error : InferError) : InferError :=
@@ -942,27 +986,32 @@ structure InferenceResult where
 /-- Infer `src` at depth `k` with the variables of `ctx`, all of them local,
 in a body that reads nothing; also return the type of every node of `src`,
 resolved (see `TypeTree`; parts the program leaves undetermined stay
-metavariables). It is accepted exactly when its type and every implicit type
-of its elaboration are determined, every call's notes are decided, no
-type variable is instantiated with an affine type, and only affine arguments
-are owned or taken at a mode variable. -/
+metavariables).
+
+First every call is decided as far as the types allow. Then nothing is solved
+any more, and the rest are checks: that nothing is open about any call
+(`PendingCall.open?`), that no type variable is instantiated with an affine
+type, that only affine arguments are owned or taken at a mode variable, and
+that the program's type and every implicit type of its elaboration are
+determined. -/
 def inferIn (sig : Signature) (k : Nat) (ctx : Ctx Empty) (src : Source) :
     Except InferError (InferenceResult × TypeTree) := Except.mapError .inRecursion do
   let result ← inferAt sig k (ctx.map Scheme.lift) ctx.length .pure src []
-  let (store, notes) ← resolveCalls sig result.pending.calls result.store
-  if let some error := firstAffine sig store result.pending.nonAffine then throw error
-  if let some error := firstInstanceModeError sig store result.pending.nonAffine then throw error
+  let ⟨_, types, lambdas⟩ := result.pending
+  let (calls, store) ← decideCalls sig result.pending.calls result.store
+  firstProblem (·.path) (·.open? sig store) calls
+  firstProblem (·.path) (·.problem sig store) types
+  firstProblem (·.path) (·.problem sig store) lambdas
+  let store := store.defaultEffects.defaultModes
   let resolved := store.apply result.ty
   let ty ← resolved.ground.getDM (throw (.here (.undeterminedType resolved)))
-  let noted := notes.foldl (fun expr (path, passing, via) => expr.setNotes passing via path)
-    result.elaboration
-  let moded ← setLambdaModes store noted result.pending.lambdas
-  let elaboration := store.applyElab moded
+  let elaboration := store.applyElab result.elaboration
   let ground ← (elaboration.traverseAnn Ty.ground).getDM
     -- `firstUndetermined` finds the annotation that `traverseAnn` failed on.
     (throw (elaboration.firstUndetermined.getD (.here (.undeterminedType resolved))))
-  if let some error := ground.firstModeError sig then throw error
-  pure (⟨ground, ty⟩, result.types.map store.apply)
+  firstProblem (·.path) (·.openArgument? sig store types) calls
+  let modes := lambdas.map fun lambda => (store.applyMode lambda.mode).ground.getD .borrow
+  pure (⟨ground.fill (calls.map (·.note sig store)) modes, ty⟩, result.types.map store.apply)
 
 /-- Infer a closed program, also returning the type of every node (see
 `inferIn`). -/

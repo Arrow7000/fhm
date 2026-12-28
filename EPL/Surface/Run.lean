@@ -856,6 +856,9 @@ def _root_.EPL.InferErrorReason.describe (showTy : InfTy → String) (showEff : 
       s!"this function borrows its argument, but `{showTy ty}` is not a db variable, \
         so it cannot be lent (mark the parameter `!` to take it)"
   | .ambiguousRead => "which db this reads through is not determined; annotate the version"
+  | .undeterminedOwned ty =>
+      s!"nothing determines what `{showTy ty}` is here, so whether it is a db that may only be used \
+        once is not known; annotate it"
   | .affineInstantiation ty =>
       s!"a type variable cannot be `{showTy ty}`: values of that type may only be used once"
   | .givesOuter ty =>
