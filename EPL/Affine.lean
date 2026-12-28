@@ -188,9 +188,11 @@ inductive Affine (sig : Signature) : List Usage → Elab → List Usage → Prop
   /-- Scrutinee, then one branch: each branch starts where the scrutinee left
   off, with its fields bound, and ends in some state `branchAfter i` (its
   fields first); the match leaves every outer variable as some branch does
-  (`Usage.Le`). Patterns that typing would reject need no premise. -/
+  (`Usage.Le`). What the scrutinee consumed stays consumed, also if there are
+  no branches. Patterns that typing would reject need no premise. -/
   | «match» {branchAfter : Nat → List Usage} :
       Affine sig before scrutinee middle →
+      List.Forall₂ Usage.Le middle after →
       (∀ (i : Nat) pattern body decl ctor,
         branches[i]? = some (pattern, body) →
         sig.data? pattern.ctor.type = some decl →

@@ -957,7 +957,7 @@ private theorem owned_aux (typing : TypingWith sig Det k ctx locals eff src elab
       ihs ihb =>
       intro usages after ctxWF effWF affine agrees
       cases affine with
-      | @«match» _ _ middle _ _ branchAfter scrutineeAffine branchAffine le =>
+      | @«match» _ _ middle _ _ branchAfter scrutineeAffine whole branchAffine le =>
           have first := ihs ctxWF effWF scrutineeAffine agrees
           have argsWF := (Ty.apps_wf.mp (scrutineeTyping.regular ctxWF)).2
           have middleAgrees := agrees.of_le first.1
@@ -965,7 +965,7 @@ private theorem owned_aux (typing : TypingWith sig Det k ctx locals eff src elab
               branches[i]? = some (pattern, body) →
               branchesElab[i]? = some (pattern, bodyElab) →
               decl.ctors[pattern.ctor.index]? = some ctor →
-              (List.Forall₂ Usage.Le (ctor.fieldUsages sig ++ middle) (branchAfter i) ∧
+              List.Forall₂ Usage.Le (ctor.fieldUsages sig ++ middle) (branchAfter i) ∧
                 (LevelsBelow (k + ctor.existentials) (ctor.fieldUsages sig ++ middle) →
                   ∀ (k' : Nat) (f : Nat → SemTy) (g : Nat → SemEff) (h : Nat → SemMode),
                     (∀ l < k + ctor.existentials,
@@ -979,8 +979,7 @@ private theorem owned_aux (typing : TypingWith sig Det k ctx locals eff src elab
                         (locals + ctor.fields.length) (eff.substRigids f g h)
                         ⟨(ctor.fieldUsages sig ++ middle).map (·.substModes h), state⟩ bodyElab
                         (resultTy.substRigids f g h)
-                        ⟨(branchAfter i).map (·.substModes h), state⟩)) ∧
-                List.Forall₂ Usage.Le middle after := by
+                        ⟨(branchAfter i).map (·.substModes h), state⟩) := by
             intro i pattern body bodyElab ctor hb hElab hctor
             have mem := List.mem_of_getElem? hctor
             have data : sig.data? pattern.ctor.type = some decl := by
@@ -995,27 +994,11 @@ private theorem owned_aux (typing : TypingWith sig Det k ctx locals eff src elab
                 obtain ⟨_, _, rfl⟩ := harg
                 simp [Ty.Affine, Ty.head?]
             have deeper : k ≤ k + ctor.existentials := Nat.le_add_right _ _
-            have inner := ihb i pattern body bodyElab ctor hb hElab hctor
+            exact ihb i pattern body bodyElab ctor hb hElab hctor
               (branchCtxWF found mem argsLen argsWF ctxWF)
               (Ty.Eff.Scoped.mono effWF deeper (le_refl _) (le_refl _) (le_refl _))
               (branchAffine i pattern bodyElab decl ctor hElab data hctor)
               (Ctx.Agrees.append (fields_agree blockNotAffine) middleAgrees)
-            have dropped : List.Forall₂ Usage.Le middle
-                ((branchAfter i).drop ctor.fields.length) := by
-              have := List.forall₂_drop ctor.fields.length inner.1
-              rwa [List.drop_left' (by simp [CtorDecl.fieldUsages])] at this
-            exact And.intro inner
-              (usagesLe_trans dropped (le i pattern bodyElab decl ctor hElab data hctor))
-          have whole : List.Forall₂ Usage.Le middle after := by
-            cases branches with
-            | nil => exact absurd rfl nonempty
-            | cons head rest =>
-                obtain ⟨pattern, body⟩ := head
-                obtain ⟨bodyElab, hElab⟩ :=
-                  exists_branch_of_map_fst (i := 0) aligned (List.getElem?_cons_zero)
-                have index := (patterns pattern (by simp)).2
-                exact (branch 0 pattern body bodyElab _ rfl hElab
-                  (List.getElem?_eq_getElem index)).2
           refine ⟨usagesLe_trans first.1 whole,
             fun levels k' f g h images effectImages modeImages cur state notLive => ?_⟩
           have scrutinee' := first.2 levels k' f g h images effectImages modeImages cur state
@@ -1078,7 +1061,7 @@ private theorem owned_aux (typing : TypingWith sig Det k ctx locals eff src elab
                 obtain ⟨field, _, eq⟩ := hmem
                 exact ofTy_levels level consumed eq
               · exact levels.of_le first.1 level consumed hmem
-            have inner := (branch i pattern body bodyElab ctor hb hElab hctor).1
+            have inner := branch i pattern body bodyElab ctor hb hElab hctor
             have body' := inner.2 (branchLevels.mono (Nat.le_add_right _ _))
               k'' f' g' h' images' effectImages' modeImages' cur state notLive
             have block : (rigidBlock k ctor.existentials).map (·.substRigids f' g' h') =

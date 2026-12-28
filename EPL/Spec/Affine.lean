@@ -3,9 +3,10 @@ import EPL.AffineCheck
 /-!
 # Checking affinity
 
-The check is sound for the relation: what `checkAffine` accepts, `Affine`
-allows, with the usages the check returns. (Only soundness: at a match the
-relation leaves some choice in the usages after it, and the check makes one.)
+The check decides the relation (`checkAffine_iff`): `checkAffine` accepts
+exactly what `Affine` allows. At a match the relation leaves some choice in the
+usages after it; the check returns the least one, which counts the fewest
+variables as consumed.
 -/
 
 namespace EPL
@@ -335,7 +336,7 @@ private theorem checkAffine_sound_le {sig : Signature} (expr : Elab) :
                   | some ctor =>
                       (checkAffine sig (ctor.fieldUsages sig ++ middle) body).toOption.getD []
                   | none => []
-              | none => []) scrutineeSound.1 ?_ ?_,
+              | none => []) scrutineeSound.1 joined.1 ?_ ?_,
             Usage.forall₂_le_trans scrutineeSound.2 joined.1⟩
           · intro i pattern body decl ctor branch data found
             obtain ⟨bodyAfter, bodyOk, _⟩ := checkBranches_mem branchesOk branch data found
@@ -352,5 +353,242 @@ private theorem checkAffine_sound_le {sig : Signature} (expr : Elab) :
 theorem checkAffine_sound {sig : Signature} {usages after : List Usage} {expr : Elab}
     (checked : checkAffine sig usages expr = .ok after) : Affine sig usages expr after :=
   (checkAffine_sound_le expr usages after checked).1
+
+/-! ## Completeness -/
+
+private theorem Except.mapError_bind {ε ε' α β : Type} {first : Except ε α} {f : ε → ε'}
+    {next : α → Except ε' β} {value : α} (ok : first = .ok value) :
+    (first.mapError f >>= next) = next value := by
+  rw [ok]
+  rfl
+
+private theorem Usage.join_le {a b whole : Usage} (ha : Usage.Le a whole)
+    (hb : Usage.Le b whole) : Usage.Le (Usage.join a b) whole := by
+  rcases ha with rfl | ⟨rfl, rfl⟩ | ⟨level, rfl, rfl⟩
+  · rcases hb with rfl | ⟨rfl, rfl⟩ | ⟨level, rfl, rfl⟩
+    · have : Usage.join b b = b := by
+        rcases b with _ | (_ | (_ | _) | ⟨_, (_ | _)⟩) <;> rfl
+      simp [this, Usage.Le]
+    all_goals simp [Usage.join, Usage.Le]
+  · rcases hb with rfl | ⟨rfl, _⟩ | ⟨_, _, h⟩
+    · simp [Usage.join, Usage.Le]
+    · simp [Usage.join, Usage.Le]
+    · cases h
+  · rcases hb with rfl | ⟨_, h⟩ | ⟨_, rfl, h⟩
+    · simp [Usage.join, Usage.Le]
+    · cases h
+    · cases h
+      simp [Usage.join, Usage.Le]
+
+private theorem Usage.forall₂_join_le {a b whole : List Usage}
+    (ha : List.Forall₂ Usage.Le a whole) (hb : List.Forall₂ Usage.Le b whole) :
+    List.Forall₂ Usage.Le (List.zipWith Usage.join a b) whole := by
+  induction ha generalizing b with
+  | nil => cases hb; exact .nil
+  | cons head _ ih =>
+      cases hb with
+      | cons head' tail' => exact .cons (Usage.join_le head head') (ih tail')
+
+private theorem Usage.forall₂_foldl_join_le {acc whole : List Usage} {afters : List (List Usage)}
+    (hacc : List.Forall₂ Usage.Le acc whole)
+    (hafters : ∀ after ∈ afters, List.Forall₂ Usage.Le after whole) :
+    List.Forall₂ Usage.Le (afters.foldl (List.zipWith Usage.join) acc) whole := by
+  induction afters generalizing acc with
+  | nil => exact hacc
+  | cons head rest ih =>
+      exact ih (Usage.forall₂_join_le hacc (hafters head List.mem_cons_self))
+        (fun after mem => hafters after (List.mem_cons_of_mem _ mem))
+
+private theorem Usage.forall₂_le_get {less more : List Usage} {index : Nat} {usage : Usage}
+    (le : List.Forall₂ Usage.Le less more) (found : more[index]? = some usage) :
+    ∃ usage', less[index]? = some usage' ∧ Usage.Le usage' usage := by
+  induction le generalizing index with
+  | nil => simp at found
+  | cons head _ ih =>
+      cases index with
+      | zero =>
+          simp only [List.getElem?_cons_zero, Option.some.injEq] at found ⊢
+          subst found
+          exact ⟨_, rfl, head⟩
+      | succ index => simpa using ih (by simpa using found)
+
+private theorem Usage.forall₂_le_set_set {less more : List Usage} (index : Nat) (usage : Usage)
+    (le : List.Forall₂ Usage.Le less more) :
+    List.Forall₂ Usage.Le (less.set index usage) (more.set index usage) := by
+  induction le generalizing index with
+  | nil => exact .nil
+  | cons head tail ih =>
+      cases index with
+      | zero => exact .cons (.refl _) tail
+      | succ index => exact .cons head (ih index)
+
+/-- Inside a function body it does not matter whether an outer variable has been
+consumed. -/
+private theorem Usage.enter_eq {less more : List Usage} (le : List.Forall₂ Usage.Le less more) :
+    less.map Usage.enter = more.map Usage.enter := by
+  induction le with
+  | nil => rfl
+  | cons head _ ih =>
+      rw [List.map_cons, List.map_cons, ih]
+      rcases head with rfl | ⟨rfl, rfl⟩ | ⟨level, rfl, rfl⟩ <;> rfl
+
+private theorem Usage.Live.of_le {less more : Usage} (live : more.Live)
+    (le : Usage.Le less more) : less.Live := by
+  rcases le with rfl | ⟨rfl, rfl⟩ | ⟨level, rfl, rfl⟩
+  · exact live
+  all_goals cases live
+
+private theorem Usage.isLive_complete {less more : List Usage} {index : Nat}
+    (le : List.Forall₂ Usage.Le less more)
+    (live : ∃ usage, more[index]? = some usage ∧ usage.Live) :
+    (less[index]?.map Usage.isLive).getD false = true := by
+  obtain ⟨usage, found, live⟩ := live
+  obtain ⟨usage', found', le'⟩ := Usage.forall₂_le_get le found
+  have live' := live.of_le le'
+  rw [found']
+  rcases usage' with _ | (_ | (_ | _) | ⟨_, (_ | _)⟩) <;> first | rfl | cases live'
+
+private theorem viaLive_complete {less more : List Usage} {via : Via Elab}
+    (le : List.Forall₂ Usage.Le less more) (live : Usage.ViaLive more via) :
+    viaLive less via = true := by
+  cases via with
+  | pure => rfl
+  | caller => rfl
+  | db expr => cases expr <;> first | exact Usage.isLive_complete le live | cases live
+
+private theorem Usage.passAt_complete {level : Nat} {usage usage' passed : Usage}
+    (pass : Usage.PassAt level usage passed) (le : Usage.Le usage' usage) :
+    usage'.passAt level = .ok passed := by
+  rcases usage with _ | (_ | (_ | _) | ⟨level', (_ | _)⟩) <;> try cases pass
+  · rcases le with rfl | ⟨_, h⟩ | ⟨_, _, h⟩
+    · rfl
+    all_goals cases h
+  · rename_i same after
+    subst same after
+    rcases le with rfl | ⟨_, h⟩ | ⟨_, _, h⟩
+    · simp [Usage.passAt, pure, Except.pure]
+    all_goals cases h
+
+/-- If every branch passes the check, and leaves the outer variables below
+`whole`, then so does `checkBranches`. -/
+private theorem checkBranches_complete {sig : Signature} {middle whole : List Usage}
+    {branches : List (Pattern × Elab)} (start : Nat)
+    (bodies : ∀ (i : Nat) pattern body decl ctor,
+      branches[i]? = some (pattern, body) →
+      sig.data? pattern.ctor.type = some decl →
+      decl.ctors[pattern.ctor.index]? = some ctor →
+      ∃ after, checkAffine sig (ctor.fieldUsages sig ++ middle) body = .ok after ∧
+        List.Forall₂ Usage.Le (after.drop ctor.fields.length) whole) :
+    ∃ afters, checkBranches sig middle start branches = .ok afters ∧
+      ∀ after ∈ afters, List.Forall₂ Usage.Le after whole := by
+  induction branches generalizing start with
+  | nil => exact ⟨[], by simp [checkBranches, pure, Except.pure], fun _ mem => nomatch mem⟩
+  | cons head rest ih =>
+      obtain ⟨pattern, body⟩ := head
+      obtain ⟨afters, restOk, restLe⟩ := ih (start + 1)
+        (fun i pattern body decl ctor branch => bodies (i + 1) pattern body decl ctor (by simpa))
+      simp only [checkBranches]
+      split
+      · exact ⟨afters, restOk, restLe⟩
+      · rename_i ctor found
+        obtain ⟨decl, data, found⟩ := Option.bind_eq_some_iff.mp found
+        obtain ⟨after, bodyOk, le⟩ := bodies 0 pattern body decl ctor (by simp) data found
+        refine ⟨after.drop ctor.fields.length :: afters, ?_, ?_⟩
+        · rw [Except.mapError_bind bodyOk, restOk]
+          rfl
+        · intro result mem
+          rcases List.mem_cons.mp mem with rfl | mem
+          · exact le
+          · exact restLe result mem
+
+/-- What the relation allows, the check accepts, also if fewer variables were
+consumed before; and it counts no more of them as consumed afterwards. -/
+private theorem checkAffine_complete_le {sig : Signature} {before after : List Usage} {expr : Elab}
+    (affine : Affine sig before expr after) :
+    ∀ less, List.Forall₂ Usage.Le less before →
+      ∃ least, checkAffine sig less expr = .ok least ∧ List.Forall₂ Usage.Le least after := by
+  induction affine with
+  | lit | primOp | ctor | entity =>
+      intro less le
+      exact ⟨less, by simp [checkAffine, pure, Except.pure], le⟩
+  | varFree found =>
+      intro less le
+      obtain ⟨usage, found', le'⟩ := Usage.forall₂_le_get le found
+      rcases le' with rfl | ⟨_, h⟩ | ⟨_, _, h⟩
+      · exact ⟨less, by simp [checkAffine, found', pure, Except.pure], le⟩
+      all_goals cases h
+  | varConsume found =>
+      intro less le
+      obtain ⟨usage, found', le'⟩ := Usage.forall₂_le_get le found
+      rcases le' with rfl | ⟨_, h⟩ | ⟨_, _, h⟩
+      · exact ⟨_, by simp only [checkAffine, found']; rfl, Usage.forall₂_le_set_set _ _ le⟩
+      all_goals cases h
+  | lambda _ ih =>
+      intro less le
+      obtain ⟨bodyAfter, bodyOk, _⟩ := ih _ (Usage.forall₂_le_refl _)
+      exact ⟨less, by simp only [checkAffine, Usage.enter_eq le]; rw [Except.mapError_bind bodyOk]; rfl, le⟩
+  | fix _ ih =>
+      intro less le
+      obtain ⟨bodyAfter, bodyOk, _⟩ := ih _ (Usage.forall₂_le_refl _)
+      exact ⟨less, by simp only [checkAffine, Usage.enter_eq le]; rw [Except.mapError_bind bodyOk]; rfl, le⟩
+  | app _ _ live ihFunction ihArgument =>
+      intro less le
+      obtain ⟨middle, functionOk, middleLe⟩ := ihFunction _ le
+      obtain ⟨least, argumentOk, leastLe⟩ := ihArgument _ middleLe
+      refine ⟨least, ?_, leastLe⟩
+      simp [checkAffine, functionOk, argumentOk, viaLive_complete leastLe live, Except.mapError,
+        bind, Except.bind, pure, Except.pure]
+  | appLent _ lent live ihFunction =>
+      intro less le
+      obtain ⟨least, functionOk, leastLe⟩ := ihFunction _ le
+      refine ⟨least, ?_, leastLe⟩
+      simp [checkAffine, functionOk, Usage.isLive_complete leastLe lent,
+        viaLive_complete leastLe live, Except.mapError, bind, Except.bind, pure, Except.pure]
+  | @appAt _ _ middle index _ _ passed _ _ found pass live ihFunction =>
+      intro less le
+      obtain ⟨middle, functionOk, middleLe⟩ := ihFunction _ le
+      obtain ⟨usage, found', le'⟩ := Usage.forall₂_le_get middleLe found
+      have leastLe := Usage.forall₂_le_set_set index passed middleLe
+      refine ⟨_, ?_, leastLe⟩
+      simp [checkAffine, functionOk, found', Usage.passAt_complete pass le',
+        viaLive_complete leastLe live, Except.mapError, bind, Except.bind, pure, Except.pure]
+  | letIn _ _ ihRhs ihBody =>
+      intro less le
+      obtain ⟨middle, rhsOk, middleLe⟩ := ihRhs _ le
+      obtain ⟨least, bodyOk, leastLe⟩ := ihBody _ (.cons (.refl _) middleLe)
+      cases leastLe with
+      | cons _ tail =>
+          exact ⟨_, by
+            simp only [checkAffine]
+            rw [Except.mapError_bind rhsOk, Except.mapError_bind bodyOk]
+            rfl, tail⟩
+  | «match» _ whole _ afters ihScrutinee ihBranches =>
+      intro less le
+      obtain ⟨middle, scrutineeOk, middleLe⟩ := ihScrutinee _ le
+      obtain ⟨results, branchesOk, resultsLe⟩ := checkBranches_complete (sig := sig) 0
+        (fun i pattern body decl ctor branch data found => by
+          obtain ⟨least, bodyOk, leastLe⟩ := ihBranches i pattern body decl ctor branch data found _
+            (List.rel_append (Usage.forall₂_le_refl (ctor.fieldUsages sig)) middleLe)
+          exact ⟨least, bodyOk, Usage.forall₂_le_trans (List.forall₂_drop _ leastLe)
+            (afters i pattern body decl ctor branch data found)⟩)
+      exact ⟨_, by
+          simp only [checkAffine]
+          rw [Except.mapError_bind scrutineeOk, branchesOk]
+          rfl,
+        Usage.forall₂_foldl_join_le (Usage.forall₂_le_trans middleLe whole) resultsLe⟩
+
+/-- `checkAffine` accepts what `Affine` allows, and counts no more variables as
+consumed afterwards. -/
+theorem checkAffine_complete {sig : Signature} {usages after : List Usage} {expr : Elab}
+    (affine : Affine sig usages expr after) :
+    ∃ least, checkAffine sig usages expr = .ok least ∧ List.Forall₂ Usage.Le least after :=
+  checkAffine_complete_le affine usages (Usage.forall₂_le_refl _)
+
+/-- **The db check decides the rules.** `checkAffine` accepts exactly the
+programs that are `Affine`. -/
+theorem checkAffine_iff {sig : Signature} {usages : List Usage} {expr : Elab} :
+    (∃ after, checkAffine sig usages expr = .ok after) ↔ ∃ after, Affine sig usages expr after :=
+  ⟨fun ⟨after, ok⟩ => ⟨after, checkAffine_sound ok⟩,
+    fun ⟨_, affine⟩ => (checkAffine_complete affine).imp fun _ found => found.1⟩
 
 end EPL
