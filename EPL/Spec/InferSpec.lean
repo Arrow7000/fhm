@@ -139,10 +139,13 @@ structure InferPost (sig : Signature) (k : Nat) (ctx : Ctx Nat) (locals : Nat) (
   anchored : ∀ start level, level < k → start ≤ store.length →
     store.Anchored start level → result.store.Anchored start level
   /-- Every model of the result is a model of the input under which the
-  program elaborates as inferred, if the pending calls turn out right. -/
+  program elaborates as inferred, if the pending calls turn out right. The
+  context must follow the kind rule for modes, as for `principal`: an explicit
+  let's completion is `Determined` among all typings of its definition, and
+  those are found only in such a context. -/
   sound : ∀ valuation, result.store.Models valuation →
     store.Models valuation ∧
-      ∀ notes, result.pending.Ok sig valuation notes →
+      ∀ notes, (ctx.realize valuation).ModesOk sig → result.pending.Ok sig valuation notes →
         Elaborates sig k (ctx.realize valuation) locals (eff.realize valuation) src
           (result.realize valuation notes) (result.ty.realize valuation)
   /-- Every typing, under any model of the input, is a realization of the

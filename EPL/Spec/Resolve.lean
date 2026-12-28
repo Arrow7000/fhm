@@ -1993,7 +1993,7 @@ private structure Checked (sig : Signature) (result : Inferred) (calls : List Pe
 /-- What passes the checks elaborates, under a default valuation. -/
 private theorem elaborates_default {sig : Signature} {k : Nat} {ctx : Ctx Empty} {src : Source}
     {result : Inferred} {calls : List PendingCall} {store : MStore}
-    (decided : Decided sig k ctx src result calls store)
+    (decided : Decided sig k ctx src result calls store) (ctxOk : ctx.ModesOk sig)
     (checked : Checked sig result calls store) {u : Valuation} (d : store.Defaulted u)
     (plain : store.Plain u) :
     Elaborates sig k ctx ctx.length .pure src
@@ -2030,7 +2030,8 @@ private theorem elaborates_default {sig : Signature} {k : Nat} {ctx : Ctx Empty}
           fun v h => (solves.sorts v).trans (inStore.mode.2 v h)⟩,
         ⟨allocated_solves solves inStore.paramTy.1, sorted_solves solves inStore.paramTy.2⟩,
         inStore.written⟩
-  have sound := (post.sound u (solves.models u d.models)).2 _ pendingOk
+  have sound := (post.sound u (solves.models u d.models)).2 _
+    (by rwa [Ctx.realize_map_lift]) pendingOk
   rw [Ctx.realize_map_lift] at sound
   exact sound
 
@@ -2244,7 +2245,7 @@ theorem inferIn_ok {sig : Signature} {ctx : Ctx Empty} {src : Source} {result : 
     rw [d.realize_elab elabGround, lambda_modes decided d]
   obtain ⟨u, d, plain⟩ := MStore.exists_plain solves.safe
   constructor
-  · have elaborates := elaborates_default decided checked d plain
+  · have elaborates := elaborates_default decided ctxOk checked d plain
     rwa [(isResult u d).1, (isResult u d).2] at elaborates
   intro elaboration other typing
   obtain ⟨w, notes, models, ok, rfl, rfl⟩ := principal_decided decided ctxOk typing
@@ -2380,7 +2381,7 @@ theorem inferIn_error {sig : Signature} {ctx : Ctx Empty} {src : Source} {error 
         (internal.ty.realize w).Le (internal.ty.realize u) := by
     intro u d plain
     rw [leastElab, leastTy]
-    exact isLeast _ _ (Elaborates.typing (elaborates_default decided checked d plain))
+    exact isLeast _ _ (Elaborates.typing (elaborates_default decided ctxOk checked d plain))
   cases tyGround : ((defaulted store).apply internal.ty).ground with
   | none =>
       exact undetermined_absurd solves.safe (sorted_solves solves post.tySorted) tyGround models
