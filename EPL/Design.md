@@ -3,7 +3,10 @@
 EPL is a cleanroom, explicitly polymorphic research language. It does not
 import the FHM language or inference stack. `lake build EPL` checks every
 definition, proof and test; nothing is assumed beyond Lean's three standard
-axioms, which the build verifies for the headline theorems.
+axioms, which the build verifies for the headline theorems. The design of its
+database, dbs as values with a version in their type, is in
+[docs/versioned-db.md](../docs/versioned-db.md); this file is about how the
+language and its proofs are set up.
 
 ## The language
 
@@ -18,8 +21,9 @@ axioms, which the build verifies for the headline theorems.
   annotation may be partial: it may contain named holes. Holes with the same
   name within one annotation stand for the same type. The surface `_` is a
   hole with a fresh name.
-- Inference accepts exactly the programs that elaborate and have no other
-  typing: every omitted binder type and every hole is determined. Unknowns
+- Inference returns a program's *least* typing: every omitted binder type and
+  every hole must be determined, but an effect that nothing constrains is
+  `pure`, and a mode `borrow` (`IsLeastTyping`). Unknowns
   introduced only to instantiate a scheme are not part of the elaboration and
   need not be determined (a use of `forall a. Int` is accepted).
 
@@ -33,6 +37,11 @@ are:
 | `SemTy = Ty Empty` | none | declarative types |
 | `InfTy = Ty Nat` | metavariables `?id` | inference |
 | `Template = Ty String` | named holes | source annotations |
+
+An arrow `Ty.arrow domain mode effect codomain` says how the function takes its
+argument (`Mode`: borrowed, owned, or at a mode variable) and what calling it
+reads (`Eff`: nothing, a version, or an effect variable). Modes and effects have
+variables of the same kinds as types, and one `Ty.Subst` acts on all three.
 
 Two further kinds of variable are natural numbers at every `V`:
 
@@ -53,7 +62,7 @@ It is not capture-avoiding; the lemmas that commute a substitution with
 
 ## Data types
 
-A program is a `Signature` (a list of `DataDecl`s) and an expression; the
+A program is a `Signature` (a list of data and entity declarations) and an expression; the
 signature is a parameter of every judgment and of evaluation. Declaration
 `i` is the type constructor `Ty.con i`. Types are applied with binary
 `Ty.app`, and kinds are not checked: an ill-kinded type such as `Bool Int`
@@ -96,9 +105,9 @@ well formed at the outer depth `k`. That premise is the escape check: no
 branch can return a value whose type mentions its hidden types. In inference,
 `r` is a metavariable at level `k`, and Rémy levels already forbid solving it
 (or any metavariable of the context) to a type that mentions a deeper level.
-The erased typing takes a branch Kripke style, for every choice of the hidden
-types at every deeper depth, and erasure turns the fresh levels into that form
-with the same type substitution as for `letPoly`.
+The typing of running programs takes a branch Kripke style, for every choice of
+the hidden types at every deeper depth; the fresh levels are turned into that
+form by the same type substitution as for `letPoly`.
 
 Exhaustiveness is separate from typing, as in FHM: `Exhaustive sig e` says
 every match in `e` covers every constructor of the type its patterns name.
@@ -111,11 +120,12 @@ pattern's variables (`Expr.substMany`).
 
 ## Declarative typing
 
-`TypingWith sig Det k ctx src elab ty`: at rigid depth `k`, in `ctx`, source
-`src` has type `ty`, and `elab` is `src` with every implicit type filled in.
-Expressions are parametric in their annotations: `Source = Expr Template`,
-`Elab = Expr SemTy` (every annotation present) and `RuntimeExpr = Expr
-Empty` (every annotation erased).
+`TypingWith sig Det k ctx locals eff src elab ty`: at rigid depth `k`, in `ctx`,
+in a function body that reads `eff` and has bound the first `locals`
+variables, source `src` has type `ty`, and `elab` is `src` with every implicit
+type filled in and a note on each application: how the argument is passed, and
+which db the call reads through. Expressions are parametric in their
+annotations: `Source = Expr Template` and `Elab = Expr SemTy`.
 The relation takes a side condition `Det` on explicit lets, which gives two
 judgments from one set of rules:
 
@@ -132,16 +142,27 @@ levels, and binds exactly the completed scheme in its body. There are no
 scoping premises on source annotations: an annotation with an out-of-scope
 variable matches no well-formed type.
 
-`RuntimeTyping` types erased programs. Its single `let` rule asks the
-right-hand side to have every instance of the bound scheme at every deeper
-rigid depth, so weakening and value substitution need no type-level
-reasoning. Erasure turns the generic check of an explicit let into that
-form with one type-substitution lemma.
+`Affine` is separate from typing, like `Exhaustive`: an elaboration uses each db
+at most once, and lends or reads through it only while it is live.
+
+## Running programs
+
+Evaluation runs the elaboration, against a `DbStore` that holds the current
+state of the database only, and never looks at annotations or notes. Reading a
+row of a version that is not current is *stuck*, so "never gets stuck" includes
+"never reads stale data".
+
+Two judgments type running programs. `RuntimeTyping` is about types only: its
+single `let` rule asks the right-hand side to have every instance of the bound
+scheme at every deeper rigid depth, so weakening and value substitution need no
+type-level reasoning. `Owned` (`Spec/Owned.lean`) is the invariant that the
+safety proof carries: the same, plus what the code holds, that is, how each
+variable may still be used and whether the current db has been used up.
 
 ## Inference
 
 Inference state is a dense table `MStore = List MEntry`: entry `i` holds
-`?i`'s level and, once solved, its solution. Solutions mention only
+`?i`'s sort (type, effect or mode), its level and, once solved, its solution. Solutions mention only
 unsolved metavariables, so resolving a type is one lookup per metavariable.
 The table's length is the allocation frontier.
 
@@ -162,8 +183,18 @@ below. A hole still at an inner level could equally have been one of the
 scheme's own binders, so the signature is ambiguous. Other unknowns created
 inside the right-hand side are kept and may be determined by later code.
 
-`infer` runs `inferAt` on a closed program and accepts it when the resolved
-type and every annotation of the resolved elaboration are ground.
+Whether an argument is lent, and which db a call reads through, may depend on
+types that are only known later. So `inferAt` records each application as a
+`PendingCall`, decided as soon as the types make the answer certain: at every
+explicit let, for the calls of its right-hand side, and at the end
+(`decideCalls`).
+
+`inferIn` runs `inferAt`, decides the calls that are left, and from then on
+solves nothing: it checks that nothing is ambiguous, that no type variable
+stands for an affine type, and that only dbs are owned; gives effects and modes
+that nothing constrains their defaults; and accepts if the program's type and
+every annotation are ground. `infer` is `inferIn` for a closed program, and
+`inferProgram` for one that gets a db.
 
 Inference stops at the first error. An `InferError` is a reason and the path
 from the program's root to the expression it concerns; reasons carry only
@@ -176,51 +207,68 @@ which error it reports is unconstrained.
 
 | Theorem | Statement |
 |---|---|
-| `infer_eq_ok_iff` | `infer` returns a result exactly when it elaborates the program and is its only typing |
-| `infer_eq_error_iff` | `infer` reports an error exactly for the programs without such a typing |
-| `infer_unique` | an accepted program has exactly one `Typing` |
-| `infer_type_safety` | an accepted, exhaustive program never gets stuck |
-| `evaluate` | infer, check exhaustiveness, erase and run; returns a typed value or a typed term that can still step, or why it did not run |
-| `inferAt_spec` | a successful run is sound and principal; a failed run means no model elaborates |
-| `MStore.unify_sound`, `MStore.unify_complete` | the result's models are exactly the input's models that equate the two types |
-| `TypingWith.erase` | erasure preserves typing |
-| `RuntimeTyping.progress`, `RuntimeTyping.preservation` | type safety of the erased runtime (progress assumes `Exhaustive`) |
+| `infer_eq_ok_iff`, `inferProgram_eq_ok_iff` | inference returns a result exactly when it is the program's least typing and nothing was found ambiguous |
+| `infer_eq_error_iff` | inference rejects exactly the programs without a least typing, and those in which it finds something ambiguous (`IsAmbiguity`) |
+| `infer_type_safety` | an accepted, exhaustive, affine closed program never gets stuck |
+| `program_no_stale_reads` | the same for a program with a db, against any well-formed store: every read sees current data |
+| `evaluate`, `evaluateProgram` | infer, check and run; returns a typed value or a typed term that can still step, or why it did not run |
+| `inferIn_ok`, `inferIn_error` | the same as the first two, for any context |
+| `inferAt_spec` | a successful run is sound and principal; a failed one found something ambiguous, or the program has no typing at all |
+| `decideCalls_spec` | deciding calls loses no typing |
+| `MStore.unify_sound`, `MStore.unify_complete` | the result's models are exactly the input's models that equate the two types (also for effects and modes) |
+| `checkAffine_sound`, `Expr.exhaustive_iff` | the checks decide (or, for `Affine`, imply) the relations |
+| `TypingWith.owned` | an affine elaboration is `Owned` |
+| `Config.step`, `Config.progress` | every step keeps a safe configuration, and a safe configuration is a value or can step |
 | `Eval.step?_sound`, `Eval.step?_complete`, `Eval.Step.deterministic` | the executable evaluator is the step relation |
 
 ## How the proofs are organised
 
-A *valuation* gives every metavariable a semantic type. It *models* a store
-when it gives each allocated metavariable a type well-formed at that
-metavariable's level and satisfies every solution. Each store operation is
+A *valuation* gives every metavariable a semantic type, effect or mode. It
+*models* a store when it gives each allocated metavariable something of its sort
+that is well formed at its level, and satisfies every solution. Each store operation is
 specified by how it changes the set of models, and `inferAt_spec` is one
 induction on the source proving `InferSpec`:
 
 - on success, `InferPost`: the store stays safe and only grows, levels only
-  decrease, every model of the result is a model of the input under which
-  the program elaborates as inferred (soundness), and every typing under a
-  model of the input is the inferred one under some extension of that model
-  (principality);
-- on failure, the program elaborates under no model of the input.
+  decrease, every model of the result that makes the pending calls right
+  (`Pending.Ok`) is a model of the input under which the program elaborates as
+  inferred (soundness), and every typing under a model of the input is the
+  inferred one under some such extension of that model (principality);
+- on failure, something is ambiguous, or the program has no typing under any
+  model of the input.
+
+On the runtime side, `Config` holds all along a run: the store is well formed,
+the program is `Owned` at the current version, and its links are to rows that
+exist.
 
 | File | Contents |
 |---|---|
-| `Syntax.lean` | types, schemes, templates, declarations, expressions |
-| `Typing.lean` | `TypingWith`, `Typing`, `Elaborates`, `RuntimeTyping` |
-| `Runtime.lean` | values, the step relation, the executable evaluator |
+| `Syntax.lean` | types, effects, modes, schemes, templates, declarations, expressions |
+| `Typing.lean` | `TypingWith`, `Typing`, `Elaborates`, `RuntimeTyping`, `Exhaustive` |
+| `Affine.lean`, `AffineCheck.lean` | the relation `Affine`, and its check |
+| `Runtime.lean` | the store, values, the step relation, the executable evaluator |
+| `Programs.lean` | where programs start, and well-formed stores |
 | `Unify.lean` | the metavariable store and unification |
-| `Infer.lean` | `inferAt` and `infer` |
+| `Infer.lean` | `inferAt`, deciding calls, `inferIn`, `infer` and `inferProgram` |
+| `Least.lean` | the order on typings, `IsLeastTyping`, `IsAmbiguity` |
+| `Show.lean` | printing elaborations with their notes |
 | `Spec/Syntax.lean` | laws of `Ty.subst` and its instances |
+| `Spec/Types.lean` | applied types, affinity and modes under substitution, instances of schemes, declarations |
 | `Spec/Eval.lean` | the evaluator agrees with the step relation |
+| `Spec/Affine.lean` | the affinity check is sound |
 | `Spec/Exhaustive.lean` | the exhaustiveness check, and preservation of exhaustiveness |
-| `Spec/Runtime.lean` | weakening, substitution, progress, preservation |
-| `Spec/Declarative.lean` | regularity and erasure |
+| `Spec/Owned.lean`, `Spec/OwnedSubst.lean` | the invariant `Owned`; moving values, substitution and calls |
+| `Spec/Declarative.lean` | regularity; an affine elaboration is `Owned` |
+| `Spec/Safety.lean`, `Spec/Start.lean` | configurations: they step to configurations, never get stuck, and checked programs start in one |
 | `Spec/Models.lean` | valuations, models and store invariants |
 | `Spec/Unify.lean` | unification is sound, complete, safe and anchored |
-| `Spec/Store.lean` | allocation, and the `InferPre`/`InferPost`/`InferSpec` contract |
-| `Spec/InferLet.lean` | the explicit-let case of inference |
-| `Spec/Infer.lean` | `inferAt_spec` |
-| `Theorems.lean` | the headline theorems and `evaluate` |
-| `Tests.lean` | executable checks of inference, unification and evaluation |
+| `Spec/Store.lean` | allocation and instantiation |
+| `Spec/Pending.lean` | what pending calls ask, and that deciding them loses nothing |
+| `Spec/InferSpec.lean` | the `InferPre`/`InferPost`/`InferSpec` contract |
+| `Spec/InferLet.lean`, `Spec/Infer.lean` | the explicit-let case, and `inferAt_spec` |
+| `Spec/Least.lean`, `Spec/Resolve.lean` | the order on typings; the end of inference |
+| `Theorems.lean` | the headline theorems, `evaluate` and `evaluateProgram` |
+| `Tests.lean`, `DbTests.lean` | executable checks |
 
 ## Surface language
 
@@ -236,12 +284,15 @@ source span. `runToString` runs a program end to end through `evaluate`.
 
 Lowering (`Lower.lean`) produces the core term and signature:
 
-- The prelude declares `Bool` (declaration 0), `List` and `Pair`; the sugar
+- The prelude declares `Bool`, `Db`, `AnyDb` and `Draft` (declarations 0 to 3), `List` and `Pair`; the sugar
   denotes their constructors.
 - The bindings of a block may come in any order and are sorted by use. A
   binding that mentions itself becomes a `fix`; mutual recursion is rejected.
 - A binding with any annotation becomes an explicit `let` whose signature is
   its head (missing parts are fresh holes); one without is a monomorphic `let`.
+  In a program with a db, a function without `{...}` gets the signature that
+  inference finds for it, so it works at every version
+  (`Surface/Generalise.lean`).
 - Matches compile to nested core matches on one constructor at a time.
   Constructor patterns are checked against their arity, and unreachable arms
   are rejected. A case no arm covers is left out of the core match, so
@@ -284,6 +335,7 @@ hover, goes to definitions, and runs files (`EPL: Run File`).
 | `Surface/Syntax.lean` | the surface AST, with spans |
 | `Surface/Lex.lean` | the lexer, and comments with their doc text |
 | `Surface/Parse.lean` | the parser (recursive descent, FHM's layout rules) |
+| `Surface/Generalise.lean` | signatures for functions that have none |
 | `Surface/Lower.lean` | name resolution, binding order, pattern compilation, origins |
 | `Surface/Run.lean` | the pipeline, symbols for editors, printing of types, values and errors |
 | `Surface/Main.lean` | the `epl` executable |
