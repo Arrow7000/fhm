@@ -5,7 +5,7 @@ import EPL.Surface.Lex
 
 Predictive recursive descent over the tokens, in FHM's grammar. It stops at
 the first error. Every function takes fuel; each call either consumes a token
-or descends a bounded number of grammar levels first, so `8 * tokens + 16` is
+or descends a bounded number of grammar levels first, so `12 * tokens + 16` is
 always enough (running out is reported as `tooDeep`, which does not happen).
 
 Layout, as in FHM:
@@ -15,9 +15,12 @@ Layout, as in FHM:
   the binding's `let` (or, in a block, past the block's column);
 * a `match` arm on a later line starts its `|` in the column of the first arm;
 * a constructor's fields are indented past its declaration's `type`.
+* an entity's columns are between braces, so they have no layout;
 * a constructor may name its own type variables, `C {s} s (s -> a)`.
 
-Infix operators do not chain: `a + b + c` needs parentheses.
+Infix operators do not chain: `a + b + c` needs parentheses. `p.age := e`
+binds loosest: `e` may use one infix operator. `p.age` binds tightest:
+`f p.age` is `f (p.age)`.
 -/
 
 namespace EPL.Surface
@@ -32,6 +35,10 @@ inductive Expected where
   | typeName
   | constructorName
   | typeParameter
+  | entityName
+  | columnName
+  /-- After `db.Entity.`. -/
+  | method
   | endOfInput
   deriving DecidableEq, Repr
 
@@ -40,6 +47,8 @@ inductive ParseErrorReason where
   | expected (what : Expected) (found : Option Token)
   /-- A second infix operator without parentheses: `a + b + c`. -/
   | infixChain
+  /-- The left of `:=` is not a column, `row.column`. -/
+  | assignTarget
   /-- A right-hand side on a later line must be indented past column `col`. -/
   | offside (col : Nat)
   /-- Unreachable: the parser always has enough fuel. -/
@@ -185,11 +194,30 @@ def tyApp : Nat → P Ty
 def ty : Nat → P Ty
   | 0 => tooDeep
   | n + 1 => do
+    let (own, ty) ← paramTy n
+    -- `!` is about a function's argument, so an arrow must follow.
+    if own then expected (.token (.punct .arrow))
+    return ty
+
+/-- A parameter's type: a type, or `!ty` (returned as `true`) if the function
+takes its argument. In `!Db v -> Int`, the `!` is the arrow's. -/
+def paramTy : Nat → P (Bool × Ty)
+  | 0 => tooDeep
+  | n + 1 => do
+    let start ← startPos
+    let own := (← accept (.punct .bang)).isSome
     let domain ← tyApp n
     if (← accept (.punct .arrow)).isSome then
+      let effect ← if (← accept (.punct .lbrace)).isSome then
+          if (← accept (.punct .rbrace)).isSome then pure Effect.pure
+          else
+            let version ← ty n
+            let _ ← expect (.punct .rbrace)
+            pure (.reads version)
+        else pure .unwritten
       let codomain ← ty n
-      return .arrow (domain.span.union codomain.span) domain codomain
-    return domain
+      return (false, .arrow ⟨start, codomain.span.stop⟩ own domain effect codomain)
+    return (own, domain)
 end
 
 /-- `{a b} ty` or `ty`. -/
@@ -295,12 +323,14 @@ def binOpOf : Token → Option BinOp
   | .op op => some op
   | _ => none
 
-/-- `x`, `_`, `(x : ty)` or `(_ : ty)`. -/
+/-- `x`, `_`, `(x : ty)` or `(_ : ty)`; `!x` or `(x : !ty)` to take the
+argument. -/
 def valueParam (n : Nat) : P ValueParam := do
+  let own := (← accept (.punct .bang)).isSome
   let some tok ← peek | expected .parameter
   match tok.token with
-  | .punct .underscore => bump; return ⟨tok.span, none, none, tok.span⟩
-  | .ident name false => bump; return ⟨tok.span, some name, none, tok.span⟩
+  | .punct .underscore => bump; return ⟨tok.span, none, none, tok.span, own⟩
+  | .ident name false => bump; return ⟨tok.span, some name, none, tok.span, own⟩
   | .punct .lparen =>
       bump
       let (name, nameSpan) ← match ← peek with
@@ -308,9 +338,9 @@ def valueParam (n : Nat) : P ValueParam := do
         | some { token := .ident name false, span } => bump; pure (some name, span)
         | _ => expected .parameter
       let _ ← expect (.punct .colon)
-      let ann ← ty n
+      let (ownAnn, ann) ← paramTy n
       let close ← expect (.punct .rparen)
-      return ⟨tok.span.union close.span, name, some ann, nameSpan⟩
+      return ⟨tok.span.union close.span, name, some ann, nameSpan, own || ownAnn⟩
   | _ => expected .parameter
 
 /-- Function-head parameters, up to `:` or `=`. -/
@@ -321,27 +351,30 @@ def valueParams : Nat → P (List ValueParam)
     let param ← valueParam n
     return param :: (← valueParams n)
 
-/-- A lambda parameter: a pattern atom, or `(p : ty)`. -/
+/-- A lambda parameter: a pattern atom, or `(p : ty)`; `!x` or `(x : !ty)` to
+take the argument. -/
 def lambdaParam (n : Nat) : P Param := do
+  let own := (← accept (.punct .bang)).isSome
   let some tok ← peek | expected .parameter
   match tok.token with
   | .punct .lparen =>
       bump
       let fst ← pattern n
       if (← accept (.punct .colon)).isSome then
-        let ann ← ty n
+        let (ownAnn, ann) ← paramTy n
         let close ← expect (.punct .rparen)
-        return ⟨tok.span.union close.span, fst, some ann⟩
+        return { span := tok.span.union close.span, pattern := fst, ann := some ann,
+                 own := own || ownAnn }
       if (← accept (.punct .comma)).isSome then
         let snd ← pattern n
         let close ← expect (.punct .rparen)
         let span := tok.span.union close.span
-        return ⟨span, .pair span fst snd, none⟩
+        return { span, pattern := .pair span fst snd, ann := none, own }
       let close ← expect (.punct .rparen)
-      return ⟨tok.span.union close.span, fst, none⟩
+      return { span := tok.span.union close.span, pattern := fst, ann := none, own }
   | _ =>
       let pattern ← patAtom n
-      return ⟨pattern.span, pattern, none⟩
+      return { span := pattern.span, pattern, ann := none, own }
 
 def lambdaParams : Nat → P (List Param)
   | 0 => tooDeep
@@ -377,7 +410,12 @@ def expr : Nat → P Expr
     | some (.keyword .let) => letExpr n
     | some (.keyword .if) => ifExpr n
     | some (.keyword .match) => matchExpr n
-    | _ => infixExpr n
+    | _ =>
+        let target ← infixExpr n
+        let some tok ← accept (.punct .assign) | return target
+        let .field _ subject column columnSpan := target | throw ⟨tok.span, .assignTarget⟩
+        let value ← expr n
+        return .assign (target.span.union value.span) subject column columnSpan value
 
 /-- An application, optionally followed by one operator and its right operand. -/
 def infixExpr : Nat → P Expr
@@ -399,7 +437,7 @@ def infixExpr : Nat → P Expr
 def appExpr : Nat → P Expr
   | 0 => tooDeep
   | n + 1 => do
-    let head ← atom n
+    let head ← postfixExpr n
     appArgs head.span.start head n
 
 /-- Arguments on the head's line, or indented past it. -/
@@ -409,9 +447,39 @@ def appArgs (headStart : Pos) (function : Expr) : Nat → P Expr
     let some tok ← peek | return function
     if startsAtom tok.token &&
         (tok.span.start.line == headStart.line || tok.span.start.col > headStart.col) then
-      let argument ← atom n
+      let argument ← postfixExpr n
       appArgs headStart (.app (function.span.union argument.span) function argument) n
     else return function
+
+/-- An atom followed by reads `.column` and queries `.Entity.method`. -/
+def postfixExpr : Nat → P Expr
+  | 0 => tooDeep
+  | n + 1 => do postfixes (← atom n) n
+
+def postfixes (subject : Expr) : Nat → P Expr
+  | 0 => tooDeep
+  | n + 1 => do
+    if (← accept (.punct .dot)).isNone then return subject
+    match ← peek with
+    | some { token := .ident entity true, span := entitySpan } =>
+        bump
+        let _ ← expect (.punct .dot)
+        let (tok, method) ← lowerName .method
+        postfixes (.query (subject.span.union tok.span) subject entity entitySpan method tok.span) n
+    | _ =>
+        let (tok, column) ← lowerName .columnName
+        postfixes (.field (subject.span.union tok.span) subject column tok.span) n
+
+/-- `column = e, ... }`, after `{`. -/
+def rowColumns : Nat → P (List (String × Span × Expr))
+  | 0 => tooDeep
+  | n + 1 => do
+    let (tok, column) ← lowerName .columnName
+    let _ ← expect (.punct .eq)
+    let value ← expr n
+    if (← accept (.punct .comma)).isSome then
+      return (column, tok.span, value) :: (← rowColumns n)
+    return [(column, tok.span, value)]
 
 def atom : Nat → P Expr
   | 0 => tooDeep
@@ -422,7 +490,12 @@ def atom : Nat → P Expr
     | .char value => bump; return .char tok.span value
     | .string value => bump; return .string tok.span value
     | .ident name false => bump; return .var tok.span name
-    | .ident name true => bump; return .ctor tok.span name
+    | .ident name true =>
+        bump
+        if (← accept (.punct .lbrace)).isNone then return .ctor tok.span name
+        let columns ← if ← nextIs (.punct .rbrace) then pure [] else rowColumns n
+        let close ← expect (.punct .rbrace)
+        return .newRow (tok.span.union close.span) name tok.span columns
     | .punct .lparen =>
         bump
         if let some close ← accept (.punct .rparen) then
@@ -594,32 +667,57 @@ def typeDecl (n : Nat) : P DataDecl := do
   return { span := ← spanFrom typeTok.span.start, name, params := params.map (·.1),
            ctors := first :: rest, nameSpan := nameTok.span, paramSpans := params.map (·.2) }
 
-/-- Top-level `type` declarations and `let` bindings, in any order. -/
-def items : Nat → P (List DataDecl × List (Binding × Expr))
+/-- `column : ty, ... }`, after `{`. -/
+def entityColumns : Nat → P (List (String × Span × Ty))
+  | 0 => tooDeep
+  | n + 1 => do
+    let (tok, column) ← lowerName .columnName
+    let _ ← expect (.punct .colon)
+    let columnTy ← ty n
+    if (← accept (.punct .comma)).isSome then
+      return (column, tok.span, columnTy) :: (← entityColumns n)
+    return [(column, tok.span, columnTy)]
+
+/-- `entity Person { column : ty, ... }` -/
+def entityDecl (n : Nat) : P EntityDecl := do
+  let entityTok ← expect (.keyword .entity)
+  let (nameTok, name) ← upperName .entityName
+  let _ ← expect (.punct .lbrace)
+  let columns ← if ← nextIs (.punct .rbrace) then pure [] else entityColumns n
+  let _ ← expect (.punct .rbrace)
+  return { span := ← spanFrom entityTok.span.start, name, columns, nameSpan := nameTok.span }
+
+/-- Top-level `type` and `entity` declarations and `let` bindings, in any
+order. -/
+def items : Nat → P (List DataDecl × List EntityDecl × List (Binding × Expr))
   | 0 => tooDeep
   | n + 1 => do
     match ← peekToken with
     | some (.keyword .type) =>
         let decl ← typeDecl n
-        let (decls, bindings) ← items n
-        return (decl :: decls, bindings)
+        let (decls, entities, bindings) ← items n
+        return (decl :: decls, entities, bindings)
+    | some (.keyword .entity) =>
+        let entity ← entityDecl n
+        let (decls, entities, bindings) ← items n
+        return (decls, entity :: entities, bindings)
     | some (.keyword .let) =>
         let letTok ← expect (.keyword .let)
         let first ← binding letTok.span.start.col n
-        let (decls, bindings) ← items n
-        return (decls, first :: bindings)
-    | _ => return ([], [])
+        let (decls, entities, bindings) ← items n
+        return (decls, entities, first :: bindings)
+    | _ => return ([], [], [])
 
 def program (n : Nat) : P Program := do
-  let (decls, bindings) ← items n
+  let (decls, entities, bindings) ← items n
   let body ← if (← peek).isNone then pure (.unit (← endSpan)) else expr n
   if (← peek).isSome then expected .endOfInput
-  return ⟨decls, bindings, body⟩
+  return { decls, entities, bindings, body }
 
 end Parse
 
 def runParser (parser : Nat → P α) (tokens : Array Tok) : Except ParseError α :=
-  (parser (8 * tokens.size + 16) |>.run tokens |>.run' 0)
+  (parser (12 * tokens.size + 16) |>.run tokens |>.run' 0)
 
 def parseProgram (tokens : Array Tok) : Except ParseError Program :=
   runParser Parse.program tokens

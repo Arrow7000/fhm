@@ -288,3 +288,4 @@ hover, goes to definitions, and runs files (`EPL: Run File`).
 | `Surface/Run.lean` | the pipeline, symbols for editors, printing of types, values and errors |
 | `Surface/Main.lean` | the `epl` executable |
 | `Surface/Tests.lean` | whole-program tests, including one per error kind |
+| `Surface/DbTests.lean` | the same for programs with a db |

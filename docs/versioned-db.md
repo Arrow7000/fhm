@@ -542,10 +542,6 @@ What this needed in the definitions (2026-12-15):
   versions from types, probably by kinds on binders.
 - Inference: effects that nothing constrains default to pure;
   `infer_unique` becomes "unique up to those".
-- Surface: `!`, the caller's-effect convention for unannotated arrows in
-  signatures (one effect binder per written scheme), the matching mode
-  convention (one mode binder per written scheme, on every unwritten mode of
-  an affine parameter), and query syntax over `fold`.
 - A draft can't yet link a row it inserts.
 
 ## Plan
@@ -575,4 +571,32 @@ inference and proofs, before the next starts. Surface syntax comes last.
     liveness at effect points.
 3d. **Db primitives and the versioned store.** Entity types and field
     reads, queries, `persist`; the no-stale-reads theorem.
-4. **Surface syntax.**
+4. **Surface syntax** (written 2026-12-28, for review). See the next section.
+
+## Surface syntax
+
+A tour is in [`EPL/examples/database.epl`](../EPL/examples/database.epl);
+`EPL/Surface/Lower.lean` says how each form is lowered.
+
+| written | means |
+|---|---|
+| `entity Person { name : T, boss : Maybe Person }` | a table; links leave out the version |
+| `db0` | the program's db, `!Db v0`, if it declares an entity |
+| `p.name`, `p.id` | read a column or link; the row id |
+| `db.Person.all`, `.count`, `.filter f`, `.map f`, `.fold init step` | queries, all folds in the core |
+| `Person { name = e, ... }` | the draft of a new row |
+| `p.name := e` | the draft of a change |
+| `andThen d1 d2`, `persist d db` | join drafts; write one, using up `db` |
+| `!Db v -> T`, `(db : !Db v)`, `!db` | the function takes its db |
+| `A ->{v} B`, `A ->{} B` | calling it reads version `v`; reads nothing |
+
+What a signature leaves out:
+
+- a callback's effect is the signature's one implicit effect variable, `e`;
+- the function's own effect is inferred from its definition;
+- if a callback takes a db without `!`, it and the function's own unmarked dbs
+  share one implicit mode variable, `m`.
+
+If several entities have a column `name`, `p.name` needs the type of `p` to be
+known from the code before it (a query's callback knows its row's type);
+otherwise it is an error that asks for an annotation.

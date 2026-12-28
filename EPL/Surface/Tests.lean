@@ -229,7 +229,7 @@ def docsOf (source : String) : List String :=
 -- Four dashes, or a slash and three, open an ordinary comment.
 #guard docsOf "---- no\n/--- no -/\nlet x = 1\nx" == []
 #guard runToString "let x = 1\n--- Nothing.\nx" ==
-  "2:1: a doc comment must come before a `let`, a `type` or a constructor"
+  "2:1: a doc comment must come before a `let`, a `type`, an `entity`, a constructor or a column"
 
 /-! ## Existential constructors -/
 

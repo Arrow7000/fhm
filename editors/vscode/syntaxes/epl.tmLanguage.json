@@ -14,11 +14,11 @@
   },
   "punctuation": {
    "name": "punctuation.epl",
-   "match": "(?:->|\\(|\\)|\\{|\\}|\\[|\\]|,|:|=|\\||\\\\|_)"
+   "match": "(?:->|\\(|\\)|\\{|\\}|\\[|\\]|,|\\.|:|=|\\||\\\\|_)"
   },
   "operators": {
    "name": "keyword.operator.epl",
-   "match": "(?:::|\\+|-|<)"
+   "match": "(?:::|:=|\\+|-|<|!)"
   },
   "numbers": {
    "name": "constant.numeric.integer.epl",
@@ -30,7 +30,7 @@
   },
   "keywords": {
    "name": "keyword.control.epl",
-   "match": "\\b(?:let|in|match|with|if|then|else|type)\\b"
+   "match": "\\b(?:let|in|match|with|if|then|else|type|entity)\\b"
   },
   "identifiers": {
    "name": "variable.other.epl",

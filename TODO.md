@@ -475,14 +475,14 @@ Error recovery and formatter work remain separate from these batches.
 
 The design is in [docs/versioned-db.md](./docs/versioned-db.md).
 
-- [ ] **Frank's convention on the surface.** An arrow written without an effect
-      is currently pure, and its parameter borrowed. It should take the
-      enclosing function's effect. Modes follow the same convention (decided
-      2026-12-18): every unwritten mode of an affine parameter in a signature,
-      callbacks and the function's own parameters alike, is the signature's
-      one implicit mode binder, so `apply : (Db v -> T) -> Db v -> T` means
-      `forall m. (!m Db v -> T) -> !m Db v -> T`. The core has mode binders
-      already.
+- [ ] **A callback that reads, in a function that reads too.** In
+      `f {v} (g : Person v -> Int) (p : Person v) : Int = g p + p.age`, `g`'s
+      effect is the implicit `e`, so it cannot also be `v`: the callback has to
+      be written `Person v ->{v} Int`. It could be inferred, or at least the
+      message could say so.
+- [ ] **An empty draft.** Folding rows into one draft needs a first draft to
+      start from, and there is no "no changes".
+- [ ] **Loading data.** A program's db starts with no rows.
 - [ ] **A nicer `f db0` for `f : !Db v ->{v} T`.** It is rejected
       (`readConsumed`): the db is given before the call's read. Some rewriting
       or hoisting could make it work. Not a priority.
@@ -494,7 +494,6 @@ The design is in [docs/versioned-db.md](./docs/versioned-db.md).
       inference.
 - [ ] **A draft that links to rows it inserts itself.**
 - [ ] **Variadic `persist`.**
-- [ ] **Surface syntax for effects and `!`.**
 - [ ] **Whether columns get names** in the core.
 - [ ] **Erasure theorem:** forgetting the types of an elaborated program doesn't
       change what it computes.

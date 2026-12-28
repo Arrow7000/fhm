@@ -13,12 +13,14 @@ are rejected, `-` directly followed by a digit is a negative literal (so
 namespace EPL.Surface
 
 inductive Keyword where
-  | «let» | «in» | «match» | «with» | «if» | «then» | «else» | «type»
+  | «let» | «in» | «match» | «with» | «if» | «then» | «else» | «type» | «entity»
   deriving DecidableEq, Repr, Inhabited
 
 inductive Punct where
   | lparen | rparen | lbrace | rbrace | lbrack | rbrack
   | comma | colon | eq | pipe | arrow | backslash | underscore
+  /-- `.`, `!` and `:=` -/
+  | dot | bang | assign
   deriving DecidableEq, Repr, Inhabited
 
 inductive Token where
@@ -56,6 +58,7 @@ structure LexError where
 def keywordOf : String → Option Keyword
   | "let" => some .let | "in" => some .in | "match" => some .match | "with" => some .with
   | "if" => some .if | "then" => some .then | "else" => some .else | "type" => some .type
+  | "entity" => some .entity
   | _ => none
 
 /-- Common emoji / pictograph blocks, which FHM allows in identifiers. -/
@@ -173,6 +176,7 @@ def symbolToken : Char → Option Token
   | ',' => some (.punct .comma) | '=' => some (.punct .eq) | '|' => some (.punct .pipe)
   | ':' => some (.punct .colon) | '\\' => some (.punct .backslash)
   | '_' => some (.punct .underscore)
+  | '.' => some (.punct .dot) | '!' => some (.punct .bang)
   | _ => none
 
 /-- Lex `cs` from `pos`, adding its tokens to `acc` and its comments to
@@ -199,6 +203,7 @@ def lexChars : Nat → List Char → Pos → Array Tok → Array Comment →
           lexChars fuel rest stop acc (comments.push comment)
       | '-', '>' :: rest => emit (.punct .arrow) rest (pos.right 2)
       | ':', ':' :: rest => emit (.op .cons) rest (pos.right 2)
+      | ':', '=' :: rest => emit (.punct .assign) rest (pos.right 2)
       | '-', d :: more =>
           if d.isDigit then
             let (digits, rest) := (d :: more).span Char.isDigit

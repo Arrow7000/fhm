@@ -7,7 +7,8 @@ import EPL.Surface.Run
 ```
 epl [run] [--fuel N] [path]   check and evaluate (at most N steps): print each
                               top-level binding's type and the program's, then
-                              its value, as `fhm run` does
+                              its value, as `fhm run` does, and the rows of
+                              its db, if it has one
 epl check [path]              check only; print the program's type
 epl diagnose [path]           editor JSON: the first error, if any
 ```
@@ -50,10 +51,11 @@ def _root_.EPL.Surface.Error.code : Error → String
   | .lex _ => "epl.lex"
   | .parse _ => "epl.parse"
   | .lower _ => "epl.lower"
-  | .infer .. | .notAFunction .. => "epl.type"
+  | .infer .. | .notAFunction .. | .noColumn .. => "epl.type"
   | .notExhaustive .. | .notExhaustiveUnlocated => "epl.coverage"
   | .misplacedDoc _ => "epl.doc"
   | .notAffine .. => "epl.affine"
+  | .stuck => "epl.eval"
 
 /-- A span's fields with UTF-16 columns: `startLine`, ..., `endCol`, or
 `scopeStartLine`, ... with the prefix `scope`. -/
@@ -114,7 +116,7 @@ def diagnose (source : String) : Json :=
   let (diagnostics, symbols, programTy) := match checkWithTypes source with
     | .ok (lowering, result, types) =>
         (#[], (lowering.symbols types).map (Symbol.toJson lines),
-          some (showSemTy lowering.globals result.ty))
+          some (lowering.showProgramTy result.ty))
     | .error error => (#[error.toJson lines], #[], none)
   Json.mkObj <| [
     ("version", Json.num 3),
@@ -172,7 +174,7 @@ def runCommand (fuel : Nat) (path : Option String) : IO UInt32 := do
     let checked ← IO.monoNanosNow
     for (binding, ty) in lowering.bindingTypes (lowering.symbols types) do
       IO.println (formatBinding ansi binding ty)
-    IO.println (formatBinding ansi "<program>" (showSemTy lowering.globals result.ty) "1;35")
+    IO.println (formatBinding ansi "<program>" (lowering.showProgramTy result.ty) "1;35")
     IO.println (formatTiming ansi "checked" (checked - start))
     IO.println ""
     IO.println (ansi.wrap "33" "evaluating…")
@@ -180,12 +182,17 @@ def runCommand (fuel : Nat) (path : Option String) : IO UInt32 := do
     let start ← IO.monoNanosNow
     -- `run` checks the program again: `evaluate` is what proves the result.
     match run source fuel with
-    | .ok (lowering, value, _) =>
+    | .ok { lowering, value, store, .. } =>
         let evaluated ← IO.monoNanosNow
         let value := match value with
           | some value => ansi.wrap "96" (showValue lowering.globals value)
           | none => ansi.wrap "33" s!"<ran out of fuel after {fuel} steps>"
         IO.println s!"{ansi.wrap "1;92" "⟹"}  {value}"
+        let tables := showTables lowering.globals store
+        unless tables.isEmpty do
+          IO.println ""
+          IO.println (ansi.wrap "33" "the db at the end:")
+          for row in tables do IO.println s!"  {row}"
         IO.println (formatTiming ansi "evaluated" (evaluated - start))
         pure 0
     | .error error => report name error
@@ -194,7 +201,7 @@ def checkCommand (path : Option String) : IO UInt32 := do
   let (source, name) ← readSource path
   match check source with
   | .ok (lowering, result) =>
-      IO.println (showSemTy lowering.globals result.ty)
+      IO.println (lowering.showProgramTy result.ty)
       pure 0
   | .error error => report name error
 

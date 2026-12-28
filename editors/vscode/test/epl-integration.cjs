@@ -119,7 +119,7 @@ function definition(line, character) {
   assert.equal(hover(2, 4), "```epl\n(::) : {a} a -> List a -> List a\n```");
   assert.equal(hover(2, 14), "```epl\n(<) : Int -> Int -> Bool\n```");
   assert.deepEqual(await update("let x = 1\n--- Nothing here.\nx\n"), [
-    { message: "A doc comment must come before a `let`, a `type` or a constructor.", range: [1, 0, 1, 17] },
+    { message: "A doc comment must come before a `let`, a `type`, an `entity`, a constructor or a column.", range: [1, 0, 1, 17] },
   ]);
   console.log("VS Code EPL integration: PASS (8 real-backend scenarios)");
 })().catch(err => { console.error(err); process.exit(1); });

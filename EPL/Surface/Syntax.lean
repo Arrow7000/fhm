@@ -3,7 +3,9 @@
 
 The language as written, in FHM's syntax: named variables, constructors and
 types, function heads with `{a b}` type parameters, nested patterns, and sugar
-for `if`, operators, pairs, lists and strings. Every node carries its source
+for `if`, operators, pairs, lists and strings, and the database: `entity`
+declarations, reads `p.name`, queries `db.Person.all`, new rows
+`Person { name = "Ann" }` and changes `p.name := "Bob"`. Every node carries its source
 span. `EPL.Surface.Lower` translates a `Program` into a core `Source` term and
 its `Signature`.
 
@@ -29,6 +31,7 @@ structure Span where
 /-- From the start of `first` to the end of `last`. -/
 def Span.union (first last : Span) : Span := ⟨first.start, last.stop⟩
 
+mutual
 /-- Types as written. -/
 inductive Ty where
   /-- `_`: a type to infer, independent of every other `_`. -/
@@ -45,12 +48,25 @@ inductive Ty where
   | unit (span : Span)
   /-- `(a, b)`, the prelude's `Pair a b`. -/
   | pair (span : Span) (fst snd : Ty)
-  | arrow (span : Span) (domain codomain : Ty)
-  deriving Repr, Inhabited
+  /-- `domain -> codomain`; `!domain -> codomain` if the function takes its
+  argument (`own`), and `->{v}` if it says what calling it reads. -/
+  | arrow (span : Span) (own : Bool) (domain : Ty) (effect : Effect) (codomain : Ty)
+
+/-- What an arrow says about reading the db. -/
+inductive Effect where
+  /-- `->`: worked out from the context (see `EPL.Surface.Lower`). -/
+  | unwritten
+  /-- `->{}`: reads nothing. -/
+  | pure
+  /-- `->{v}`: reads the db at version `v`. -/
+  | reads (version : Ty)
+end
+
+deriving instance Repr, Inhabited for Ty, Effect
 
 def Ty.span : Ty → Span
   | .hole span | .namedHole span _ | .var span _ | .con span _ _ | .unit span
-  | .pair span _ _ | .arrow span _ _ => span
+  | .pair span _ _ | .arrow span .. => span
 
 /-- A signature as written: `{a b} ty`, or just `ty`. -/
 structure PolyTy where
@@ -131,6 +147,11 @@ structure Param where
   span : Span
   pattern : Pattern
   ann : Option Ty
+  /-- `!x` or `(x : !ty)`: the function takes its argument. -/
+  own : Bool := false
+  /-- For an unannotated parameter, the entity type it is known to have: the
+  rows that a query passes to its callback. -/
+  row : Option String := none
   deriving Repr, Inhabited
 
 /-- A parameter of a function head: `x`, `_`, `(x : ty)` or `(_ : ty)`. -/
@@ -141,6 +162,8 @@ structure ValueParam where
   ann : Option Ty
   /-- The span of the name (or `_`). -/
   nameSpan : Span
+  /-- `!x` or `(x : !ty)`: the function takes its argument. -/
+  own : Bool := false
   deriving Repr, Inhabited
 
 /-- What a `let` binds. -/
@@ -195,12 +218,24 @@ inductive Expr where
   | letIn (span : Span) (bindings : List (Binding × Expr)) (body : Expr)
   | ite (span : Span) (cond thenBranch elseBranch : Expr)
   | «match» (span : Span) (scrutinee : Expr) (arms : List (Pattern × Expr))
+  /-- `subject.column`: read a column or link of an entity, or its row id
+  (`subject.id`). -/
+  | field (span : Span) (subject : Expr) (column : String) (columnSpan : Span)
+  /-- `db.Entity.method`: a query over the rows of `Entity`. -/
+  | query (span : Span) (db : Expr) (entity : String) (entitySpan : Span) (method : String)
+      (methodSpan : Span)
+  /-- `Entity { column = e, ... }`: the draft of a new row. -/
+  | newRow (span : Span) (entity : String) (entitySpan : Span)
+      (columns : List (String × Span × Expr))
+  /-- `subject.column := value`: the draft of a change to a row. -/
+  | assign (span : Span) (subject : Expr) (column : String) (columnSpan : Span) (value : Expr)
   deriving Repr, Inhabited
 
 def Expr.span : Expr → Span
   | .int span _ | .char span _ | .string span _ | .unit span | .var span _ | .ctor span _
   | .binOp span .. | .pair span _ _ | .list span _ | .lambda span _ _ | .app span _ _
-  | .letIn span _ _ | .ite span _ _ _ | .match span _ _ => span
+  | .letIn span _ _ | .ite span _ _ _ | .match span _ _ | .field span .. | .query span ..
+  | .newRow span .. | .assign span .. => span
 
 /-- A constructor declaration `C {s t} field ...`. Its span starts at its name.
 `{s t}` names the constructor's own (existential) type variables, which its
@@ -225,10 +260,21 @@ structure DataDecl where
   paramSpans : List Span := []
   deriving Repr, Inhabited
 
-/-- A program: data declarations, top-level `let`s (in any order; they may
+/-- `entity Person { name : String, spouse : Maybe Person }`: a table of the
+database. In its columns, an entity type is written without its version: a
+link leads to a row of the same version. -/
+structure EntityDecl where
+  span : Span
+  name : String
+  columns : List (String × Span × Ty)
+  nameSpan : Span := default
+  deriving Repr, Inhabited
+
+/-- A program: data and entity declarations, top-level `let`s (in any order; they may
 refer to each other), and the expression it evaluates (`()` if omitted). -/
 structure Program where
   decls : List DataDecl
+  entities : List EntityDecl := []
   bindings : List (Binding × Expr)
   body : Expr
   deriving Repr, Inhabited
@@ -261,6 +307,14 @@ def Expr.freeVars : Expr → List String
   | .ite _ cond thenBranch elseBranch =>
       cond.freeVars ++ thenBranch.freeVars ++ elseBranch.freeVars
   | .match _ scrutinee arms => scrutinee.freeVars ++ Expr.freeVarsArms arms
+  | .field _ subject _ _ => subject.freeVars
+  | .query _ db _ _ _ _ => db.freeVars
+  | .newRow _ _ _ columns => Expr.freeVarsColumns columns
+  | .assign _ subject _ _ value => subject.freeVars ++ value.freeVars
+
+def Expr.freeVarsColumns : List (String × Span × Expr) → List String
+  | [] => []
+  | (_, _, value) :: rest => value.freeVars ++ Expr.freeVarsColumns rest
 
 def Expr.freeVarsList : List Expr → List String
   | [] => []
@@ -305,6 +359,14 @@ def Expr.size : Expr → Nat
   | .letIn _ bindings body => Expr.sizeBindings bindings + body.size + 1
   | .ite _ cond thenBranch elseBranch => cond.size + thenBranch.size + elseBranch.size + 1
   | .match _ scrutinee arms => scrutinee.size + Expr.sizeArms arms + 1
+  | .field _ subject _ _ => subject.size + 1
+  | .query _ db _ _ _ _ => db.size + 1
+  | .newRow _ _ _ columns => Expr.sizeColumns columns + 1
+  | .assign _ subject _ _ value => subject.size + value.size + 1
+
+def Expr.sizeColumns : List (String × Span × Expr) → Nat
+  | [] => 0
+  | (_, _, value) :: rest => value.size + 1 + Expr.sizeColumns rest
 
 def Expr.sizeList : List Expr → Nat
   | [] => 0

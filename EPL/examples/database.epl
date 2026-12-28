@@ -1,0 +1,82 @@
+-- A tour of EPL's versioned database. Run it with
+--
+--     lake build epl && .lake/build/bin/epl EPL/examples/database.epl
+--
+-- A program that declares an entity gets a db, `db0`, with no rows in it.
+-- Running prints the types, the program's value, and the rows at the end.
+
+type Maybe a = Just a | Nothing
+
+--- A table. Every row also has an `id`.
+entity Person {
+  name : List Char,
+  age : Int,
+  --- A link to another row.
+  boss : Maybe Person
+}
+
+entity Car { name : List Char, owner : Person }
+
+-- Writing
+
+-- `Person { ... }` is a draft: a change that has not happened yet. `andThen`
+-- joins two. `persist` makes the change. It uses up the db it is given and
+-- returns a new one, whose version is named here `v1`.
+let ann = Person { name = "Ann", age = 40, boss = Nothing }
+let bob = Person { name = "Bob", age = 17, boss = Nothing }
+let MkAnyDb {v1} db1 = persist (andThen ann bob) db0
+
+-- Reading
+
+let getName : {v} Person v -> _ = \p -> p.boss
+
+-- The queries are `all`, `count`, `filter`, `map` and `fold`.
+let names = db1.Person.map (\p -> p.name)
+let adults = db1.Person.filter (\p -> 18 < p.age)
+let totalAge = db1.Person.fold 0 (\p sum -> sum + p.age)
+
+-- A function on rows. `{v}` says it works at any version of the db.
+-- Both tables have a `name`, so `p` needs its annotation.
+let describe {v} (p : Person v) : (List Char, Int) = (p.name, p.age)
+let before = db1.Person.map describe
+
+-- Changing rows
+
+let birthday {v} (p : Person v) = p.age := p.age + 1
+let hire {v} (boss : Person v) =
+  Person { name = "Cat", age = 30, boss = Just boss }
+
+-- One draft from many rows: for each adult, a birthday and a new hire.
+let changes = match adults with
+  | [] -> Person { name = "Dan", age = 1, boss = Nothing }
+  | p :: _ -> andThen (birthday p) (andThen (hire p) (Car { name = "Mini", owner = p }))
+let MkAnyDb {v2} db2 = persist changes db1
+
+let after = db2.Person.map describe
+let bossOf {v} (p : Person v) : List Char = match p.boss with
+  | Nothing -> "nobody"
+  | Just boss -> boss.name
+let bosses = db2.Person.map bossOf
+
+-- Things to try (uncomment one at a time):
+--
+-- `adults` holds rows of version `v1`, which `persist` has replaced, so
+-- reading one here would see the wrong data:
+--   let stale = match adults with
+--     | [] -> 0
+--     | p :: _ -> p.age
+--
+-- `db1` is used up, so it cannot be written to again:
+--   let again = persist (Person { name = "Eve", age = 5, boss = Nothing }) db1
+--
+-- Rows of different versions have different types:
+--   let mixed = match adults with
+--     | [] -> db2.Person.all
+--     | p :: _ -> p :: db2.Person.all
+--
+-- A function that writes has to take the db, with `!`. Try leaving it out:
+--   let save (age : Int) !db = persist (Person { name = "New", age = age, boss = Nothing }) db
+--   let MkAnyDb db3 = save 5 db2
+-- (`save` uses up `db2`, so the last line has to read `db3` instead.)
+
+((names, totalAge), ((before, after), (bosses, db2.Car.map (\c -> c.owner.name))))

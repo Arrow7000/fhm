@@ -9,6 +9,10 @@ import EPL.Surface.Lower
 with the core's proof-carrying `evaluate`. Both stop at the first error, which
 `Error.render` prints with its source position. Inference errors are located
 by following their path through the lowering's `Origin` tree.
+
+A program that declares an entity gets a db, `db0`, which starts with no rows
+(`inferProgram`, `InferenceResult.startProgram`). Lowering and inference then
+take turns until lowering has nothing left to ask (`Lowering.decide`).
 -/
 
 namespace EPL.Surface
@@ -34,6 +38,14 @@ inductive Error where
   /-- The program is well typed but uses a db at `span` where it is not
   live (see `AffineErrorReason`). -/
   | notAffine (span : Span) (reason : AffineErrorReason)
+  /-- `subject.column` at `span`, where the subject has type `ty`, which is not
+  an entity type with that column. -/
+  | noColumn (globals : Globals) (span : Span) (tyVars : List (String × Nat)) (ty : InfTy)
+      (column : String)
+  /-- Evaluation stopped at a term that is not a value. The theorem that an
+  accepted program with a db never does (`program_no_stale_reads`) is not
+  proved yet, so this is checked. Not expected to happen. -/
+  | stuck
   deriving Repr
 
 /-! ## Doc comments
@@ -83,6 +95,7 @@ def docCandidates (tokens : Array Tok) (comments : Array Comment) :
                 | .tok { token := .ident .., span } => some span.start
                 | _ => none
           | .tok { token := .keyword .type, .. } :: next :: _
+          | .tok { token := .keyword .entity, .. } :: next :: _
           | .tok { token := .punct .pipe, .. } :: next :: _ => [next.start]
           | next :: _ => [next.start]
           | [] => []
@@ -96,19 +109,15 @@ def Lowering.attachDocs (lowering : Lowering) (tokens : Array Tok) (comments : A
   let user := lowering.decls.drop preludeDecls.length
   let defined : List Pos :=
     (lowering.names.filter (·.binding)).map (·.span.start) ++
-      user.map (·.nameSpan.start) ++ user.flatMap fun decl => decl.ctors.map (·.span.start)
+      user.map (·.nameSpan.start) ++ user.flatMap (fun decl => decl.ctors.map (·.span.start)) ++
+      lowering.entities.flatMap fun entity =>
+        entity.nameSpan.start :: entity.columns.map fun (_, span, _) => span.start
   let mut docs := []
   for (span, text, targets) in docCandidates tokens comments do
     let documented := targets.filter (· ∈ defined)
     if documented.isEmpty then throw (.misplacedDoc span)
     docs := docs ++ documented.map (·, text)
   pure { lowering with docs }
-
-def frontEnd (source : String) : Except Error Lowering := do
-  let (tokens, comments) ← (lexWithComments source).mapError .lex
-  let program ← (parseProgram tokens).mapError .parse
-  let lowering ← (lowerProgram program).mapError .lower
-  lowering.attachDocs tokens comments
 
 /-- The subterm at `path`, if it is there. -/
 def _root_.EPL.Expr.at? {A : Type} : EPL.Expr A → List ExprStep → Option (EPL.Expr A)
@@ -158,33 +167,103 @@ def Lowering.notExhaustive (lowering : Lowering) : Error :=
 def Lowering.affineError (lowering : Lowering) (error : AffineError) : Error :=
   .notAffine (lowering.origin.locate error.path).span error.reason
 
-/-- Infer the type of a program and check that its matches are exhaustive and
-its use of dbs affine. -/
-def check (source : String) : Except Error (Lowering × InferenceResult) := do
-  let lowering ← frontEnd source
-  let result ← (infer lowering.sig lowering.term).mapError lowering.inferError
-  unless lowering.uncovered.isEmpty do throw lowering.notExhaustive
-  let _ ← (checkAffine lowering.sig [] result.elaboration).mapError lowering.affineError
-  pure (lowering, result)
+/-- What inference's rejection says about a question that the lowering asked:
+the choices for the next round, or the error if the answer is no use. `none`
+if the rejection has nothing to do with one.
 
-/-- `check`, also returning the type of every core node (see `TypeTree`). -/
+* A probe (see `Scope.probe`) is rejected with its subject's type, or because
+  that type is not known yet.
+* If nothing determines the effect holes of a signature, its function reads
+  nothing: they are `pure`. -/
+def Lowering.decide (lowering : Lowering) (error : InferError) : Option (Except Error Choices) :=
+  let origin := lowering.origin.locate error.path
+  match origin.info.probe, lowering.probe, error.reason with
+  | some true, some (column, _, candidates), .mismatch (.arrow subject _ _ _) _ _ =>
+      match subject.head?.filter candidates.contains with
+      | some entity => some (.ok { lowering.choices with
+          entities := lowering.choices.entities ++ [entity] })
+      | none => some (.error (.noColumn lowering.globals origin.span origin.tyVars subject column))
+  | some false, some (column, span, candidates), _ =>
+      some (.error (.lower ⟨span,
+        .ambiguousColumn column (candidates.map lowering.globals.typeName)⟩))
+  | _, _, .ambiguousSignature holes =>
+      match holes.filter lowering.effectHoles.contains with
+      | [] => none
+      | effects => some (.ok { lowering.choices with
+          pureEffects := lowering.choices.pureEffects ++ effects })
+  | _, _, _ => none
+
+/-- Infer the lowered program, with its db if it has one. -/
+def Lowering.infer (lowering : Lowering) : Except InferError (InferenceResult × TypeTree) :=
+  if lowering.hasDb then inferIn lowering.sig 1 programCtx lowering.term
+  else inferWithTypes lowering.sig lowering.term
+
+/-- How the program's free variables may be used: it owns its db. -/
+def Lowering.usages (lowering : Lowering) : List Usage :=
+  if lowering.hasDb then [.affine (.owned false)] else []
+
+/-- Lex, parse, lower and infer a program. Every round decides one more read,
+or the effects of one more signature. -/
+def elaborate (source : String) : Except Error (Lowering × InferenceResult × TypeTree) := do
+  let (tokens, comments) ← (lexWithComments source).mapError .lex
+  let program ← (parseProgram tokens).mapError .parse
+  let rec go : Nat → Choices → Except Error (Lowering × InferenceResult × TypeTree)
+    | 0, _ => throw (.lower ⟨program.body.span, .tooDeep⟩)
+    | fuel + 1, choices => do
+        let lowering ← (lowerProgram program choices).mapError .lower
+        let lowering ← lowering.attachDocs tokens comments
+        match lowering.infer with
+        | .ok result => pure (lowering, result)
+        | .error error =>
+            match lowering.decide error with
+            | some (.ok choices) => go fuel choices
+            | some (.error error) => throw error
+            | none => throw (lowering.inferError error)
+  -- The match compiler can copy an arm, and so the reads in it.
+  go (tokens.size * tokens.size + 8) {}
+
+/-- `elaborate`, and check that the program's matches are exhaustive and its
+use of dbs affine. Also returns the type of every core node (see `TypeTree`). -/
 def checkWithTypes (source : String) : Except Error (Lowering × InferenceResult × TypeTree) := do
-  let lowering ← frontEnd source
-  let (result, types) ← (inferWithTypes lowering.sig lowering.term).mapError lowering.inferError
+  let (lowering, result, types) ← elaborate source
   unless lowering.uncovered.isEmpty do throw lowering.notExhaustive
-  let _ ← (checkAffine lowering.sig [] result.elaboration).mapError lowering.affineError
+  let _ ← (checkAffine lowering.sig lowering.usages result.elaboration).mapError
+    lowering.affineError
   pure (lowering, result, types)
 
-/-- Infer the type of a program and run it for at most `fuel` steps: its value
-(`none` if fuel ran out) and type. -/
-def run (source : String) (fuel : Nat := 100000) :
-    Except Error (Lowering × Option Elab × SemTy) := do
-  let lowering ← frontEnd source
-  match evaluate lowering.sig lowering.term fuel with
-  | .error (.rejected error) => throw (lowering.inferError error)
-  | .error .notExhaustive => throw lowering.notExhaustive
-  | .error (.notAffine error) => throw (lowering.affineError error)
-  | .ok ⟨result, outcome⟩ => pure (lowering, outcome.value?, result.ty)
+/-- `checkWithTypes` without the types of the nodes. -/
+def check (source : String) : Except Error (Lowering × InferenceResult) := do
+  let (lowering, result, _) ← checkWithTypes source
+  pure (lowering, result)
+
+/-- What running a program gives. -/
+structure RunResult where
+  lowering : Lowering
+  /-- `none` if fuel ran out. -/
+  value : Option Elab
+  ty : SemTy
+  /-- The database when evaluation stopped. -/
+  store : DbStore SemTy
+
+/-- Check a program and run it for at most `fuel` steps. One without a db runs
+in the core's `evaluate`, which proves the result; one with a db starts with
+an empty store. -/
+def run (source : String) (fuel : Nat := 100000) : Except Error RunResult := do
+  let (lowering, result, _) ← checkWithTypes source
+  if lowering.hasDb then
+    unless lowering.term.exhaustive lowering.sig do throw .notExhaustiveUnlocated
+    let start := result.startProgram .empty
+    let (store, final) := Eval.run fuel start.1 start.2
+    let value := if Eval.isValue final then some final else none
+    if value.isNone && (Eval.step? store final).isNone then throw .stuck
+    pure { lowering, value, ty := result.ty, store }
+  else
+    match evaluate lowering.sig lowering.term fuel with
+    | .error (.rejected error) => throw (lowering.inferError error)
+    | .error .notExhaustive => throw lowering.notExhaustive
+    | .error (.notAffine error) => throw (lowering.affineError error)
+    | .ok ⟨result, outcome⟩ =>
+        pure { lowering, value := outcome.value?, ty := result.ty, store := .empty }
 
 /-! ## Printing -/
 
@@ -209,7 +288,8 @@ def showTy (globals : Globals) (var : V → String) (rigid : Nat → String) :
       parens (prec ≥ 1)
         s!"{own}{showTy globals var rigid 1 domain} {showArrow globals var rigid effect} \
           {showTy globals var rigid 0 codomain}"
-  | _, .app (.app (.con 2) fst) snd =>
+  -- `pairType`, written out: a pattern needs the literal.
+  | _, .app (.app (.con 5) fst) snd =>
       s!"({showTy globals var rigid 0 fst}, {showTy globals var rigid 0 snd})"
   | prec, .app function argument =>
       parens (prec ≥ 2)
@@ -235,8 +315,12 @@ end
 def rigidName (tyVars : List (String × Nat)) (level : Nat) : String :=
   ((tyVars.find? (·.2 == level)).map (·.1)).getD s!"'{level}"
 
-def showSemTy (globals : Globals) (ty : SemTy) : String :=
-  showTy globals Empty.elim (rigidName []) 0 ty
+def showSemTy (globals : Globals) (ty : SemTy) (tyVars : List (String × Nat) := []) : String :=
+  showTy globals Empty.elim (rigidName tyVars) 0 ty
+
+/-- The program's type. -/
+def Lowering.showProgramTy (lowering : Lowering) (ty : SemTy) : String :=
+  showSemTy lowering.globals ty lowering.rootTyVars
 
 def showInfTy (globals : Globals) (tyVars : List (String × Nat)) (ty : InfTy) : String :=
   showTy globals (fun id => s!"?{id}") (rigidName tyVars) 0 ty
@@ -278,8 +362,15 @@ def Shown.arg : Shown → String
   | .compound text => s!"({text})"
   | shown => shown.text
 
+/-- The number of arguments that make a db operator a draft. -/
+def draftArity (globals : Globals) : DbOp → Option Nat
+  | .assign .. | .andThen => some 2
+  | .insert entity => some (((globals.types[entity]?).bind (·.columns)).getD []).length
+  | .field .. | .id _ | .fold _ | .persist => none
+
 /-- Print the head of an application spine applied to `args`. Partial
-applications and functions print as `<function>`. -/
+applications and functions print as `<function>`, and a row as its entity type
+and id. -/
 def showValueAux (globals : Globals) : Elab → List Shown → Shown
   | .app function argument _ _, args =>
       showValueAux globals function (showValueAux globals argument [] :: args)
@@ -300,10 +391,24 @@ def showValueAux (globals : Globals) : Elab → List Shown → Shown
   | .lit (.int value), [] => .atom (toString value)
   | .lit (.char value), [] => .char value
   | .lit .unit, [] => .atom "()"
+  | .versioned (.entity entity row _), [] => .atom s!"{globals.typeName entity}#{row}"
+  | .versioned (.db _), [] => .atom "<db>"
+  | .primOp (.db op), args =>
+      .atom (if draftArity globals op = some args.length then "<draft>" else "<function>")
   | _, _ => .atom "<function>"
 
 def showValue (globals : Globals) (value : Elab) : String :=
   (showValueAux globals value []).text
+
+/-- The rows of every table, as `Person#0 { name = "Ann", age = 30 }`. -/
+def showTables (globals : Globals) (store : DbStore SemTy) : List String :=
+  globals.types.zipIdx.flatMap fun (info, id) =>
+    match info.columns with
+    | none => []
+    | some columns => ((store.rows[id]?).getD []).zipIdx.map fun (row, index) =>
+        let values := (columns.zip row).map fun (column, value) =>
+          s!"{column} = {showValue globals value}"
+        s!"{info.name}#{index} \{ {", ".intercalate values} }"
 
 /-! ## Symbols
 
@@ -395,10 +500,16 @@ def Ty.render : Nat → Ty → String
   | _, .var _ name => name
   | _, .unit _ => "Unit"
   | _, .pair _ fst snd => s!"({fst.render 0}, {snd.render 0})"
-  | prec, .arrow _ domain codomain =>
-      parens (prec ≥ 1) s!"{domain.render 1} -> {codomain.render 0}"
+  | prec, .arrow _ own domain effect codomain =>
+      parens (prec ≥ 1)
+        s!"{if own then "!" else ""}{domain.render 1} {effect.render} {codomain.render 0}"
   | _, .con _ name [] => name
   | prec, .con _ name args => parens (prec ≥ 2) (" ".intercalate (name :: Ty.renderArgs args))
+
+def Effect.render : Effect → String
+  | .unwritten => "->"
+  | .pure => "->{}"
+  | .reads version => s!"->\{{version.render 0}}"
 
 def Ty.renderArgs : List Ty → List String
   | [] => []
@@ -411,6 +522,7 @@ def CtorDecl.existentialsText (ctor : CtorDecl) : List String :=
 
 /-- `type Maybe a =` and a line `  | C fields` per constructor. -/
 def DataDecl.declaration (decl : DataDecl) : String :=
+  if decl.ctors.isEmpty then s!"type {" ".intercalate (decl.name :: decl.params)}  -- built in" else
   "\n".intercalate (s!"type {" ".intercalate (decl.name :: decl.params)} =" ::
     decl.ctors.map fun ctor =>
       "  | " ++ " ".intercalate (ctor.name :: ctor.existentialsText ++ ctor.fields.map (·.render 2)))
@@ -422,12 +534,19 @@ def DataDecl.ctorTy (decl : DataDecl) (ctor : CtorDecl) : String :=
   tyParamsPrefix (decl.params ++ ctor.existentials) ++
     " -> ".intercalate (ctor.fields.map (·.render 1) ++ [result])
 
+/-- `entity Person {` and a line `  name : String,` per column. -/
+def EntityDecl.declaration (entity : EntityDecl) : String :=
+  "\n".intercalate (s!"entity {entity.name} \{" ::
+    entity.columns.map (fun (name, _, ty) => s!"  {name} : {ty.render 0},") ++ ["}"])
+
 /-- What hover shows for a type: its declaration. -/
 def Lowering.typeInfo (lowering : Lowering) (name : String) : String × Option String :=
   if (primOf name).isSome then (s!"type {name}  -- built in", none)
   else match lowering.decls.find? (·.name == name) with
     | some decl => (decl.declaration, lowering.docs.lookup decl.nameSpan.start)
-    | none => (name, none)
+    | none => match lowering.entities.find? (·.name == name) with
+      | some entity => (entity.declaration, lowering.docs.lookup entity.nameSpan.start)
+      | none => (name, none)
 
 /-- A constructor's declaring type and declaration. -/
 def Lowering.ctorDecl? (lowering : Lowering) (name : String) : Option (DataDecl × CtorDecl) :=
@@ -437,23 +556,41 @@ def Lowering.ctorDecl? (lowering : Lowering) (name : String) : Option (DataDecl 
 def everywhere : Span := ⟨⟨1, 1⟩, ⟨1000000000, 1⟩⟩
 
 mutual
-/-- The type names and type variables in a declared field type. -/
-def tyUses (lowering : Lowering) (decl : DataDecl) : Ty → List Symbol
+/-- The type names and type variables in a type that the declaration `owner`
+mentions. -/
+def tyUses (lowering : Lowering) (owner : String) : Ty → List Symbol
   | .hole _ | .namedHole _ _ | .unit _ => []
   | .var span name =>
-      [{ name, kind := "param", ty := s!"type variable (of {decl.name})", span, scope := span,
+      [{ name, kind := "param", ty := s!"type variable (of {owner})", span, scope := span,
          isDef := false }]
   | .con span name args =>
       let (ty, doc) := lowering.typeInfo name
       let span := nameSpanAt span name
       { name, kind := "type", ty, span, scope := span, isDef := false, doc } ::
-        tyUsesList lowering decl args
-  | .pair _ fst snd | .arrow _ fst snd => tyUses lowering decl fst ++ tyUses lowering decl snd
+        tyUsesList lowering owner args
+  | .pair _ fst snd => tyUses lowering owner fst ++ tyUses lowering owner snd
+  | .arrow _ _ domain effect codomain =>
+      tyUses lowering owner domain ++ effectUses lowering owner effect ++
+        tyUses lowering owner codomain
 
-def tyUsesList (lowering : Lowering) (decl : DataDecl) : List Ty → List Symbol
+def effectUses (lowering : Lowering) (owner : String) : Effect → List Symbol
+  | .unwritten | .pure => []
+  | .reads version => tyUses lowering owner version
+
+def tyUsesList (lowering : Lowering) (owner : String) : List Ty → List Symbol
   | [] => []
-  | ty :: rest => tyUses lowering decl ty ++ tyUsesList lowering decl rest
+  | ty :: rest => tyUses lowering owner ty ++ tyUsesList lowering owner rest
 end
+
+/-- The symbols of the program's entity declarations. -/
+def Lowering.entitySymbols (lowering : Lowering) : List Symbol :=
+  lowering.entities.flatMap fun entity =>
+    let (declaration, doc) := lowering.typeInfo entity.name
+    { name := entity.name, kind := "type", ty := declaration, span := entity.nameSpan,
+      scope := everywhere, isDef := true, doc } ::
+    entity.columns.flatMap fun (name, span, ty) =>
+      { name, kind := "op", ty := ty.render 0, span, scope := span, isDef := true,
+        doc := lowering.docs.lookup span.start } :: tyUses lowering entity.name ty
 
 /-- The symbols of the program's data declarations. -/
 def Lowering.declSymbols (lowering : Lowering) : List Symbol :=
@@ -471,7 +608,7 @@ def Lowering.declSymbols (lowering : Lowering) : List Symbol :=
       (ctor.existentials.zip ctor.existentialSpans).map (fun (name, span) =>
         { name, kind := "param", ty := s!"type variable (of {ctor.name})", span,
           scope := ctor.span, isDef := true }) ++
-      tyUsesList lowering decl ctor.fields
+      tyUsesList lowering decl.name ctor.fields
 
 /-- The symbol of a type, type variable or constructor in a pattern. -/
 def Lowering.occurrenceSymbol (lowering : Lowering) (occurrence : Occurrence) : Symbol :=
@@ -520,7 +657,7 @@ def Lowering.symbols (lowering : Lowering) (types : TypeTree) : Array Symbol := 
   let uses := facts.filterMap fun
     | .symbol symbol => some { symbol with doc := symbol.binder.bind docOf }
     | .binder .. => none
-  let others := lowering.declSymbols ++ lowering.occurrences.map lowering.occurrenceSymbol
+  let others := lowering.declSymbols ++ lowering.entitySymbols ++ lowering.occurrences.map lowering.occurrenceSymbol
   let all := (defs.toArray ++ uses ++ others.toArray).map fun symbol =>
     if symbol.kind == "ctor" then lowering.withCtorInfo symbol else symbol
   let mut seen : Std.HashSet (String × String × Nat × Nat × Nat × Nat × Bool) := {}
@@ -548,13 +685,13 @@ def Lowering.bindingTypes (lowering : Lowering) (symbols : Array Symbol) :
 
 def Keyword.describe : Keyword → String
   | .let => "let" | .in => "in" | .match => "match" | .with => "with"
-  | .if => "if" | .then => "then" | .else => "else" | .type => "type"
+  | .if => "if" | .then => "then" | .else => "else" | .type => "type" | .entity => "entity"
 
 def Punct.describe : Punct → String
   | .lparen => "(" | .rparen => ")" | .lbrace => "{" | .rbrace => "}"
   | .lbrack => "[" | .rbrack => "]" | .comma => "," | .colon => ":"
   | .eq => "=" | .pipe => "|" | .arrow => "->" | .backslash => "\\"
-  | .underscore => "_"
+  | .underscore => "_" | .dot => "." | .bang => "!" | .assign => ":="
 
 def quote [Repr α] (value : α) : String := toString (repr value)
 
@@ -577,6 +714,9 @@ def Expected.describe : Expected → String
   | .typeName => "a type name"
   | .constructorName => "a constructor name"
   | .typeParameter => "a type parameter"
+  | .entityName => "an entity name"
+  | .columnName => "a column name"
+  | .method => "a query, such as `all` or `filter`"
   | .endOfInput => "the end of the input"
 
 def LexErrorReason.describe : LexErrorReason → String
@@ -591,6 +731,7 @@ def ParseErrorReason.describe : ParseErrorReason → String
   | .expected what (some found) => s!"expected {what.describe}, found {found.describe}"
   | .expected what none => s!"expected {what.describe}, found the end of the input"
   | .infixChain => "operators do not chain: add parentheses"
+  | .assignTarget => "only a column can be changed: write `row.column := value`"
   | .offside col => s!"this must be indented past column {col}"
   | .tooDeep => "the program is nested too deeply"
 
@@ -604,6 +745,20 @@ def LowerErrorReason.describe : LowerErrorReason → String
   | .patternArity name expected actual =>
       s!"`{name}` has {expected} field(s), but the pattern has {actual}"
   | .foreignPattern ctor type => s!"`{ctor}` is not a constructor of `{type}`"
+  | .unknownEntity name => s!"`{name}` is not an entity type"
+  | .unknownColumn column none => s!"no entity has a column `{column}`"
+  | .unknownColumn column (some entity) => s!"`{entity}` has no column `{column}`"
+  | .ambiguousColumn column entities =>
+      s!"several entities have `{column}` ({", ".intercalate entities}), and the type of this row \
+        is not known here; annotate it, e.g. `(row : {entities.headD ""} _)`"
+  | .missingColumns entity columns =>
+      s!"this `{entity}` has no value for {", ".intercalate (columns.map fun name => s!"`{name}`")}"
+  | .duplicateColumn column => s!"column `{column}` is given twice"
+  | .reservedColumn => "every row has an `id` already, which cannot be declared or changed"
+  | .affineColumn column => s!"column `{column}` cannot hold a db"
+  | .functionColumn column => s!"column `{column}` cannot hold a function"
+  | .unknownQuery name =>
+      s!"unknown query `{name}`: there are `fold`, `all`, `count`, `filter` and `map`"
   | .holeInDeclaration => "data declarations cannot have type holes"
   | .duplicateType name => s!"type `{name}` is already declared"
   | .duplicateConstructor name => s!"constructor `{name}` is already declared"
@@ -702,6 +857,8 @@ def Error.span : Error → Option Span
   | .notExhaustiveUnlocated => none
   | .misplacedDoc span => some span
   | .notAffine span _ => some span
+  | .noColumn _ span .. => some span
+  | .stuck => none
 
 def _root_.EPL.AffineErrorReason.describe : AffineErrorReason → String
   | .consumedTwice => "this db has already been used up (given to a function that takes it)"
@@ -720,18 +877,37 @@ def _root_.EPL.AffineErrorReason.describe : AffineErrorReason → String
   | .readConsumed => "this reads through a db that has already been used up by now; read it before the write"
   | .malformed => "this elaboration is malformed (not expected to happen)"
 
+/-- The type mentions rows, or anything else, of some version. -/
+def mentionsVersion (globals : Globals) : EPL.Ty V → Bool
+  | .app function argument => mentionsVersion globals function || mentionsVersion globals argument
+  | .arrow domain _ _ codomain => mentionsVersion globals domain || mentionsVersion globals codomain
+  -- An entity type, `Db` or `Draft`: each is always applied to its version.
+  | .con id => id == 1 || id == 3 || (globals.types[id]?).any (·.columns.isSome)
+  | _ => false
+
 def Error.message : Error → String
   | .lex error => error.reason.describe
   | .parse error => error.reason.describe
   | .lower error => error.reason.describe
   | .infer globals _ tyVars error =>
-      error.reason.describe (showInfTy globals tyVars) (showInfEff globals tyVars)
+      let text := error.reason.describe (showInfTy globals tyVars) (showInfEff globals tyVars)
+      match error.reason with
+      | .mismatch _ _ (.escape _ ty) =>
+          if mentionsVersion globals ty then
+            s!"this result has type `{showInfTy globals tyVars ty}`, but the version in it only \
+              exists where its db was opened, so rows cannot be returned from there; return their \
+              columns instead"
+          else text
+      | _ => text
   | .notAFunction globals _ tyVars ty =>
       s!"this is applied to an argument, but its type `{showInfTy globals tyVars ty}` \
         is not a function type"
   | .notExhaustive _ ctor => s!"this match does not cover the case `{ctor}`"
   | .notExhaustiveUnlocated => "a match does not cover every case"
-  | .misplacedDoc _ => "a doc comment must come before a `let`, a `type` or a constructor"
+  | .misplacedDoc _ => "a doc comment must come before a `let`, a `type`, an `entity`, a constructor or a column"
+  | .noColumn globals _ tyVars ty column =>
+      s!"a `{showInfTy globals tyVars ty}` has no column `{column}`"
+  | .stuck => "evaluation got stuck: this is a bug in EPL"
   | .notAffine _ reason => reason.describe
 
 /-- `line:col: message` -/
@@ -743,15 +919,15 @@ def Error.render (error : Error) : String :=
 /-- `value : type`, `<running> : type` if fuel ran out, or the error. -/
 def runToString (source : String) (fuel : Nat := 100000) : String :=
   match run source fuel with
-  | .ok (lowering, value, ty) =>
+  | .ok { lowering, value, ty, .. } =>
       let value := (value.map (showValue lowering.globals)).getD "<running>"
-      s!"{value} : {showSemTy lowering.globals ty}"
+      s!"{value} : {lowering.showProgramTy ty}"
   | .error error => error.render
 
 /-- The program's type, or the error. -/
 def checkToString (source : String) : String :=
   match check source with
-  | .ok (lowering, result) => showSemTy lowering.globals result.ty
+  | .ok (lowering, result) => lowering.showProgramTy result.ty
   | .error error => error.render
 
 end EPL.Surface

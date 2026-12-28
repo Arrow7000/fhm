@@ -1,0 +1,260 @@
+import EPL.Surface.Run
+
+/-!
+# Front-end tests: the database
+
+Whole programs that declare entities, through `runToString` as in
+`EPL.Surface.Tests`: the value and its type, or the first error. Such a program
+starts with a db `db0` that has no rows.
+-/
+
+namespace EPL.Surface.DbTests
+
+open EPL.Surface
+
+/-! ## Reading and writing -/
+
+-- Empty db all.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\ndb0.Person.count" ==
+  "0 : Int"
+-- Rows of db0.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\ndb0.Person.all" ==
+  "[] : List (Person v0)"
+-- Chain order.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\nlet MkAnyDb d = persist (andThen (Person { name = \"a\", age = 1 }) (Person { name = \"b\", age = 2 })) db0\n(d.Person.map (\\p -> p.age), d.Person.map (\\p -> p.id))" ==
+  "([1, 2], [0, 1]) : (List Int, List Int)"
+-- Ids across.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\nlet MkAnyDb db1 = persist (Person { name = \"Ann\", age = 40 }) db0\nlet ids1 = db1.Person.map (\\p -> p.id)\nlet MkAnyDb db2 = persist (Person { name = \"B\", age = 1 }) db1\n(ids1, db2.Person.map (\\p -> p.id))" ==
+  "([0], [0, 1]) : (List Int, List Int)"
+-- Opt link.
+#guard runToString
+  "type Maybe a = Just a | Nothing\nentity P { n : Int, boss : Maybe P }\nlet MkAnyDb d1 = persist (P { n = 1, boss = Nothing }) db0\nlet MkAnyDb d2 = persist (d1.P.fold (P { n = 9, boss = Nothing }) (\\p d -> andThen d (P { n = 2, boss = Just p }))) d1\nd2.P.map (\\p -> match p.boss with\n  | Nothing -> 0\n  | Just b -> b.n)" ==
+  "[0, 0, 1] : List Int"
+-- Fold db arg.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\nlet count2 {v} (db : Db v) : Int = db.Person.count + db.Person.count\ncount2 db0" ==
+  "0 : Int"
+-- Filter unapplied.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\nlet MkAnyDb db1 = persist (Person { name = \"Ann\", age = 40 }) db0\nlet f = db1.Person.filter\nlet g = f (\\p -> p.age < 50)\nmatch g with\n| [] -> 0\n| p :: _ -> p.age" ==
+  "40 : Int"
+-- Closure ok.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\nlet MkAnyDb db1 = persist (Person { name = \"Ann\", age = 40 }) db0\nlet names = \\u -> db1.Person.count\nnames ()" ==
+  "1 : Int"
+-- Links and changes.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\nentity Car { name : List Char, owner : Person }\n\nlet MkAnyDb {v1} db1 = persist (Person { name = \"Ann\", age = 40 }) db0\nlet addCars {v} (p : Person v) : Draft v = Car { name = \"Mini\", owner = p }\nlet drafts = db1.Person.fold (Person { name = \"Zed\", age = 1 }) (\\p d -> andThen d (addCars p))\nlet MkAnyDb {v2} db2 = persist drafts db1\nlet cars = db2.Car.map (\\c -> (c.name, c.owner.name))\nlet birthday {v} (p : Person v) = p.age := p.age + 1\nlet older = db2.Person.fold (Person { name = \"Tmp\", age = 0 }) (\\p d -> andThen d (birthday p))\nlet MkAnyDb db3 = persist older db2\n(cars, db3.Person.map (\\p -> (p.id, p.age)))" ==
+  "([(\"Mini\", \"Ann\")], [(0, 41), (1, 2), (2, 0)]) : (List (List Char, List Char), List (Int, Int))"
+
+/-! ## Which entity a shared column belongs to -/
+
+-- Shared, row known.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\nentity Car { name : List Char, owner : Person }\nlet MkAnyDb db1 = persist (Person { name = \"Ann\", age = 40 }) db0\ndb1.Person.map (\\p -> p.name)" ==
+  "[\"Ann\"] : List (List Char)"
+-- Shared, annotated.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\nentity Car { name : List Char, owner : Person }\nlet MkAnyDb db1 = persist (Person { name = \"Ann\", age = 40 }) db0\nlet f = \\(p : Person _) -> p.name\ndb1.Person.map f" ==
+  "[\"Ann\"] : List (List Char)"
+-- Shared, unknown.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\nentity Car { name : List Char, owner : Person }\nlet f = \\p -> p.name\n1" ==
+  "3:17: several entities have `name` (Person, Car), and the type of this row is not known here; annotate it, e.g. `(row : Person _)`"
+-- Shared, no such.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\nentity Car { name : List Char, owner : Person }\ntype Maybe a = Just a | Nothing\nlet f (m : Maybe Int) = m.name\n1" ==
+  "4:25: a `Maybe Int` has no column `name`"
+
+/-! ## Functions that take a db or a row -/
+
+-- Fn no db.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\nlet f {v} (p : Person v) : Int = p.age\n1" ==
+  "1 : Int"
+-- Fn reads arrow.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\nlet f : {v} Person v ->{v} Int = \\p -> p.age\n1" ==
+  "1 : Int"
+-- Fn pure arrow.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\nlet f : {v} Person v ->{} Int = \\p -> p.age\n1" ==
+  "2:39: this reads `v`, but there is no db for it here"
+-- Persist own ann.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\nlet f {v} (db : !Db v) : AnyDb = persist (Person { name = \"x\", age = 1 }) db\nlet MkAnyDb d = f db0\nd.Person.count" ==
+  "1 : Int"
+-- Own lambda.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\nlet f = \\!db -> persist (Person { name = \"x\", age = 1 }) db\nlet MkAnyDb d = f db0\nd.Person.count" ==
+  "1 : Int"
+-- Affine any box.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\ntype Res a = MkRes AnyDb a\nlet add !db = MkRes (persist (Person { name = \"x\", age = 1 }) db) 5\nlet MkRes (MkAnyDb d) n = add db0\n(d.Person.count, n)" ==
+  "(1, 5) : (Int, Int)"
+-- Two versions annotated.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\nlet MkAnyDb db1 = persist (Person { name = \"Ann\", age = 40 }) db0\nlet getAge {v} (p : Person v) = p.age\nlet a = db1.Person.map getAge\nlet MkAnyDb db2 = persist (Person { name = \"B\", age = 1 }) db1\n(a, db2.Person.map getAge)" ==
+  "([40], [40, 1]) : (List Int, List Int)"
+-- Cb reads written.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\nlet f {v} (g : Person v ->{v} Int) (p : Person v) : Int = g p + p.age\nlet MkAnyDb d = persist (Person { name = \"x\", age = 4 }) db0\nd.Person.map (\\p -> f (\\q -> q.age) p)" ==
+  "[8] : List Int"
+-- Persist borrowed.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\nlet f {v} (db : Db v) = persist (Person { name = \"x\", age = 1 }) db\n1" ==
+  "2:66: this function only borrows this db, so it cannot give it away (mark the parameter `!` to take it)"
+-- Own ann lambda missing.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\nlet f : {v} !Db v -> AnyDb = \\db -> persist (Person { name = \"x\", age = 1 }) db\n1" ==
+  "2:30: this function must take its `Db v` (`!`), since it is used where a function that takes its argument is expected; mark the parameter `!`"
+-- Own int.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\nlet f (x : !Int) : Int = x\n1" ==
+  "2:5: only a db can be taken with `!` or at a mode variable; `Int` can be copied"
+-- Own no arrow.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\nlet f : !Int = 1\n1" ==
+  "2:14: expected `->`, found `=`"
+-- Mode variable.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\nlet apply {v} (f : Db v -> Int) (db : Db v) : Int = f db\nlet map {a b} (f : a -> b) (xs : List a) : List b =\n  match xs with\n  | [] -> []\n  | x :: rest -> f x :: map f rest\nlet save (age : Int) !db = persist (Person { name = \"S\", age = age }) db\nlet MkAnyDb db1 = save 3 db0\nlet n = apply (\\db -> db.Person.count) db1\nlet ages = map (\\(p : Person _) -> p.age) db1.Person.all\n(n, (ages, apply (\\(db : !Db _) -> 7) db1))" ==
+  "(1, ([3], 7)) : (Int, (List Int, Int))"
+
+/-! ## Stale reads, used-up dbs and mixed versions -/
+
+-- Closure stale.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\nlet MkAnyDb db1 = persist (Person { name = \"Ann\", age = 40 }) db0\nlet names = \\u -> db1.Person.count\nlet MkAnyDb db2 = persist (Person { name = \"B\", age = 1 }) db1\nnames ()" ==
+  "5:1: this reads through a db that has already been used up by now; read it before the write"
+-- Time travel.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\nlet MkAnyDb db1 = persist (Person { name = \"Ann\", age = 40 }) db0\nlet ps = db1.Person.all\nlet MkAnyDb db2 = persist (Person { name = \"B\", age = 1 }) db1\ndb2.Person.map (\\q -> match ps with\n  | [] -> 0\n  | p :: _ -> p.age + q.age)" ==
+  "7:23: this reads `v` through a db from outside the function, but the function already reads `v'`; a function reads at most one version"
+-- Mix versions.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\nlet MkAnyDb db1 = persist (Person { name = \"Ann\", age = 40 }) db0\nlet ps = db1.Person.all\nlet MkAnyDb db2 = persist (Person { name = \"B\", age = 1 }) db1\nlet both = match ps with\n  | [] -> []\n  | p :: _ -> p :: db2.Person.all\n1" ==
+  "7:20: type mismatch: expected `List (Person v')`, found `List (Person v)` (`v` is not `v'`)"
+-- Escape.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\nlet MkAnyDb db1 = persist (Person { name = \"Ann\", age = 40 }) db0\ndb1.Person.all" ==
+  "3:1: this result has type `List (Person v)`, but the version in it only exists where its db was opened, so rows cannot be returned from there; return their columns instead"
+-- Dup db.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\nlet two {a} (x : a) : (a, a) = (x, x)\nlet z = two db0\n1" ==
+  "3:9: a type variable cannot be `Db v0`: values of that type may only be used once"
+-- Pair db.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\nlet z = (db0, 1)\n1" ==
+  "2:9: a type variable cannot be `Db v0`: values of that type may only be used once"
+-- Stale row.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\nlet people = db0.Person.all\nlet MkAnyDb db1 = persist (Person { name = \"Ann\", age = 40 }) db0\nmatch people with\n| [] -> 0\n| p :: _ -> p.age" ==
+  "6:13: this reads through a db that has already been used up by now; read it before the write"
+-- Write twice.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\nlet d = Person { name = \"Ann\", age = 40 }\nlet a = persist d db0\nlet b = persist d db0\n1" ==
+  "4:19: this db has already been used up (given to a function that takes it)"
+
+/-! ## Declarations, rows and columns: errors -/
+
+-- Missing col.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\nPerson { name = \"x\" }" ==
+  "2:1: this `Person` has no value for `age`"
+-- Extra col.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\nPerson { name = \"x\", age = 1, z = 2 }" ==
+  "2:31: `Person` has no column `z`"
+-- Dup col.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\nPerson { name = \"x\", name = \"y\", age = 1 }" ==
+  "2:1: column `name` is given twice"
+-- Dup col decl.
+#guard runToString
+  "entity P { a : Int, a : Int }\n1" ==
+  "1:21: column `a` is given twice"
+-- Id col.
+#guard runToString
+  "entity P { id : Int }\n1" ==
+  "1:12: every row has an `id` already, which cannot be declared or changed"
+-- Assign id.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\n\\(p : Person v0) -> p.id := 1" ==
+  "2:23: every row has an `id` already, which cannot be declared or changed"
+-- Affine col.
+#guard runToString
+  "entity P { d : AnyDb }\n1" ==
+  "1:16: column `d` cannot hold a db"
+-- Fun col.
+#guard runToString
+  "entity P { f : Int -> Int }\n1" ==
+  "1:16: column `f` cannot hold a function"
+-- Unknown col.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\n\\p -> p.foo" ==
+  "2:9: no entity has a column `foo`"
+-- Unknown query.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\ndb0.Person.find" ==
+  "2:12: unknown query `find`: there are `fold`, `all`, `count`, `filter` and `map`"
+-- Unknown entity.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\ndb0.Car.all" ==
+  "2:5: `Car` is not an entity type"
+-- Record of data.
+#guard runToString
+  "type Maybe a = Just a | Nothing\nMaybe { a = 1 }" ==
+  "2:1: `Maybe` is not an entity type"
+-- Bad assign.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\n1 := 2" ==
+  "2:3: only a column can be changed: write `row.column := value`"
+-- Missing method.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\ndb0.Person" ==
+  "2:11: expected `.`, found the end of the input"
+-- Dup type.
+#guard runToString
+  "entity Person { name : List Char, age : Int }\ntype Person = A\n1" ==
+  "1:1: type `Person` is already declared"
+-- No db.
+#guard runToString
+  "db0" ==
+  "1:1: unbound variable `db0`"
+-- No persist.
+#guard runToString
+  "persist" ==
+  "1:1: unbound variable `persist`"
+
+/-! ## Types as `epl run` prints them -/
+
+/-- The top-level bindings' types. -/
+def bindingTypes (source : String) : List String :=
+  match checkWithTypes source with
+  | .ok (lowering, _, types) =>
+      (lowering.bindingTypes (lowering.symbols types)).map fun (name, ty) => s!"{name} : {ty}"
+  | .error error => [error.render]
+
+-- In a program with a db, a callback may read (`e`), and an unmarked db is
+-- taken the way the callback takes it (`m`).
+#guard bindingTypes
+  "entity P { n : Int }\nlet apply {v} (f : Db v -> Int) (db : Db v) : Int = f db\nlet get {v} (p : P v) = p.n\nlet inc {v} (p : P v) = p.n := 1\nlet two (x : Int) : Int = 2\n1" ==
+  ["apply : {v} (!m Db v ->{e} Int) -> !m Db v ->{e} Int", "get : {v} P v ->{v} Int",
+   "inc : {v} P v -> Draft v", "two : Int -> Int"]
+
+/-- The rows left in the db. -/
+def tables (source : String) : List String :=
+  match run source with
+  | .ok result => showTables result.lowering.globals result.store
+  | .error error => [error.render]
+
+#guard tables
+  "entity P { n : Int, s : List Char }\nlet MkAnyDb a = persist (P { s = \"x\", n = 1 }) db0\nlet MkAnyDb b = persist (a.P.fold (P { n = 5, s = \"y\" }) (\\p d -> andThen d (p.n := 7))) a\n1" ==
+  ["P#0 { n = 7, s = \"x\" }", "P#1 { n = 5, s = \"y\" }"]
+
+end EPL.Surface.DbTests
