@@ -482,6 +482,8 @@ The design is in [docs/versioned-db.md](./docs/versioned-db.md).
       message could say so.
 - [ ] **An empty draft.** Folding rows into one draft needs a first draft to
       start from, and there is no "no changes".
+- [ ] **Shorter build of `EPL/Spec/Safety.lean`.** Its substitution lemmas for a
+      `fix` and for `locals` duplicate ones in `OwnedSubst` and `Start`.
 - [ ] **Loading data.** A program's db starts with no rows.
 - [ ] **A nicer `f db0` for `f : !Db v ->{v} T`.** It is rejected
       (`readConsumed`): the db is given before the call's read. Some rewriting

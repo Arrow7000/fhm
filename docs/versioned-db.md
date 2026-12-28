@@ -504,7 +504,7 @@ let's right-hand side, then its body; a match's scrutinee, then one arm):
   `db 0` with a store at tag 0, never gets stuck. So every read sees
   current data.
 
-### Proof plan for no stale reads (proposed 2026-12-10)
+### How no stale reads is proved (done 2026-12-28)
 
 `program_no_stale_reads` (in `EPL/Theorems.lean`): a whole program
 (`inferProgram`, its db `var 0 : !Db v0`) that is accepted, exhaustive and
@@ -590,7 +590,7 @@ inference and proofs, before the next starts. Surface syntax comes last.
     liveness at effect points.
 3d. **Db primitives and the versioned store.** Entity types and field
     reads, queries, `persist`; the no-stale-reads theorem.
-4. **Surface syntax** (written 2026-12-28, for review). See the next section.
+4. **Surface syntax** (done 2026-12-28). See the next section.
 
 ## Surface syntax
 

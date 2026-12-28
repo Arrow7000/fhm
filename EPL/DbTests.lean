@@ -7,7 +7,7 @@ import EPL.Show
 
 Core programs that use a database: how inference writes the notes, every
 rejection that effects, ownership and affinity add, and evaluation through
-the versioned store. The surface has no db syntax yet, so the programs are
+the versioned store. The programs are
 core terms, built with the helpers below.
 
 The signature follows the conventions (`Bool`, `Db`, `AnyDb`, `Draft` at
