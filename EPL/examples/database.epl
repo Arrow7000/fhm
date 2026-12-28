@@ -35,14 +35,18 @@ let names = db1.Person.map (\p -> p.name)
 let adults = db1.Person.filter (\p -> 18 < p.age)
 let totalAge = db1.Person.fold 0 (\p sum -> sum + p.age)
 
--- A function on rows. `{v}` says it works at any version of the db.
--- Both tables have a `name`, so `p` needs its annotation.
-let describe {v} (p : Person v) : (List Char, Int) = (p.name, p.age)
+-- A function on rows works at every version of the db: `describe` is used
+-- before and after the write below. Both tables have a `name`, so `p` needs
+-- its annotation; the version can be left as `_`.
+let describe (p : Person _) = (p.name, p.age)
 let before = db1.Person.map describe
 
 -- Changing rows
 
-let birthday {v} (p : Person v) = p.age := p.age + 1
+let birthday p = p.age := p.age + 1
+
+-- The version can also be written, as `{v}`: a new hire is a change to the
+-- same version of the db that their boss is a row of.
 let hire {v} (boss : Person v) =
   Person { name = "Cat", age = 30, boss = Just boss }
 

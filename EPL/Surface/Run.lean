@@ -173,10 +173,34 @@ if the rejection has nothing to do with one.
 
 * A probe (see `Scope.probe`) is rejected with its subject's type, or because
   that type is not known yet.
-* If nothing determines the effect holes of a signature, its function reads
-  nothing: they are `pure`. -/
+* The open signature of a definition is rejected with what inference found out
+  about it (see `EPL.Surface.Generalise`). If a definition does not check with
+  the signature found for it, it gets another, or none.
+* If nothing determines the effect holes of any other signature, its function
+  reads nothing: they are `pure`. -/
 def Lowering.decide (lowering : Lowering) (error : InferError) : Option (Except Error Choices) :=
   let origin := lowering.origin.locate error.path
+  let known := lowering.choices.definitions
+  let learn (id : Nat) (now : Generalised) : Option (Except Error Choices) :=
+    some (.ok { lowering.choices with
+      definitions := (id, now) :: known.filter (·.1 != id) })
+  -- The latest signature found for a definition that the error is in.
+  let enclosing := lowering.origin.definitionsAt error.path
+  let suspect := known.find? fun (id, state) => enclosing.contains id && state matches .signature ..
+  match suspect, origin.info.definition, error.reason with
+  | some (id, .signature found shared), _, _ =>
+      learn id (if shared || !found.effects.contains "e" then .mono else .retry)
+  | _, some (id, binders), .ambiguousSignature _ ty free =>
+      let isOpen := match known.lookup id with
+        | none => some false
+        | some .retry => some true
+        | _ => none
+      match isOpen with
+      | some shared => learn id (match generalise lowering.sig binders shared ty free with
+          | some found => .signature found shared
+          | none => .mono)
+      | none => none
+  | _, _, _ =>
   match origin.info.probe, lowering.probe, error.reason with
   | some true, some (column, _, candidates), .mismatch (.arrow subject _ _ _) _ _ =>
       match subject.head?.filter candidates.contains with
@@ -186,7 +210,7 @@ def Lowering.decide (lowering : Lowering) (error : InferError) : Option (Except 
   | some false, some (column, span, candidates), _ =>
       some (.error (.lower ⟨span,
         .ambiguousColumn column (candidates.map lowering.globals.typeName)⟩))
-  | _, _, .ambiguousSignature holes =>
+  | _, _, .ambiguousSignature holes _ _ =>
       match holes.filter lowering.effectHoles.contains with
       | [] => none
       | effects => some (.ok { lowering.choices with
@@ -203,8 +227,8 @@ def Lowering.usages (lowering : Lowering) : List Usage :=
   if lowering.hasDb then [.affine (.owned false)] else []
 
 /-- Lex, parse, lower and infer a program. Every round decides one more read,
-or the effects of one more signature. -/
-def elaborate (source : String) : Except Error (Lowering × InferenceResult × TypeTree) := do
+or finds out more about one more signature. `generalise`: see `Choices`. -/
+def elaborate (source : String) (generalise : Bool := true) : Except Error (Lowering × InferenceResult × TypeTree) := do
   let (tokens, comments) ← (lexWithComments source).mapError .lex
   let program ← (parseProgram tokens).mapError .parse
   let rec go : Nat → Choices → Except Error (Lowering × InferenceResult × TypeTree)
@@ -220,16 +244,25 @@ def elaborate (source : String) : Except Error (Lowering × InferenceResult × T
             | some (.error error) => throw error
             | none => throw (lowering.inferError error)
   -- The match compiler can copy an arm, and so the reads in it.
-  go (tokens.size * tokens.size + 8) {}
+  go (tokens.size * tokens.size + 8) { generalise }
 
 /-- `elaborate`, and check that the program's matches are exhaustive and its
-use of dbs affine. Also returns the type of every core node (see `TypeTree`). -/
-def checkWithTypes (source : String) : Except Error (Lowering × InferenceResult × TypeTree) := do
-  let (lowering, result, types) ← elaborate source
-  unless lowering.uncovered.isEmpty do throw lowering.notExhaustive
-  let _ ← (checkAffine lowering.sig lowering.usages result.elaboration).mapError
-    lowering.affineError
-  pure (lowering, result, types)
+use of dbs affine. Also returns the type of every core node (see `TypeTree`).
+
+If a program with a db is rejected with signatures found for its definitions,
+but accepted without, it is accepted: finding them never costs a program. -/
+def checkWithTypes (source : String) : Except Error (Lowering × InferenceResult × TypeTree) :=
+  let check (generalise : Bool) : Except Error (Lowering × InferenceResult × TypeTree) := do
+    let (lowering, result, types) ← elaborate source generalise
+    unless lowering.uncovered.isEmpty do throw lowering.notExhaustive
+    let _ ← (checkAffine lowering.sig lowering.usages result.elaboration).mapError
+      lowering.affineError
+    pure (lowering, result, types)
+  match check true with
+  | .ok result => .ok result
+  | .error error => match check false with
+    | .ok result => .ok result
+    | .error _ => .error error
 
 /-- `checkWithTypes` without the types of the nodes. -/
 def check (source : String) : Except Error (Lowering × InferenceResult) := do
@@ -307,7 +340,8 @@ def showArrow (globals : Globals) (var : V → String) (rigid : Nat → String) 
   | .pure => "->"
   | .reads version => s!"->\{{showTy globals var rigid 0 version}}"
   | .bvar index => s!"->\{#{index}}"
-  | .rigid level => s!"->\{{rigid level}}"
+  -- Nothing constrains it (see `FoundSignature.effects`).
+  | .rigid level => if (rigid level).startsWith "_" then "->" else s!"->\{{rigid level}}"
   | .var _ => "->"
 end
 
@@ -843,7 +877,7 @@ def _root_.EPL.InferErrorReason.describe (showTy : InfTy → String) (showEff : 
   | .mismatch expected actual cause =>
       s!"type mismatch: expected `{showTy expected}`, found `{showTy actual}` \
         ({cause.describe showTy showEff})"
-  | .ambiguousSignature holes =>
+  | .ambiguousSignature holes _ _ =>
       s!"the definition does not determine {", ".intercalate (holes.map holeName)} in its signature"
   | .undeterminedType ty => s!"the program's type `{showTy ty}` is not determined"
   | .undeterminedAnnotation ty => s!"this binder's type `{showTy ty}` is not determined"

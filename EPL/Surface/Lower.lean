@@ -1,4 +1,5 @@
 import EPL.Infer
+import EPL.Surface.Generalise
 import EPL.Surface.Syntax
 
 /-!
@@ -21,7 +22,9 @@ import EPL.Surface.Syntax
   A binding with any annotation (`{a}` binders, an annotated parameter, or a
   result type) becomes an explicit `let` whose signature is its head:
   `let f {a} (x : a) y : R = e` has signature `forall a. a -> _ -> R`. A
-  binding without one is a monomorphic `let`.
+  binding without one is a monomorphic `let`, except that in a program with a
+  db a function without `{...}` works at every version: inference finds its
+  signature (see `EPL.Surface.Generalise`).
 * **Patterns.** Matches with nested patterns, wildcards and variables are
   compiled to nested core matches on one constructor at a time (a decision
   tree), splitting on the leftmost column whose first row is a constructor.
@@ -82,6 +85,10 @@ structure OriginInfo where
   /-- The node is part of a probe (see `Scope.probe`): inference rejects it
   here if it knows the subject's type (`true`), or does not (`false`). -/
   probe : Option Bool := none
+  /-- The node is the `let` of a definition whose signature may be found by
+  inference: its number (see `LowerState.definitions`), and the binders its
+  open signature has. -/
+  definition : Option (Nat × OpenBinders) := none
   deriving Repr, Inhabited
 
 /-- A core term's source spans: one node per core node, with a child per core
@@ -123,6 +130,18 @@ def Origin.locate : Origin → List ExprStep → Origin
       | some branch, .matchBranch _ => (branch.children.getLast?.getD branch).locate path
       | some child, _ => child.locate path
       | none, _ => origin
+
+/-- The definitions (see `OriginInfo.definition`) that the node at `path` is
+part of: in the right-hand side, or the `let` itself. -/
+def Origin.definitionsAt : Origin → List ExprStep → List Nat
+  | origin, [] => (origin.info.definition.map (·.1)).toList
+  | origin@(.node _ _ children _), step :: path =>
+      let here := if step = .letRhs then (origin.info.definition.map (·.1)).toList else []
+      here ++ match children[step.child]?, step with
+        | some branch, .matchBranch _ =>
+            (branch.children.getLast?.getD branch).definitionsAt path
+        | some child, _ => child.definitionsAt path
+        | none, _ => []
 
 /-! ## Errors -/
 
@@ -559,6 +578,12 @@ structure Choices where
   entities : List DeclId := []
   /-- The effect holes of signatures whose functions read nothing. -/
   pureEffects : List String := []
+  /-- Find signatures for definitions without `{...}` (see
+  `EPL.Surface.Generalise`); otherwise each has one type. -/
+  generalise : Bool := true
+  /-- What is known about those definitions, by number (see
+  `LowerState.definitions`), the latest first. -/
+  definitions : List (Nat × Generalised) := []
   deriving Repr, Inhabited
 
 /-- A value name the source defines: where, where it can be used, and the
@@ -630,6 +655,9 @@ structure LowerState where
   probe : Option (String × Span × List DeclId) := none
   /-- The holes made for effects. -/
   effectHoles : List String := []
+  /-- The number of definitions so far whose signature may be found by
+  inference. What earlier rounds decided never changes this order. -/
+  definitions : Nat := 0
 
 abbrev M := ReaderT Globals (StateT LowerState (Except LowerError))
 
@@ -1282,21 +1310,45 @@ def lowerChain : Nat → Scope → Span → Bool → List (Binding × Expr) → 
           throw ⟨binding.span, .duplicateTypeParameter name⟩
         let inner := (scope.enterTyVars binders).defineTyVars binders
           (binding.tyParamSpans ++ ((binding.ann.map (·.binderSpans)).getD [])) name
+        let isFunction := !params.isEmpty || rhs matches .lambda ..
         let annotated := !binders.isEmpty || params.any (·.ann.isSome) || binding.ann.isSome
         let head : Head := ⟨params, binding.ann.map (·.body)⟩
         let globals ← read
         let (effects, modes) := if annotated then head.implicits globals else (false, false)
+        -- A function without `{...}`: which definition it is, and what is known.
+        let choices := (← get).choices
+        let definition ← if globals.hasDb && choices.generalise && isFunction && binders.isEmpty
+          then some <$> modifyGet fun state =>
+            (state.definitions, { state with definitions := state.definitions + 1 })
+          else pure none
+        let known : Option Generalised := definition.bind fun id => choices.definitions.lookup id
+        let openBinders : OpenBinders := ⟨inner.k, effects.toNat, modes.toNat⟩
+        -- Its version binders, and the names of its implicit effect binders.
+        let (versions, effectNames) : Nat × List String := match definition, known with
+          | none, _ | _, some .mono => (0, if effects then ["e"] else [])
+          | _, some (.signature found _) => (found.versions, found.effects)
+          | _, _ => (1, if effects then ["e"] else [])
+        let modeCount := match known with
+          | some (.signature found _) => found.modes
+          | _ => modes.toNat
+        let isOpen := definition.isSome && known.all (· matches .retry)
+        let firstVersion := inner.k
+        let inner := inner.enterHidden (List.replicate versions (if isOpen then "_" else "v"))
         let implicit : Implicit :=
           { effect := if effects then some inner.k else none
-            mode := if modes then some (inner.k + effects.toNat) else none }
-        let inner := (inner.enterHidden (if effects then ["e"] else [])).enterHidden
-          (if modes then ["m"] else [])
-        let template ← if annotated then some <$> headTemplate inner implicit head else pure none
+            mode := if modes then some (inner.k + effectNames.length) else none }
+        let inner := (inner.enterHidden effectNames).enterHidden (List.replicate modeCount "m")
+        let written ← if annotated then some <$> headTemplate inner implicit head else pure none
+        let template : Option Template := match known with
+          | some (.signature found _) => some (found.bodyAt firstVersion)
+          | _ => if isOpen then written.or (some (.var "_open")) else written
+        let versionNames := if isOpen then [] else (List.range versions).filterMap fun i =>
+          (inner.displayTyVars.find? (·.2 == firstVersion + i)).map (·.1)
         let recursive := name ∈ binding.rhsFreeVars rhs.freeVars
         let letId ← freshBinder
         let selfId ← freshBinder
         recordName { name := name, span := nameSpan, scope := block, binder := letId,
-                     tyParams := binders, tyVars := inner.displayTyVars, topLevel := topLevel,
+                     tyParams := binders ++ versionNames, tyVars := inner.displayTyVars, topLevel := topLevel,
                      binding := true }
         for (tyVar, span) in binders.zip
             (binding.tyParamSpans ++ ((binding.ann.map (·.binderSpans)).getD [])) do
@@ -1326,8 +1378,10 @@ def lowerChain : Nat → Scope → Span → Bool → List (Binding × Expr) → 
           else lambdas
         let rest' ← lowerChain fuel (scope.bind name letId) block topLevel rest body
         -- An error at the let itself concerns its signature: name its binders.
-        pure (.letIn (template.map (⟨binders.length, effects.toNat, modes.toNat, ·⟩)) rhs'.1 rest'.1,
-          inner.origin binding.span [rhs'.2, rest'.2] { binder := some (letId, .rhs) })
+        pure (.letIn (template.map
+            (⟨binders.length + versions, effectNames.length, modeCount, ·⟩)) rhs'.1 rest'.1,
+          inner.origin binding.span [rhs'.2, rest'.2]
+            { binder := some (letId, .rhs), definition := definition.map (·, openBinders) })
     | .pattern pattern => do
         let free := rhs.freeVars
         let recursive := pattern.vars.filter (· ∈ free)

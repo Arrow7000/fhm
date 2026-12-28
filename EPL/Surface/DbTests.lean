@@ -160,6 +160,59 @@ open EPL.Surface
   "entity Person { name : List Char, age : Int }\nlet d = Person { name = \"Ann\", age = 40 }\nlet a = persist d db0\nlet b = persist d db0\n1" ==
   "4:19: this db has already been used up (given to a function that takes it)"
 
+/-! ## Definitions without a signature work at every version
+
+`EPL.Surface.Generalise`: the signature they get is shown by `bindingTypes`
+below. -/
+
+/-- `defs`, then `before` at a db with Ann (40), a write, and `after` at a db
+that has B (1) too. -/
+def twice (defs before after : String) : String :=
+  "entity Person { name : List Char, age : Int }\n" ++
+  "let MkAnyDb db1 = persist (Person { name = \"Ann\", age = 40 }) db0\n" ++ defs ++
+  "\nlet a = " ++ before ++
+  "\nlet MkAnyDb db2 = persist (Person { name = \"B\", age = 1 }) db1\n(a, " ++ after ++ ")"
+
+-- A reader, as a lambda and with a parameter.
+#guard runToString (twice "let getAge = \\p -> p.age"
+  "db1.Person.map getAge" "db2.Person.map getAge") == "([40], [40, 1]) : (List Int, List Int)"
+#guard runToString (twice "let getAge p = p.age"
+  "db1.Person.map getAge" "db2.Person.map getAge") == "([40], [40, 1]) : (List Int, List Int)"
+-- Of a db, of a list, recursive, and as a fold's callback.
+#guard runToString (twice "let size db = db.Person.count" "size db1" "size db2") ==
+  "(1, 2) : (Int, Int)"
+#guard runToString (twice
+  "let ages ps = match ps with\n  | [] -> 0\n  | p :: rest -> p.age + ages rest"
+  "ages db1.Person.all" "ages db2.Person.all") == "(40, 41) : (Int, Int)"
+#guard runToString (twice "let step p sum = p.age + sum"
+  "db1.Person.fold 0 step" "db2.Person.fold 0 step") == "(40, 41) : (Int, Int)"
+-- A partial annotation, and a callback that reads what the function reads.
+#guard runToString (twice "let older (p : Person _) = p.age + 1"
+  "db1.Person.map older" "db2.Person.map older") == "([41], [41, 2]) : (List Int, List Int)"
+#guard runToString (twice "let both f p = p.age + f p\nlet getAge p = p.age"
+  "db1.Person.map (both getAge)" "db2.Person.map (both getAge)") ==
+  "([80], [80, 2]) : (List Int, List Int)"
+-- Definitions inside a definition, which use its row.
+#guard runToString (twice
+  "let sum p =\n  let with_ q = q.age + p.age\n      get = \\q -> q.age\n  in with_ p + get p"
+  "db1.Person.map sum" "db2.Person.map sum") == "([120], [120, 3]) : (List Int, List Int)"
+-- A data type's parameter can be a version.
+#guard runToString (twice
+  "type Team v = MkTeam (List (Person v))\nlet size t = match t with | MkTeam ps -> 1"
+  "size (MkTeam db1.Person.all)" "size (MkTeam db2.Person.all)") == "(1, 1) : (Int, Int)"
+-- An ordinary type is not generalised without `{a}`: `f`'s argument could be anything.
+#guard runToString (twice "let call f x = 1 + f x\nlet getAge p = p.age"
+  "db1.Person.map (call getAge)" "db2.Person.map (call getAge)") ==
+  "7:5: type mismatch: expected `Person v ->{v} (?45 -> ?45) ->{v} ?45 -> ?45`, found \
+    `Person v' -> (List Int -> ?56) -> List Int -> ?56` (`v'` is not `v`)"
+-- The callback borrows, so the db can be used twice; with the signature that
+-- shares a mode variable it could not, so the function keeps one type.
+#guard runToString (twice "let use f db = db.Person.count + (f db + f db)"
+  "use (\\d -> d.Person.count) db1" "0") == "(3, 0) : (Int, Int)"
+-- Errors are the definition's own.
+#guard runToString (twice "let f p = p.age + 'c'" "1" "2") ==
+  "3:19: type mismatch: expected `Int`, found `Char`"
+
 /-! ## Declarations, rows and columns: errors -/
 
 -- Missing col.
@@ -246,6 +299,14 @@ def bindingTypes (source : String) : List String :=
   "entity P { n : Int }\nlet apply {v} (f : Db v -> Int) (db : Db v) : Int = f db\nlet get {v} (p : P v) = p.n\nlet inc {v} (p : P v) = p.n := 1\nlet two (x : Int) : Int = 2\n1" ==
   ["apply : {v} (!m Db v ->{e} Int) -> !m Db v ->{e} Int", "get : {v} P v ->{v} Int",
    "inc : {v} P v -> Draft v", "two : Int -> Int"]
+
+-- Definitions without a signature: versions are generalised, and an effect
+-- that nothing constrains (`inc`'s) is not shown.
+#guard bindingTypes
+  "entity P { n : Int }\nlet get p = p.n\nlet inc x = x + 1\nlet save !db = persist (P { n = 1 }) db\nlet same p q = p.n < q.n\nlet use f (p : P _) = 1 + f p\nlet via f db = db.P.count + f db\n1" ==
+  ["get : {v} P v ->{v} Int", "inc : Int -> Int", "save : {v} !Db v -> AnyDb",
+   "same : {v} P v -> P v ->{v} Bool", "use : {v} (P v ->{e} Int) -> P v ->{e} Int",
+   "via : {v} (!m Db v ->{e} Int) -> !m Db v ->{e} Int"]
 
 /-- The rows left in the db. -/
 def tables (source : String) : List String :=

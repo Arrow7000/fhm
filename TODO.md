@@ -486,8 +486,8 @@ The design is in [docs/versioned-db.md](./docs/versioned-db.md).
 - [ ] **A nicer `f db0` for `f : !Db v ->{v} T`.** It is rejected
       (`readConsumed`): the db is given before the call's read. Some rewriting
       or hoisting could make it work. Not a priority.
-- [ ] **3e: generalise lambda `let`s over versions automatically.** A
-      version-polymorphic helper currently needs an explicit annotation.
+- [x] **3e: generalise lambda `let`s over versions automatically** (done
+      2026-12-28, in the surface: `EPL/Surface/Generalise.lean`).
 - [ ] **Aron's review of the commits after 2026-12-10 19:21** (`c12a0f2`,
       `de4adff`, `ab8e7e7`, `99dec61`): metavariable sorts, `checkAffine`, the
       `inferProgram` convention and, mainly, deciding the notes in a pass after

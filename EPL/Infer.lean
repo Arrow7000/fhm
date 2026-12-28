@@ -218,8 +218,10 @@ inductive InferErrorReason where
   core program can do that; the surface cannot.) -/
   | confusedBinder
   /-- An explicit let's definition and context leave these holes of its
-  annotation undetermined: each could equally be one of its binders. -/
-  | ambiguousSignature (holes : List String)
+  annotation undetermined: each could equally be one of its binders. `ty` is
+  the annotation as far as inference got, its binders at their rigid levels,
+  and `free` are the metavariables in it that nothing determines. -/
+  | ambiguousSignature (holes : List String) (ty : InfTy) (free : List Nat)
   /-- The program's type is not determined. -/
   | undeterminedType (ty : InfTy)
   /-- The type of the binder at this node (a lambda's parameter, a `fix`'s
@@ -713,7 +715,8 @@ def inferAt (sig : Signature) (k : Nat) (ctx : Ctx Nat) (locals : Nat) (eff : In
       -- A metavariable still at an inner level is not determined by the
       -- definition and its context: it could equally be a binder.
       if ¬ completed.vars.all (unified.levelOf · ≤ k) then
-        throw (.here (.ambiguousSignature (unified.ambiguousHoles ann.body store.length k)))
+        throw (.here (.ambiguousSignature (unified.ambiguousHoles ann.body store.length k)
+          completed (completed.vars.dedup.filter (unified.levelOf · > k))))
       let scheme : Scheme Nat :=
         ⟨ann.arity, ann.effects, ann.modes,
           completed.closeRigids k ann.arity ann.effects ann.modes⟩

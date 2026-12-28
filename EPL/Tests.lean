@@ -1105,7 +1105,9 @@ example : errorOf boolSig skolemEscape =
   decide +kernel
 
 /-- The hole `h` of `forall a. h -> a -> a` could be `a` or `Bool`. -/
-example : errorOf boolSig ambiguous = some ⟨[], .ambiguousSignature ["h"]⟩ := by decide +kernel
+example : errorOf boolSig ambiguous = some ⟨[],
+    .ambiguousSignature ["h"] (.arrow (.var 0) .borrow .pure
+      (.arrow (.rigid 0) .borrow .pure (.rigid 0))) [0]⟩ := by decide +kernel
 
 /-- `fun x => x`: the program's type is not determined. -/
 example : errorOf [] (.lambda none .borrow (.var 0)) =

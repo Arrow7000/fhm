@@ -240,6 +240,11 @@ Types (`Typing`):
    to know which variables are versions (decided in step 3a). `fs` stays
    monomorphic: list elements are never polymorphic. _Needed for
    usability only_: users shouldn't have to think about versions.
+   _Built 2026-12-28 in the surface, not in the typing rules_: a function
+   without `{...}` gets the signature that inference finds for it, and the
+   core checks it like a written one. So the core's `let` rules, and the
+   theorems about them, are unchanged. If the definition doesn't check at
+   that signature it keeps one type, as before.
 6. **Caller's-effect convention + inference** (Frank). An unannotated arrow
    in a signature gets the function's own effect variable, so `map` is
    effect-polymorphic with no syntax. Effects of lambdas are inferred by
@@ -538,8 +543,6 @@ What this needed in the definitions (2026-12-15):
 
 ### Deferred, all usability rather than soundness
 
-- 3e: version generalisation of lambda `let`s. It needs inference to tell
-  versions from types, probably by kinds on binders.
 - Inference: effects that nothing constrains default to pure;
   `infer_unique` becomes "unique up to those".
 - A draft can't yet link a row it inserts.
