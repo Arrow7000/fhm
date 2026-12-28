@@ -4,11 +4,15 @@ import EPL.Runtime
 /-!
 # Exhaustiveness
 
-The check agrees with the relation, and exhaustiveness survives erasure and
-evaluation, so progress can be applied after every step.
+The check agrees with the relation. Exhaustiveness only depends on the shape of
+a program, so it carries over from a source program to its elaboration and to
+and from its erasure; and it survives evaluation, so progress can be applied
+after every step.
 -/
 
 namespace EPL
+
+variable {A B : Type}
 
 /-- The check `Signature.covers` decides the relation `Signature.Covers`. -/
 private theorem Signature.covers_iff {sig : Signature} {patterns : List CtorRef} :
@@ -67,18 +71,9 @@ theorem Expr.exhaustive_iff {sig : Signature} {expr : Expr A} :
       simp only [Expr.exhaustive]
       exact ⟨fun bodyExhaustive => .lambda (ih.mp bodyExhaustive),
         fun exhaustive => by cases exhaustive with | lambda bodyExhaustive => exact ih.mpr bodyExhaustive⟩
-  | app function argument lent via functionIh argumentIh viaIh =>
+  | app function argument passing via functionIh argumentIh viaIh =>
       cases via with
-      | none =>
-          simp only [Expr.exhaustive, Bool.and_eq_true]
-          exact ⟨fun ⟨functionExhaustive, argumentExhaustive⟩ =>
-              .app (functionIh.mp functionExhaustive) (argumentIh.mp argumentExhaustive)
-                (by intro db h; cases h),
-            fun exhaustive => by
-              cases exhaustive with
-              | app functionExhaustive argumentExhaustive _ =>
-                  exact ⟨functionIh.mpr functionExhaustive, argumentIh.mpr argumentExhaustive⟩⟩
-      | some db =>
+      | db db =>
           simp only [Expr.exhaustive, Bool.and_eq_true]
           exact ⟨fun ⟨⟨functionExhaustive, argumentExhaustive⟩, dbExhaustive⟩ =>
               .app (functionIh.mp functionExhaustive) (argumentIh.mp argumentExhaustive)
@@ -88,6 +83,15 @@ theorem Expr.exhaustive_iff {sig : Signature} {expr : Expr A} :
               | app functionExhaustive argumentExhaustive viaExhaustive =>
                   exact ⟨⟨functionIh.mpr functionExhaustive, argumentIh.mpr argumentExhaustive⟩,
                     (viaIh db rfl).mpr (viaExhaustive db rfl)⟩⟩
+      | _ =>
+          simp only [Expr.exhaustive, Bool.and_eq_true]
+          exact ⟨fun ⟨functionExhaustive, argumentExhaustive⟩ =>
+              .app (functionIh.mp functionExhaustive) (argumentIh.mp argumentExhaustive)
+                (by intro db h; cases h),
+            fun exhaustive => by
+              cases exhaustive with
+              | app functionExhaustive argumentExhaustive _ =>
+                  exact ⟨functionIh.mpr functionExhaustive, argumentIh.mpr argumentExhaustive⟩⟩
   | letIn ann rhs body rhsIh bodyIh =>
       simp only [Expr.exhaustive, Bool.and_eq_true]
       exact ⟨fun ⟨rhsExhaustive, bodyExhaustive⟩ =>
@@ -131,14 +135,14 @@ theorem Exhaustive.erase {sig : Signature} {expr : Expr A} (exhaustive : Exhaust
   | var => exact .var
   | lambda _ ih => exact .lambda ih
   | app functionExh argumentExh viaExh functionIh argumentIh viaIh =>
-      rename_i function argument via lent
+      rename_i function argument via passing
       cases via with
-      | none =>
-          simp only [Expr.erase]
-          exact .app functionIh argumentIh (by intro db h; cases h)
-      | some db =>
+      | db db =>
           simp only [Expr.erase]
           exact .app functionIh argumentIh (by intro db' h; cases h; exact viaIh db rfl)
+      | _ =>
+          simp only [Expr.erase]
+          exact .app functionIh argumentIh (by intro db h; cases h)
   | letIn _ _ rhsIh bodyIh => exact .letIn rhsIh bodyIh
   | fix _ ih => exact .fix ih
   | «match» _ branchesExhaustive covers scrutineeIh branchIhs =>
@@ -150,6 +154,186 @@ theorem Exhaustive.erase {sig : Signature} {expr : Expr A} (exhaustive : Exhaust
       · simpa only [List.map_map, Function.comp_def] using covers
   | versioned => exact .versioned
 
+/-- Erasure changes no match and no pattern, so an expression with an
+exhaustive erasure is exhaustive. -/
+theorem Exhaustive.of_erase {sig : Signature} {expr : Expr A}
+    (exhaustive : Exhaustive sig expr.erase) : Exhaustive sig expr := by
+  induction expr using Expr.induction with
+  | lit => exact .lit
+  | primOp => exact .primOp
+  | ctor => exact .ctor
+  | var => exact .var
+  | lambda _ _ _ ih =>
+      simp only [Expr.erase] at exhaustive
+      cases exhaustive with
+      | lambda bodyExhaustive => exact .lambda (ih bodyExhaustive)
+  | app function argument passing via functionIh argumentIh viaIh =>
+      cases via with
+      | db db =>
+          simp only [Expr.erase] at exhaustive
+          cases exhaustive with
+          | app functionExhaustive argumentExhaustive viaExhaustive =>
+              exact .app (functionIh functionExhaustive) (argumentIh argumentExhaustive)
+                (by intro db' h; cases h; exact viaIh db rfl (viaExhaustive _ rfl))
+      | _ =>
+          simp only [Expr.erase] at exhaustive
+          cases exhaustive with
+          | app functionExhaustive argumentExhaustive _ =>
+              exact .app (functionIh functionExhaustive) (argumentIh argumentExhaustive)
+                (by intro db h; cases h)
+  | letIn _ _ _ rhsIh bodyIh =>
+      simp only [Expr.erase] at exhaustive
+      cases exhaustive with
+      | letIn rhsExhaustive bodyExhaustive =>
+          exact .letIn (rhsIh rhsExhaustive) (bodyIh bodyExhaustive)
+  | fix _ _ ih =>
+      simp only [Expr.erase] at exhaustive
+      cases exhaustive with
+      | fix bodyExhaustive => exact .fix (ih bodyExhaustive)
+  | «match» scrutinee branches scrutineeIh branchIhs =>
+      simp only [Expr.erase, Expr.eraseBranches_eq] at exhaustive
+      cases exhaustive with
+      | «match» scrutineeExhaustive branchesExhaustive covers =>
+          refine .match (scrutineeIh scrutineeExhaustive) ?_ ?_
+          · intro branch branchMem
+            exact branchIhs branch branchMem
+              (branchesExhaustive _ (List.mem_map_of_mem branchMem))
+          · simpa only [List.map_map, Function.comp_def] using covers
+  | versioned => exact .versioned
+
+mutual
+/-- The same tree, ignoring annotations, lambda modes and the notes on
+applications: what a source program and its elaboration share. -/
+def Expr.sameShape : Expr A → Expr B → Prop
+  | .lit literal, .lit literal' => literal = literal'
+  | .primOp op, .primOp op' => op = op'
+  | .ctor ref, .ctor ref' => ref = ref'
+  | .var index, .var index' => index = index'
+  | .lambda _ _ body, .lambda _ _ body' => body.sameShape body'
+  | .app function argument _ _, .app function' argument' _ _ =>
+      function.sameShape function' ∧ argument.sameShape argument'
+  | .letIn _ rhs body, .letIn _ rhs' body' => rhs.sameShape rhs' ∧ body.sameShape body'
+  | .fix _ body, .fix _ body' => body.sameShape body'
+  | .match scrutinee branches, .match scrutinee' branches' =>
+      scrutinee.sameShape scrutinee' ∧ Expr.sameShapeBranches branches branches'
+  | .versioned value, .versioned value' => value = value'
+  | _, _ => False
+
+/-- `Expr.sameShape` on branch lists: the same patterns, with bodies of the
+same shape. -/
+def Expr.sameShapeBranches : List (Pattern × Expr A) → List (Pattern × Expr B) → Prop
+  | [], [] => True
+  | (pattern, body) :: rest, (pattern', body') :: rest' =>
+      pattern = pattern' ∧ body.sameShape body' ∧ Expr.sameShapeBranches rest rest'
+  | _, _ => False
+end
+
+mutual
+/-- Every db that an application's note reads through is a variable, as in an
+elaborated program. -/
+def Expr.NotesAreVars : Expr A → Prop
+  | .lit _ | .primOp _ | .ctor _ | .var _ | .versioned _ => True
+  | .lambda _ _ body | .fix _ body => body.NotesAreVars
+  | .app function argument _ .pure | .app function argument _ .caller =>
+      function.NotesAreVars ∧ argument.NotesAreVars
+  | .app function argument _ (.db db) =>
+      function.NotesAreVars ∧ argument.NotesAreVars ∧ ∃ index, db = .var index
+  | .letIn _ rhs body => rhs.NotesAreVars ∧ body.NotesAreVars
+  | .match scrutinee branches => scrutinee.NotesAreVars ∧ Expr.NotesAreVarsBranches branches
+
+/-- `Expr.NotesAreVars` on every branch body. -/
+def Expr.NotesAreVarsBranches : List (Pattern × Expr A) → Prop
+  | [] => True
+  | (_, body) :: rest => body.NotesAreVars ∧ Expr.NotesAreVarsBranches rest
+end
+
+/-- Branch lists of the same shape have the same patterns, and each body on
+the right has the shape of one on the left. -/
+private theorem Expr.sameShapeBranches_spec {branches : List (Pattern × Expr A)}
+    {branches' : List (Pattern × Expr B)} (same : Expr.sameShapeBranches branches branches') :
+    branches.map (·.1) = branches'.map (·.1) ∧
+      ∀ branch' ∈ branches', ∃ branch ∈ branches, branch.2.sameShape branch'.2 := by
+  induction branches generalizing branches' with
+  | nil =>
+      cases branches' with
+      | nil => simp
+      | cons => simp [Expr.sameShapeBranches] at same
+  | cons branch rest ih =>
+      obtain ⟨pattern, body⟩ := branch
+      cases branches' with
+      | nil => simp [Expr.sameShapeBranches] at same
+      | cons branch' rest' =>
+          obtain ⟨pattern', body'⟩ := branch'
+          simp only [Expr.sameShapeBranches] at same
+          obtain ⟨rfl, sameBody, sameRest⟩ := same
+          obtain ⟨patterns, bodies⟩ := ih sameRest
+          refine ⟨by simp [patterns], fun next nextMem => ?_⟩
+          rcases List.mem_cons.mp nextMem with rfl | nextMem
+          · exact ⟨(pattern, body), by simp, sameBody⟩
+          · obtain ⟨original, originalMem, sameOriginal⟩ := bodies next nextMem
+            exact ⟨original, List.mem_cons_of_mem _ originalMem, sameOriginal⟩
+
+private theorem Expr.notesAreVars_of_mem {branches : List (Pattern × Expr A)}
+    (vars : Expr.NotesAreVarsBranches branches) :
+    ∀ branch ∈ branches, branch.2.NotesAreVars := by
+  induction branches with
+  | nil => simp
+  | cons branch rest ih =>
+      obtain ⟨pattern, body⟩ := branch
+      simp only [Expr.NotesAreVarsBranches] at vars
+      intro next nextMem
+      rcases List.mem_cons.mp nextMem with rfl | nextMem
+      · exact vars.1
+      · exact ih vars.2 next nextMem
+
+/-- Exhaustiveness only depends on the shape, given that the dbs in the other
+expression's notes are variables. -/
+theorem Exhaustive.of_sameShape {sig : Signature} {expr : Expr A} {expr' : Expr B}
+    (same : expr.sameShape expr') (exhaustive : Exhaustive sig expr)
+    (viaClosed : expr'.NotesAreVars) : Exhaustive sig expr' := by
+  induction exhaustive generalizing expr' with
+  | lit => cases expr' <;> simp [Expr.sameShape] at same; exact .lit
+  | primOp => cases expr' <;> simp [Expr.sameShape] at same; exact .primOp
+  | ctor => cases expr' <;> simp [Expr.sameShape] at same; exact .ctor
+  | var => cases expr' <;> simp [Expr.sameShape] at same; exact .var
+  | versioned => cases expr' <;> simp [Expr.sameShape] at same; exact .versioned
+  | lambda _ ih =>
+      cases expr' <;> simp only [Expr.sameShape] at same
+      simp only [Expr.NotesAreVars] at viaClosed
+      exact .lambda (ih same viaClosed)
+  | app _ _ _ functionIh argumentIh _ =>
+      cases expr' <;> simp only [Expr.sameShape] at same
+      rename_i function' argument' passing' via'
+      cases via' with
+      | db db =>
+          simp only [Expr.NotesAreVars] at viaClosed
+          obtain ⟨functionVars, argumentVars, index, rfl⟩ := viaClosed
+          exact .app (functionIh same.1 functionVars) (argumentIh same.2 argumentVars)
+            (by intro db' h; cases h; exact .var)
+      | _ =>
+          simp only [Expr.NotesAreVars] at viaClosed
+          exact .app (functionIh same.1 viaClosed.1) (argumentIh same.2 viaClosed.2)
+            (by intro db h; cases h)
+  | letIn _ _ rhsIh bodyIh =>
+      cases expr' <;> simp only [Expr.sameShape] at same
+      simp only [Expr.NotesAreVars] at viaClosed
+      exact .letIn (rhsIh same.1 viaClosed.1) (bodyIh same.2 viaClosed.2)
+  | fix _ ih =>
+      cases expr' <;> simp only [Expr.sameShape] at same
+      simp only [Expr.NotesAreVars] at viaClosed
+      exact .fix (ih same viaClosed)
+  | «match» _ _ covers scrutineeIh branchIhs =>
+      cases expr' <;> simp only [Expr.sameShape] at same
+      simp only [Expr.NotesAreVars] at viaClosed
+      obtain ⟨patterns, bodies⟩ := Expr.sameShapeBranches_spec same.2
+      refine .match (scrutineeIh same.1 viaClosed.1) ?_ ?_
+      · intro branch' branchMem
+        obtain ⟨branch, mem, sameBody⟩ := bodies branch' branchMem
+        exact branchIhs branch mem sameBody (Expr.notesAreVars_of_mem viaClosed.2 _ branchMem)
+      · have ctors := congrArg (List.map Pattern.ctor) patterns
+        simp only [List.map_map, Function.comp_def] at ctors
+        rwa [← ctors]
+
 /-- Shifting keeps every match and its patterns. -/
 theorem Exhaustive.shift {sig : Signature} {expr : Expr A} (exhaustive : Exhaustive sig expr)
     (cutoff amount : Nat) : Exhaustive sig (expr.shift cutoff amount) := by
@@ -160,15 +344,15 @@ theorem Exhaustive.shift {sig : Signature} {expr : Expr A} (exhaustive : Exhaust
   | var => exact .var
   | lambda _ ih => exact .lambda (ih (cutoff + 1))
   | app functionExh argumentExh viaExh functionIh argumentIh viaIh =>
-      rename_i function argument via lent
+      rename_i function argument via passing
       cases via with
-      | none =>
-          simp only [Expr.shift]
-          exact .app (functionIh cutoff) (argumentIh cutoff) (by intro db h; cases h)
-      | some db =>
+      | db db =>
           simp only [Expr.shift]
           exact .app (functionIh cutoff) (argumentIh cutoff)
             (by intro db' h; cases h; exact viaIh db rfl cutoff)
+      | _ =>
+          simp only [Expr.shift]
+          exact .app (functionIh cutoff) (argumentIh cutoff) (by intro db h; cases h)
   | letIn _ _ rhsIh bodyIh => exact .letIn (rhsIh cutoff) (bodyIh (cutoff + 1))
   | fix _ ih => exact .fix (ih (cutoff + 1))
   | «match» _ branchesExhaustive covers scrutineeIh branchIhs =>
@@ -196,15 +380,15 @@ theorem Exhaustive.substAt {sig : Signature} {expr value : Expr A}
       · exact .var
   | lambda _ ih => exact .lambda (ih (depth + 1))
   | app functionExh argumentExh viaExh functionIh argumentIh viaIh =>
-      rename_i function argument via lent
+      rename_i function argument via passing
       cases via with
-      | none =>
-          simp only [Expr.substAt]
-          exact .app (functionIh depth) (argumentIh depth) (by intro db h; cases h)
-      | some db =>
+      | db db =>
           simp only [Expr.substAt]
           exact .app (functionIh depth) (argumentIh depth)
             (by intro db' h; cases h; exact viaIh db rfl depth)
+      | _ =>
+          simp only [Expr.substAt]
+          exact .app (functionIh depth) (argumentIh depth) (by intro db h; cases h)
   | letIn _ _ rhsIh bodyIh => exact .letIn (rhsIh depth) (bodyIh (depth + 1))
   | fix _ ih => exact .fix (ih (depth + 1))
   | «match» _ branchesExhaustive covers scrutineeIh branchIhs =>
@@ -256,7 +440,7 @@ private theorem Exhaustive.spine {sig : Signature} {expr : Expr A} (exhaustive :
 
 /-- A successful primitive operation produces an exhaustive expression. -/
 private theorem Exhaustive.eval {sig : Signature} {op : PrimOp} {left right : PrimLit}
-    {result : RuntimeExpr} (eval : op.eval left right = some result) :
+    {result : Expr A} (eval : op.eval left right = some result) :
     Exhaustive sig result := by
   cases op <;> cases left <;> cases right <;>
     simp [PrimOp.eval] at eval
@@ -268,7 +452,7 @@ private theorem Exhaustive.eval {sig : Signature} {op : PrimOp} {left right : Pr
 /-! ## The `via` db and retagging
 
 An application's `via` db is part of the expression, so exhaustiveness covers
-it. `Expr.retag` only changes the version tags of entity values, which
+it. `Expr.retag` only changes the version tags of entity and db values, which
 exhaustiveness does not see. -/
 
 /-- `Expr.retag` on a branch list, as a map. -/
@@ -292,15 +476,15 @@ private theorem Expr.retag_exhaustive {sig : Signature} {expr : Expr A}
   | var => simp only [Expr.retag]; exact .var
   | lambda _ ih => simp only [Expr.retag]; exact .lambda (ih tag)
   | app functionExh argumentExh viaExh functionIh argumentIh viaIh =>
-      rename_i function argument via lent
+      rename_i function argument via passing
       cases via with
-      | none =>
-          simp only [Expr.retag]
-          exact .app (functionIh tag) (argumentIh tag) (by intro db h; cases h)
-      | some db =>
+      | db db =>
           simp only [Expr.retag]
           exact .app (functionIh tag) (argumentIh tag)
             (by intro db' h; cases h; exact viaIh db rfl tag)
+      | _ =>
+          simp only [Expr.retag]
+          exact .app (functionIh tag) (argumentIh tag) (by intro db h; cases h)
   | letIn _ _ rhsIh bodyIh =>
       simp only [Expr.retag]
       exact .letIn (rhsIh tag) (bodyIh tag)
@@ -318,74 +502,18 @@ private theorem Expr.retag_exhaustive {sig : Signature} {expr : Expr A}
       | entity entity row version => simp only [Expr.retag]; exact .versioned
       | db version => simp only [Expr.retag]; exact .versioned
 
-/-- `Expr.answer` on a branch list, as a map. -/
-private theorem Expr.answerBranches_eq (db : Expr A) (branches : List (Pattern × Expr A)) :
-    Expr.answerBranches db branches =
-      branches.map (fun branch => (branch.1, Expr.answer db branch.2)) := by
-  induction branches with
-  | nil => rfl
-  | cons branch rest ih =>
-      obtain ⟨pattern, body⟩ := branch
-      simp [Expr.answerBranches, ih]
-
-/-- Answering a function body's reads with an exhaustive db keeps it
-exhaustive. -/
-private theorem Expr.answer_exhaustive {sig : Signature} {db : Expr A} {expr : Expr A}
-    (exhaustive : Exhaustive sig expr) (dbExhaustive : Exhaustive sig db) :
-    Exhaustive sig (Expr.answer db expr) := by
-  induction exhaustive with
-  | lit => simp only [Expr.answer]; exact .lit
-  | primOp => simp only [Expr.answer]; exact .primOp
-  | ctor => simp only [Expr.answer]; exact .ctor
-  | var => simp only [Expr.answer]; exact .var
-  | lambda bodyExh ih => simp only [Expr.answer]; exact .lambda bodyExh
-  | app functionExh argumentExh viaExh functionIh argumentIh viaIh =>
-      rename_i function argument via lent
-      cases via with
-      | none =>
-          simp only [Expr.answer]
-          exact .app functionIh argumentIh
-            (by intro db' h; cases h; exact dbExhaustive)
-      | some viaDb =>
-          simp only [Expr.answer]
-          exact .app functionIh argumentIh viaExh
-  | letIn _ _ rhsIh bodyIh =>
-      simp only [Expr.answer]
-      exact .letIn rhsIh bodyIh
-  | fix _ ih =>
-      simp only [Expr.answer]
-      exact .fix ih
-  | «match» _ branchesExhaustive covers scrutineeIh branchIhs =>
-      simp only [Expr.answer, Expr.answerBranches_eq]
-      refine .match scrutineeIh ?_ ?_
-      · intro branch branchMem
-        obtain ⟨original, originalMem, rfl⟩ := List.mem_map.mp branchMem
-        exact branchIhs original originalMem
-      · simpa only [List.map_map, Function.comp_def] using covers
-  | versioned => simp only [Expr.answer]; exact .versioned
-
-/-- Answering with the call's `via`, if any, keeps a body exhaustive. -/
-private theorem Exhaustive.answerVia {sig : Signature} {via : Option (Expr A)} {body : Expr A}
-    (bodyExhaustive : Exhaustive sig body)
-    (viaExhaustive : ∀ db, via = some db → Exhaustive sig db) :
-    Exhaustive sig (Expr.answerVia via body) := by
-  cases via with
-  | none => exact bodyExhaustive
-  | some db => exact Expr.answer_exhaustive bodyExhaustive (viaExhaustive db rfl)
-
 /-- One unfolding of `Eval.foldRows`. -/
 private theorem foldRows_succ (entity : DeclId) (tag : VersionTag) (n : Nat)
-    (function init : RuntimeExpr) :
+    (function init : Expr A) :
     Eval.foldRows entity tag (n + 1) function init =
-      .app (.app function (.versioned (.entity entity n tag)) false
-        (some (.versioned (.db tag)))) (Eval.foldRows entity tag n function init) false
-        (some (.versioned (.db tag))) := by
+      .call (.call function (.versioned (.entity entity n tag)))
+        (Eval.foldRows entity tag n function init) := by
   simp only [Eval.foldRows, List.range_succ, List.foldl_append, List.foldl_cons,
     List.foldl_nil]
 
 /-- `foldRows` of exhaustive data is exhaustive. -/
 private theorem Exhaustive.foldRows {sig : Signature} {entity : DeclId} {tag : VersionTag}
-    {count : Nat} {function init : RuntimeExpr}
+    {count : Nat} {function init : Expr A}
     (functionExhaustive : Exhaustive sig function)
     (initExhaustive : Exhaustive sig init) :
     Exhaustive sig (Eval.foldRows entity tag count function init) := by
@@ -393,23 +521,22 @@ private theorem Exhaustive.foldRows {sig : Signature} {entity : DeclId} {tag : V
   | zero => simpa [Eval.foldRows] using initExhaustive
   | succ n ih =>
       rw [foldRows_succ]
-      exact .app (.app functionExhaustive .versioned (by
-          intro db h; cases h; exact .versioned)) ih (by
-        intro db h; cases h; exact .versioned)
+      exact .app (.app functionExhaustive .versioned (by intro db h; cases h)) ih
+        (by intro db h; cases h)
 
 /-- Every value held by the store is exhaustive. A field read returns one. -/
-def DbStore.Exhaustive (sig : Signature) (store : DbStore) : Prop :=
-  ∀ (entity : DeclId) (row : RowId) (column : ColumnIndex) (value : RuntimeExpr),
+def DbStore.Exhaustive (sig : Signature) (store : DbStore A) : Prop :=
+  ∀ (entity : DeclId) (row : RowId) (column : ColumnIndex) (value : Expr A),
     store.column? entity row column = some value → EPL.Exhaustive sig value
 
 /-- Exhaustiveness survives a step, provided the store's values are
-exhaustive. Proof: induction on the step; `beta` by `Exhaustive.substAt` and
-answering the body's reads, `letValue`/`fixUnfold` by `Exhaustive.substAt`;
+exhaustive. Proof: induction on the step; `beta`/`letValue`/`fixUnfold` by
+`Exhaustive.substAt`;
 `matchCtor` because the taken branch and the scrutinee's fields are exhaustive
 (substituting exhaustive values into an exhaustive body is exhaustive);
 `field` because the stored value is exhaustive and retagging keeps it so;
 `fold`/`persist` because they build applications from exhaustive pieces. -/
-theorem Exhaustive.step {sig : Signature} {store store' : DbStore} {expr next : RuntimeExpr}
+theorem Exhaustive.step {sig : Signature} {store store' : DbStore A} {expr next : Expr A}
     (stored : DbStore.Exhaustive sig store)
     (exhaustive : Exhaustive sig expr) (step : Eval.Step store expr store' next) :
     Exhaustive sig next := by
@@ -418,12 +545,11 @@ theorem Exhaustive.step {sig : Signature} {store store' : DbStore} {expr next : 
   | beta value =>
       intro stored exhaustive
       cases exhaustive with
-      | app lambdaExhaustive argumentExhaustive viaExhaustive =>
+      | app lambdaExhaustive argumentExhaustive _ =>
           cases lambdaExhaustive with
           | lambda bodyExhaustive =>
-              exact Exhaustive.answerVia (by
-                simpa only [Expr.subst1] using
-                  Exhaustive.substAt bodyExhaustive argumentExhaustive 0) viaExhaustive
+              simpa only [Expr.subst1] using
+                Exhaustive.substAt bodyExhaustive argumentExhaustive 0
   | appFunction step ih =>
       intro stored exhaustive
       cases exhaustive with
@@ -499,26 +625,26 @@ theorem Exhaustive.step {sig : Signature} {store store' : DbStore} {expr next : 
           simpa only [Expr.subst1] using
             Exhaustive.substAt bodyExhaustive (.fix bodyExhaustive) 0
 
-private theorem DbStore.column?_of_lookups {store : DbStore} {entity : DeclId}
-    {rows : List (List RuntimeExpr)} {row : RowId} {items : List RuntimeExpr}
-    {column : ColumnIndex} {value : RuntimeExpr}
+private theorem DbStore.column?_of_lookups {store : DbStore A} {entity : DeclId}
+    {rows : List (List (Expr A))} {row : RowId} {items : List (Expr A)}
+    {column : ColumnIndex} {value : Expr A}
     (hrows : store.rows[entity]? = some rows)
     (hrow : rows[row]? = some items)
     (hitem : items[column]? = some value) :
     store.column? entity row column = some value := by
   simp [DbStore.column?, hrows, hrow, hitem]
 
-private theorem DbStore.column?_set_other {store : DbStore} {entity : DeclId} {row : RowId}
-    {column : ColumnIndex} {value : RuntimeExpr} {e : DeclId} {r : RowId} {c : ColumnIndex}
+private theorem DbStore.column?_set_other {store : DbStore A} {entity : DeclId} {row : RowId}
+    {column : ColumnIndex} {value : Expr A} {e : DeclId} {r : RowId} {c : ColumnIndex}
     (he : e ≠ entity) :
     (store.set entity row column value).column? e r c = store.column? e r c := by
   unfold DbStore.set DbStore.column?
   rw [List.getElem?_modify_ne (fun rows => rows.modify row (·.set column value)) store.rows
     (Ne.symm he)]
 
-private theorem DbStore.column?_set_other_row {store : DbStore} {entity : DeclId} {row : RowId}
-    {column : ColumnIndex} {value : RuntimeExpr} {r : RowId} {c : ColumnIndex}
-    {rows : List (List RuntimeExpr)}
+private theorem DbStore.column?_set_other_row {store : DbStore A} {entity : DeclId} {row : RowId}
+    {column : ColumnIndex} {value : Expr A} {r : RowId} {c : ColumnIndex}
+    {rows : List (List (Expr A))}
     (hrows : store.rows[entity]? = some rows) (hr : r ≠ row) :
     (store.set entity row column value).column? entity r c = store.column? entity r c := by
   unfold DbStore.set DbStore.column?
@@ -529,9 +655,9 @@ private theorem DbStore.column?_set_other_row {store : DbStore} {entity : DeclId
     (rows[r]? >>= fun item => item[c]?)
   rw [List.getElem?_modify_ne (fun items => items.set column value) rows (Ne.symm hr)]
 
-private theorem DbStore.column?_set_same {store : DbStore} {entity : DeclId} {row : RowId}
-    {column : ColumnIndex} {value : RuntimeExpr} {c : ColumnIndex}
-    {rows : List (List RuntimeExpr)} {items : List RuntimeExpr}
+private theorem DbStore.column?_set_same {store : DbStore A} {entity : DeclId} {row : RowId}
+    {column : ColumnIndex} {value : Expr A} {c : ColumnIndex}
+    {rows : List (List (Expr A))} {items : List (Expr A)}
     (hrows : store.rows[entity]? = some rows) (hrow : rows[row]? = some items) :
     (store.set entity row column value).column? entity row c = (items.set column value)[c]? := by
   unfold DbStore.set DbStore.column?
@@ -545,9 +671,9 @@ private theorem DbStore.column?_set_same {store : DbStore} {entity : DeclId} {ro
     (items.set column value)[c]?
   rfl
 
-private theorem DbStore.column?_set_same_none {store : DbStore} {entity : DeclId} {row : RowId}
-    {column : ColumnIndex} {value : RuntimeExpr} {c : ColumnIndex}
-    {rows : List (List RuntimeExpr)}
+private theorem DbStore.column?_set_same_none {store : DbStore A} {entity : DeclId} {row : RowId}
+    {column : ColumnIndex} {value : Expr A} {c : ColumnIndex}
+    {rows : List (List (Expr A))}
     (hrows : store.rows[entity]? = some rows) (hrow : rows[row]? = none) :
     (store.set entity row column value).column? entity row c = none := by
   unfold DbStore.set DbStore.column?
@@ -558,19 +684,19 @@ private theorem DbStore.column?_set_same_none {store : DbStore} {entity : DeclId
   rw [List.getElem?_modify_eq, hrow]
   rfl
 
-private theorem DbStore.column?_set_none {store : DbStore} {entity : DeclId} {row : RowId}
-    {column : ColumnIndex} {value : RuntimeExpr} {r : RowId} {c : ColumnIndex}
+private theorem DbStore.column?_set_none {store : DbStore A} {entity : DeclId} {row : RowId}
+    {column : ColumnIndex} {value : Expr A} {r : RowId} {c : ColumnIndex}
     (hrows : store.rows[entity]? = none) :
     (store.set entity row column value).column? entity r c = none := by
   unfold DbStore.set DbStore.column?
   rw [List.getElem?_modify_eq, hrows]
   rw [show ((fun rows => rows.modify row (·.set column value)) <$>
-    (none : Option (List (List RuntimeExpr)))) = none from rfl]
+    (none : Option (List (List (Expr A))))) = none from rfl]
   rfl
 
-private theorem DbStore.exhaustive_set {sig : Signature} {store : DbStore}
+private theorem DbStore.exhaustive_set {sig : Signature} {store : DbStore A}
     (exhaustive : EPL.DbStore.Exhaustive sig store)
-    {entity : DeclId} {row : RowId} {column : ColumnIndex} {value : RuntimeExpr}
+    {entity : DeclId} {row : RowId} {column : ColumnIndex} {value : Expr A}
     (valueExhaustive : EPL.Exhaustive sig value) :
     EPL.DbStore.Exhaustive sig (store.set entity row column value) := by
   intro e r c w hw
@@ -607,9 +733,9 @@ private theorem DbStore.exhaustive_set {sig : Signature} {store : DbStore}
     exact exhaustive e r c w hw
 
 
-private theorem DbStore.exhaustive_insert {sig : Signature} {store : DbStore}
+private theorem DbStore.exhaustive_insert {sig : Signature} {store : DbStore A}
     (exhaustive : EPL.DbStore.Exhaustive sig store)
-    {entity : DeclId} {values : List RuntimeExpr}
+    {entity : DeclId} {values : List (Expr A)}
     (valuesExhaustive : ∀ value ∈ values, EPL.Exhaustive sig value) :
     EPL.DbStore.Exhaustive sig (store.insert entity values) := by
   intro e r c w hw
@@ -638,16 +764,16 @@ private theorem DbStore.exhaustive_insert {sig : Signature} {store : DbStore}
             change item[c]? = some w at hw
             exact exhaustive e r c w (DbStore.column?_of_lookups hrows hrow hw)
       · rw [if_neg hr] at hw
-        change ((([values] : List (List RuntimeExpr))[r - (store.rows[e]).length]?) >>=
+        change ((([values] : List (List (Expr A)))[r - (store.rows[e]).length]?) >>=
           fun row => row[c]?) = some w at hw
         cases hk : r - (store.rows[e]).length with
         | zero =>
-            rw [hk, show ([values] : List (List RuntimeExpr))[0]? = some values from
+            rw [hk, show ([values] : List (List (Expr A)))[0]? = some values from
               List.getElem?_cons_zero] at hw
             change values[c]? = some w at hw
             exact valuesExhaustive w (List.mem_iff_getElem?.mpr ⟨c, hw⟩)
         | succ j =>
-            rw [hk, show ([values] : List (List RuntimeExpr))[j + 1]? = none from by
+            rw [hk, show ([values] : List (List (Expr A)))[j + 1]? = none from by
               rw [List.getElem?_cons_succ]; rfl] at hw
             simp at hw
     · rw [if_neg hentity] at hw
@@ -656,15 +782,15 @@ private theorem DbStore.exhaustive_insert {sig : Signature} {store : DbStore}
         rw [List.getElem?_append, if_neg hentity, List.getElem?_replicate,
           if_pos (Nat.sub_lt_sub_right (Nat.le_of_not_lt hentity) (Nat.lt_succ_self e))]
       rw [List.getElem?_modify_eq, hsome] at hw
-      change ((([values] : List (List RuntimeExpr))[r]?) >>= fun row => row[c]?) = some w at hw
+      change ((([values] : List (List (Expr A)))[r]?) >>= fun row => row[c]?) = some w at hw
       cases r with
       | zero =>
-          rw [show ([values] : List (List RuntimeExpr))[0]? = some values from
+          rw [show ([values] : List (List (Expr A)))[0]? = some values from
             List.getElem?_cons_zero] at hw
           change values[c]? = some w at hw
           exact valuesExhaustive w (List.mem_iff_getElem?.mpr ⟨c, hw⟩)
       | succ j =>
-          rw [show ([values] : List (List RuntimeExpr))[j + 1]? = none from by
+          rw [show ([values] : List (List (Expr A)))[j + 1]? = none from by
             rw [List.getElem?_cons_succ]; rfl] at hw
           simp at hw
   · rw [List.getElem?_modify_ne (fun items => items ++ [values])
@@ -703,12 +829,12 @@ private theorem DbStore.exhaustive_insert {sig : Signature} {store : DbStore}
       · rw [if_neg hee, List.getElem?_replicate] at hw
         by_cases hindex : e - store.rows.length < entity + 1 - store.rows.length
         · rw [if_pos hindex] at hw
-          change (([ ] : List (List RuntimeExpr))[r]? >>= fun row => row[c]?) = some w at hw
+          change (([ ] : List (List (Expr A)))[r]? >>= fun row => row[c]?) = some w at hw
           simp at hw
         · rw [if_neg hindex] at hw
           simp at hw
 
-private theorem DbStore.exhaustive_applyDraft {sig : Signature} {store : DbStore} {draft : RuntimeExpr}
+private theorem DbStore.exhaustive_applyDraft {sig : Signature} {store : DbStore A} {draft : Expr A}
     (stored : EPL.DbStore.Exhaustive sig store) (exhaustive : EPL.Exhaustive sig draft) :
     ∀ result, store.applyDraft draft = some result → EPL.DbStore.Exhaustive sig result := by
   revert stored exhaustive
@@ -716,7 +842,7 @@ private theorem DbStore.exhaustive_applyDraft {sig : Signature} {store : DbStore
     (motive := fun st e => EPL.DbStore.Exhaustive sig st → EPL.Exhaustive sig e →
       ∀ result, st.applyDraft e = some result → EPL.DbStore.Exhaustive sig result)
     ?_ ?_ ?_ ?_ ?_ store draft
-  · intro st entity column entity' row tag lent via value lent₁ via₁ hcond hstored hexhaustive
+  · intro st entity column entity' row tag passing via value passing₁ via₁ hcond hstored hexhaustive
       result hfound
     simp only [DbStore.applyDraft] at hfound
     rw [if_pos hcond] at hfound
@@ -725,12 +851,12 @@ private theorem DbStore.exhaustive_applyDraft {sig : Signature} {store : DbStore
     cases hexhaustive with
     | app _ valueExhaustive _ =>
         exact DbStore.exhaustive_set hstored valueExhaustive
-  · intro st entity column entity' row tag lent via value lent₁ via₁ hcond hstored hexhaustive
+  · intro st entity column entity' row tag passing via value passing₁ via₁ hcond hstored hexhaustive
       result hfound
     simp only [DbStore.applyDraft] at hfound
     rw [if_neg hcond] at hfound
     simp at hfound
-  · intro st first lent via second lent₁ via₁ ihFirst ihSecond hstored hexhaustive result hfound
+  · intro st first passing via second passing₁ via₁ ihFirst ihSecond hstored hexhaustive result hfound
     simp only [DbStore.applyDraft] at hfound
     cases hexhaustive with
     | app innerExhaustive secondExhaustive _ =>
@@ -754,8 +880,8 @@ private theorem DbStore.exhaustive_applyDraft {sig : Signature} {store : DbStore
     simp only [DbStore.applyDraft] at hfound
     simp at hfound
 
-private theorem DbStore.exhaustive_persist {sig : Signature} {store store' : DbStore}
-    {draft : RuntimeExpr}
+private theorem DbStore.exhaustive_persist {sig : Signature} {store store' : DbStore A}
+    {draft : Expr A}
     (stored : EPL.DbStore.Exhaustive sig store) (exhaustive : EPL.Exhaustive sig draft)
     (hpersist : store.persist draft = some store') :
     EPL.DbStore.Exhaustive sig store' := by
@@ -773,8 +899,8 @@ private theorem DbStore.exhaustive_persist {sig : Signature} {store store' : DbS
 /-- A step preserves the store's exhaustive values, given an exhaustive
 expression. Only `persist` changes the store; the values it writes are
 subexpressions of the exhaustive draft. -/
-theorem DbStore.exhaustive_step {sig : Signature} {store store' : DbStore}
-    {expr next : RuntimeExpr}
+theorem DbStore.exhaustive_step {sig : Signature} {store store' : DbStore A}
+    {expr next : Expr A}
     (stored : EPL.DbStore.Exhaustive sig store) (exhaustive : EPL.Exhaustive sig expr)
     (step : Eval.Step store expr store' next) :
     EPL.DbStore.Exhaustive sig store' := by
