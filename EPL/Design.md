@@ -310,7 +310,7 @@ Lowering (`Lower.lean`) produces the core term and signature:
 
 Types for editors come from inference itself: `inferWithTypes` also returns a
 `TypeTree`, the type of every core node in the term's shape
-(`inferWithTypes_fst`: it accepts and rejects exactly as `infer` does). A
+(`infer` is its first half). A
 node's type is the one at the same path in the `TypeTree` as its `Origin`, so
 `Lowering.symbols` gives each defined name its binder's type, and each use and
 expression its own. Spans stay out of the core term. Types and constructors
