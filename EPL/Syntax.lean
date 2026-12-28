@@ -812,7 +812,7 @@ def Via.map (f : E → F) : Via E → Via F
 * `Source := Expr Template` — what the programmer wrote;
 * `Elab := Expr SemTy` — the same program with every implicit type filled in
   (every annotation is `some`) and the notes on applications written;
-* `ErasedExpr := Expr Empty` — after erasure (every annotation is `none`).
+* `ErasedExpr := Expr Empty` — after erasure (`Expr.erase`).
 
 `Expr` is a nested inductive (a match holds a `List` of branches, an
 application a `Via`), so every recursive function on it comes with a
@@ -1094,19 +1094,16 @@ def Expr.annsBranches : List (Pattern × Expr A) → List A
 end
 
 mutual
-/-- Forget every annotation. A source program and its elaboration erase to the
-same expression, up to the notes on applications, which erasure
-keeps. -/
+/-- Forget everything that typing fills in: the annotations, the notes on
+applications, and how a lambda takes its parameter. What is left is what runs:
+a source program and its elaboration erase to the same expression. -/
 def Expr.erase : Expr A → ErasedExpr
   | .lit literal => .lit literal
   | .primOp op => .primOp op
   | .ctor ref => .ctor ref
   | .var index => .var index
-  | .lambda _ mode body => .lambda none mode body.erase
-  | .app function argument passing .pure => .app function.erase argument.erase passing .pure
-  | .app function argument passing .caller => .app function.erase argument.erase passing .caller
-  | .app function argument passing (.db db) =>
-      .app function.erase argument.erase passing (.db db.erase)
+  | .lambda _ _ body => .lambda none .borrow body.erase
+  | .app function argument _ _ => .call function.erase argument.erase
   | .letIn _ rhs body => .letIn none rhs.erase body.erase
   | .fix _ body => .fix none body.erase
   | .match scrutinee branches => .match scrutinee.erase (Expr.eraseBranches branches)

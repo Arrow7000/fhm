@@ -61,6 +61,7 @@ roots = [
   "EPL.Spec.Syntax",
   "EPL.Spec.Eval",
   "EPL.Spec.Affine",
+  "EPL.Spec.Erase",
   "EPL.Spec.Exhaustive",
   "EPL.Spec.Types",
   "EPL.Spec.Owned",

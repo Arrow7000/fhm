@@ -5,9 +5,10 @@ import EPL.Typing
 # Runtime: strict left-to-right evaluation
 
 Evaluation runs any `Expr A` and never looks at its annotations: a program
-runs the same elaborated (`Elab`) or erased (`ErasedExpr`). The theorems are
-about running the elaboration, since its annotations say which variables are
-affine, which the no-stale-reads proof has to track.
+runs the same elaborated (`Elab`) or erased (`ErasedExpr`), see
+`program_run_erase`. The other theorems are about running the elaboration, since
+its annotations say which variables are affine, which the no-stale-reads proof
+has to track.
 
 Evaluation does not consult the signature: a constructor applied to values
 is a value however many fields it has (an over-applied constructor is ill

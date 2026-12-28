@@ -1,4 +1,5 @@
 import EPL.Spec.Affine
+import EPL.Spec.Erase
 import EPL.Spec.Resolve
 import EPL.Spec.Start
 
@@ -17,6 +18,10 @@ get a db (`inferProgram`). For each:
   against any well-formed store (`DbStore.WF`). A read
   through an entity of a version that is no longer current would be stuck, so
   it never happens.
+* `infer_run_erase`, `program_run_erase`: an accepted program computes what the
+  program as written computes. Types, modes and notes do not affect it.
+* `checkAffine_iff` (in `EPL.Spec.Affine`): the check of how dbs are used accepts
+  exactly what `Affine` allows.
 * `evaluate`, `evaluateProgram`: infer, check, and run, returning a typed value
   or a typed term that can still step.
 
@@ -204,6 +209,28 @@ theorem program_no_stale_reads {sig : Signature} {src : Source} {result : Infere
     exhaustive affine storeWF initial).steps steps
   exact config.progress
 
+/-! ## Types do not affect running -/
+
+/-- What inference fills in does not affect what a program computes: running
+its elaboration, then erasing, is running the program as written, erased. -/
+theorem infer_run_erase {sig : Signature} {src : Source} {result : InferenceResult}
+    (accepted : infer sig src = .ok result) (fuel : Nat) :
+    Eval.eraseState (Eval.run fuel result.start.1 result.start.2) =
+      Eval.run fuel .empty src.erase := by
+  rw [← (infer_sound accepted).erase, InferenceResult.start, ← Eval.run_erase,
+    DbStore.erase_empty]
+
+/-- `infer_run_erase` for a whole program, whose db (variable 0) is the db at
+the store's current version. -/
+theorem program_run_erase {sig : Signature} {src : Source} {result : InferenceResult}
+    (accepted : inferProgram sig src = .ok result) (store : DbStore SemTy) (fuel : Nat) :
+    Eval.eraseState
+        (Eval.run fuel (result.startProgram store).1 (result.startProgram store).2) =
+      Eval.run fuel store.erase (src.erase.subst1 (.versioned (.db store.current))) := by
+  rw [← (inferProgram_eq_ok_iff.mp accepted).1.1.erase, InferenceResult.startProgram,
+    ← Eval.run_erase, Expr.erase_subst1]
+  rfl
+
 /-! ## A proof-carrying pipeline -/
 
 /-- The result of running a program of type `ty` from `start` with bounded
@@ -328,6 +355,15 @@ three standard axioms. -/
 
 /-- info: 'EPL.program_no_stale_reads' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms program_no_stale_reads
+
+/-- info: 'EPL.checkAffine_iff' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms checkAffine_iff
+
+/-- info: 'EPL.infer_run_erase' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms infer_run_erase
+
+/-- info: 'EPL.program_run_erase' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms program_run_erase
 
 /-- info: 'EPL.evaluate' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms evaluate
