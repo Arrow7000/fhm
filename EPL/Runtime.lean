@@ -30,8 +30,8 @@ structure DbStore (A : Type) where
   /-- The version the next `persist` mints; every tag in use is below it. -/
   fresh : VersionTag
   /-- `rows[entity][row]` is that row's column values. Links are stored as
-  entity values whose tags are irrelevant: a read re-tags them
-  (`Expr.retag`). -/
+  entity values. Tags inside a stored value are irrelevant: a read re-tags
+  them (`Expr.retag`). -/
   rows : List (List (List (Expr A)))
 
 /-- A store with no rows, at version 0. -/
@@ -81,11 +81,13 @@ def DbStore.persist (store : DbStore A) (draft : Expr A) : Option (DbStore A) :=
   some { store' with current := store.fresh, fresh := store.fresh + 1 }
 
 mutual
-/-- Give every entity value inside the expression the tag `tag`: a value
-read from the store belongs to the version it was read at. -/
+/-- Give every entity and db value inside the expression the tag `tag`: a
+value read from the store belongs to the version it was read at. (A stored
+value holds a db only inside a function that lends it; the function then
+reads the version it was read at, through the db of whoever calls it.) -/
 def Expr.retag (tag : VersionTag) : Expr A → Expr A
   | .versioned (.entity entity row _) => .versioned (.entity entity row tag)
-  | .versioned (.db old) => .versioned (.db old)
+  | .versioned (.db _) => .versioned (.db tag)
   | .lit literal => .lit literal
   | .primOp op => .primOp op
   | .ctor ref => .ctor ref

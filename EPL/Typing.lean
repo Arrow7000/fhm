@@ -536,16 +536,22 @@ inductive TypingWith (sig : Signature) (Det : LetCondition) :
         bodyTy
 
   /-- `fix self => body : selfTy`, for some well-formed `selfTy` that completes
-  the annotation (if any), if `body : selfTy` assuming `self : selfTy`. The
-  body runs where the `fix` does, so it is in the same function body.
+  the annotation (if any), if `body : selfTy` assuming `self : selfTy`.
   `selfTy` is not affine: `self` stands for the whole `fix`, so each use of it
-  would be another copy. The elaboration records `selfTy`. -/
+  would be another copy. The elaboration records `selfTy`.
+
+  Evaluating the body must read nothing, so it is checked like the body of a
+  pure function, with only `self` local. A recursive function reads inside its
+  lambda, whose arrow says so. But in
+  `fix f => let n = db.P.count in fun x => if x < 1 then n else f (x - 1)`
+  every recursive call counts again, maybe after `db` was used up, and `f`'s
+  type `Int -> Int` would not say that it reads. -/
   | fix :
       selfTy.WF k →
       selfTy.ModesOk sig →
       ¬ selfTy.Affine sig →
       Template.MatchesOpt self selfTy →
-      TypingWith sig Det k (.mono selfTy :: ctx) (locals + 1) eff body bodyElab selfTy →
+      TypingWith sig Det k (.mono selfTy :: ctx) 1 .pure body bodyElab selfTy →
       TypingWith sig Det k ctx locals eff (.fix self body) (.fix (some selfTy) bodyElab) selfTy
 
   /-- A match on a value of type `T args`: there is at least one branch; every
@@ -575,6 +581,11 @@ inductive TypingWith (sig : Signature) (Det : LetCondition) :
 
       -- (3) It's fully applied: one argument per parameter (0 for Bool, 1 for List).
       args.length = decl.params →
+
+      -- No argument is affine, as wherever type variables are instantiated
+      -- (`Scheme.InstanceIn`): a branch of `match (xs : List (Db v))` would get
+      -- a db out of a list that can be matched again.
+      (∀ arg ∈ args, ¬ arg.Affine sig) →
 
       -- (4) At least one branch. With none, nothing would constrain `resultTy`.
       branches ≠ [] →
@@ -656,17 +667,17 @@ inductive Lendable (k : Nat) (ctx : Ctx Empty) (locals : Nat) (eff : SemEff) :
 
 /-- `RuntimeVia k ctx eff effect via`: at runtime, the note `via` is right for
 a call whose function has effect `effect`, in a function body that reads
-`eff`. `CallEffect` chooses the note; this checks it, and each note has
-exactly one effect it is right for. -/
+`eff`. `CallEffect` chooses the note; this checks it. -/
 inductive RuntimeVia (k : Nat) (ctx : Ctx Empty) (eff : SemEff) :
     SemEff → Via Elab → Prop
 
-  /-- The call is pure. -/
-  | pure : RuntimeVia k ctx eff .pure .pure
+  /-- The call is pure, whatever its note says: the calls `f x` in the body of
+  `map : (a ->{e} b) -> ...` are noted `caller`, and then with the note of the
+  call of `map` (`Expr.answer`), also where `map` is used with `e` as
+  `pure`. -/
+  | pure : RuntimeVia k ctx eff .pure via
 
-  /-- The call reads what the function body reads. (That can be `pure`: the
-  calls `f x` in the body of `map : (a ->{e} b) -> ...` keep this note where
-  `map` is used with `e` as `pure`.) -/
+  /-- The call reads what the function body reads. -/
   | caller : RuntimeVia k ctx eff eff .caller
 
   /-- The call reads the version of this db variable. -/
@@ -682,17 +693,19 @@ inductive RuntimeVia (k : Nat) (ctx : Ctx Empty) (eff : SemEff) :
 
 mutual
 /-- The versions of the dbs (values, not variables) that running the
-expression lends (or passes at a mode variable, which may lend), not
-counting what is inside nested lambdas: those lend only when they are
-called. -/
+expression lends to a function (or passes at a mode variable, which may
+lend). Not counted: what is inside nested lambdas, which lend only when they
+are called; what is inside a `fix`, which lends nothing
+(`RuntimeTyping.fix`); and a db lent to an operator, `fold db`, which is a
+value until its other arguments come, and those arrows say what it reads. -/
 def Expr.lentTags : Expr A → List VersionTag
+  | .app (.primOp _) (.versioned (.db _)) .borrow _ => []
   | .app function (.versioned (.db tag)) .borrow _ => tag :: function.lentTags
   | .app function (.versioned (.db tag)) (.rigid _) _ => tag :: function.lentTags
   | .app function argument _ _ => function.lentTags ++ argument.lentTags
   | .letIn _ rhs body => rhs.lentTags ++ body.lentTags
-  | .fix _ body => body.lentTags
   | .match scrutinee branches => scrutinee.lentTags ++ Expr.lentTagsBranches branches
-  | .lit _ | .primOp _ | .ctor _ | .var _ | .lambda .. | .versioned _ => []
+  | .lit _ | .primOp _ | .ctor _ | .var _ | .lambda .. | .fix .. | .versioned _ => []
 
 /-- `Expr.lentTags` of every branch body. -/
 def Expr.lentTagsBranches : List (Pattern × Expr A) → List VersionTag
@@ -803,21 +816,23 @@ inductive RuntimeTyping (sig : Signature) :
       RuntimeTyping sig k ctx locals eff (.letIn (some ann) rhs body) bodyTy
 
   /-- `fix self => body : selfTy`, for any well-formed `selfTy` that is not
-  affine, if `body : selfTy` assuming `self : selfTy`. -/
+  affine, if `body : selfTy` assuming `self : selfTy`. As in `TypingWith`,
+  evaluating the body reads nothing, and it lends no db either. -/
   | fix :
       selfTy.WF k →
       selfTy.ModesOk sig →
       ¬ selfTy.Affine sig →
       ¬ ann.Affine sig →
-      RuntimeTyping sig k (.mono selfTy :: ctx) (locals + 1) eff body selfTy →
+      body.lentTags = [] →
+      RuntimeTyping sig k (.mono selfTy :: ctx) 1 .pure body selfTy →
       RuntimeTyping sig k ctx locals eff (.fix (some ann) body) selfTy
 
   /-- A match on a value of type `T args`, as in `TypingWith`: at least one
   branch, every pattern a constructor of `T` binding one variable per field,
   and each branch of type `resultTy` with its constructor's fields in the
   context. Like `letIn`, a branch is typed Kripke style: for every choice
-  `hidden` of the constructor's own variables (well formed and not affine,
-  as for any instantiation), at every depth `k' ≥ k`. `resultTy` is fixed
+  `hidden` of the constructor's own variables (well formed, not affine and
+  `ModesOk`, as for any instantiation), at every depth `k' ≥ k`. `resultTy` is fixed
   before `hidden` is chosen, so it cannot depend on it: that order of
   quantifiers is this rule's escape check. `TypingWith`'s fresh rigid levels
   are turned into this form by the same type substitution as for
@@ -834,7 +849,7 @@ inductive RuntimeTyping (sig : Signature) :
       (∀ pattern body ctor, (pattern, body) ∈ branches →
         decl.ctors[pattern.ctor.index]? = some ctor →
         ∀ k', k ≤ k' → ∀ hidden : List SemTy, hidden.length = ctor.existentials →
-          (∀ ty ∈ hidden, ty.WF k' ∧ ¬ ty.Affine sig) →
+          (∀ ty ∈ hidden, ty.WF k' ∧ ¬ ty.Affine sig ∧ ty.ModesOk sig) →
           RuntimeTyping sig k' (ctor.fieldCtx args hidden ++ ctx)
             (locals + ctor.fields.length) eff body resultTy) →
       RuntimeTyping sig k ctx locals eff (.match scrutinee branches) resultTy

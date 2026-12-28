@@ -546,5 +546,21 @@ def programRejection (src : Source) : Option InferErrorReason :=
   | some (.mismatch _ _ (.modeEscape _ (.rigid 1))) => true
   | _ => false
 
+/-! ## Dbs behind type variables -/
+
+-- Only a variable with one type can be lent. `let d : forall a. Db _ = db0 in
+-- let use : Db v0 -> Unit = ... in use d`: `d` has a type binder.
+#guard programRejection
+  (.letIn (some ⟨1, 0, 0, Ty.db (.var "h")⟩) (.var 0)
+    (.letIn (some ⟨0, 0, 0, arrow (Ty.db (.rigid 0)) (.prim .unit)⟩) (lam (.lit .unit))
+      (app (.var 0) (.var 1)))) = some (.cannotLend (Ty.db (.rigid 0)))
+
+-- `fun (x : Maybe (Db v0)) => match x with ...`: matching would get a db out of
+-- a value that can be matched again.
+#guard programRejection
+  (lamAt (.app (.con 5) (Ty.db (.rigid 0)))
+    (.match (.var 0) [(⟨⟨5, 0⟩, 0⟩, int 0), (⟨⟨5, 1⟩, 1⟩, int 1)])) =
+  some (.affineInstantiation (Ty.db (.rigid 0)))
+
 end EPL.DbTests
 

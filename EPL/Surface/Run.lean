@@ -838,6 +838,10 @@ def _root_.EPL.InferErrorReason.describe (showTy : InfTy → String) (showEff : 
   | .elaborationOnly => "a source program cannot contain notes or versioned values"
   | .readWithoutDb effect =>
       s!"this reads `{showEff effect}`, but there is no db for it here"
+  | .readInRecursion effect =>
+      s!"this reads `{showEff effect}` while a recursive definition is being worked out, so every \
+        recursive use would read again, even after a write; read inside a function, or before the \
+        definition"
   | .effectMismatch expected actual _ =>
       s!"this reads `{showEff actual}` through a db from outside the function, \
         but the function already reads `{showEff expected}`; a function reads at most one version"

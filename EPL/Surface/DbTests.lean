@@ -160,6 +160,27 @@ open EPL.Surface
   "entity Person { name : List Char, age : Int }\nlet d = Person { name = \"Ann\", age = 40 }\nlet a = persist d db0\nlet b = persist d db0\n1" ==
   "4:19: this db has already been used up (given to a function that takes it)"
 
+/-! ## Recursive definitions read only inside functions
+
+A recursive definition is worked out again at every recursive use. If that
+could read, a use after a write would read stale data, and its type would not
+say so. -/
+
+-- `f`'s type would be `Int -> Int`, but `f 3` would count `d1`'s rows again.
+#guard runToString
+  "entity P { n : Int }\nlet MkAnyDb d1 = persist (P { n = 1 }) db0\nlet f =\n  let c = d1.P.count\n  in \\x -> if x < 1 then c else f (x - 1)\nlet MkAnyDb d2 = persist (P { n = 2 }) d1\nf 3" ==
+  "4:11: this reads `v` while a recursive definition is being worked out, so every recursive \
+    use would read again, even after a write; read inside a function, or before the definition"
+-- `p` is a row of `d1`, which is used up.
+#guard runToString
+  "entity P { n : Int }\nlet MkAnyDb d1 = persist (P { n = 1 }) db0\nlet ps = d1.P.all\nlet MkAnyDb d2 = persist (P { n = 2 }) d1\nmatch ps with\n| [] -> 0\n| p :: _ -> let c = if 0 < 1 then p.n else c in c" ==
+  "7:35: this reads `v'` while a recursive definition is being worked out, so every recursive \
+    use would read again, even after a write; read inside a function, or before the definition"
+-- Reading inside the function, or before the definition, is fine.
+#guard runToString
+  "entity P { n : Int }\nlet MkAnyDb d1 = persist (P { n = 1 }) db0\nlet c = d1.P.count\nlet f x = if x < 1 then c else f (x - 1)\nlet g x = if x < 1 then d1.P.count else g (x - 1)\nf 3 + g 3" ==
+  "2 : Int"
+
 /-! ## Definitions without a signature work at every version
 
 `EPL.Surface.Generalise`: the signature they get is shown by `bindingTypes`

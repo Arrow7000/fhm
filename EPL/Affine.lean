@@ -119,6 +119,11 @@ inductive Affine (sig : Signature) : List Usage → Elab → List Usage → Prop
 
   | ctor : Affine sig usages (.ctor ref) usages
 
+  /-- An entity: only evaluation writes one, in a program or in the rows of a
+  store. There is no rule for a db value: it is not known here whether it is
+  still live. -/
+  | entity : Affine sig usages (.versioned (.entity entity row tag)) usages
+
   /-- A use of a variable that is not affine. -/
   | varFree :
       usages[index]? = some .unrestricted →
@@ -172,8 +177,10 @@ inductive Affine (sig : Signature) : List Usage → Elab → List Usage → Prop
       Affine sig (Usage.ofTy sig ann.body :: middle) body (bound :: after) →
       Affine sig before (.letIn (some ann) rhs body) after
 
-  /-- `fix` runs its body once per unfolding, so like a lambda, its body may
-  not consume anything from outside. -/
+  /-- `fix` runs its body once per unfolding, so like a lambda's, its body may
+  not consume anything from outside. (Outside nested lambdas it does not
+  read through or lend anything from outside either, see
+  `TypingWith.fix`.) -/
   | fix :
       Affine sig (Usage.ofTy sig selfTy :: usages.map Usage.enter) body bodyAfter →
       Affine sig usages (.fix (some selfTy) body) usages

@@ -87,7 +87,9 @@ def viaLive (usages : List Usage) : Via Elab → Bool
 mutual
 /-- `Affine`, as a check: the usages after `elab`, or the first violation. -/
 def checkAffine (sig : Signature) : List Usage → Elab → Except AffineError (List Usage)
-  | usages, .lit _ | usages, .primOp _ | usages, .ctor _ | usages, .versioned _ => pure usages
+  | usages, .lit _ | usages, .primOp _ | usages, .ctor _
+  | usages, .versioned (.entity ..) => pure usages
+  | _, .versioned (.db _) => throw (.here .malformed)
   | usages, .var index =>
       match usages[index]? with
       | some .unrestricted => pure usages

@@ -180,13 +180,18 @@ inductive InferErrorReason where
   bound in the current function body, and the function body itself reads
   nothing (it is the whole program, or a lambda that must be pure). -/
   | readWithoutDb (effect : InfEff)
+  /-- This call reads `effect` while a recursive definition is being evaluated,
+  rather than in a function it defines (see `TypingWith.fix`): it would read
+  again at every recursive use. -/
+  | readInRecursion (effect : InfEff)
   /-- This call reads `actual`, with no db for it in the current function
   body, so the function body reads it; but the function body already reads
   `expected`, and a function reads at most one version. -/
   | effectMismatch (expected actual : InfEff) (cause : UnifyError)
   /-- This call's function borrows its argument (no `!`), but the argument is
   affine and not a db variable, so it cannot be lent: a borrowed argument
-  must stay usable after the call. -/
+  must stay usable after the call. (A variable whose definition has type
+  binders is not one: `let d : forall a. Db v = ...`.) -/
   | cannotLend (ty : InfTy)
   /-- This call's function owns its argument (`!`), or takes it at a mode
   variable, but the argument is an affine variable from outside the current
@@ -292,9 +297,12 @@ structure PendingCall where
   effect : InfEff
   /-- The argument's type. -/
   argumentTy : InfTy
-  /-- The argument, if it is a variable: its index, and whether it is local
-  (bound in the current function body). -/
-  argumentVar : Option (Nat × Bool)
+  /-- If the argument is a variable, whether it is local (bound in the current
+  function body). -/
+  argumentVar : Option Bool
+  /-- The argument is a variable with one type, rather than a scheme. Only such
+  a db can be lent. -/
+  lendable : Bool
   /-- The types of the variables bound in the current function body,
   innermost first (`none` for a polymorphic one, which is never a db). -/
   locals : List (Option InfTy)
@@ -323,7 +331,8 @@ structure PendingLambda where
 def PendingLambda.under (step : ExprStep) (pending : PendingLambda) : PendingLambda :=
   { pending with path := step :: pending.path }
 
-/-- Types that must not be affine, checked after solving. -/
+/-- Types that must not be affine and must follow the kind rule for modes
+(`Ty.ModesOk`), checked after solving. -/
 structure PendingNonAffine where
   path : List ExprStep
   /-- The type of a `fix`, rather than the types that a scheme's type
@@ -456,9 +465,9 @@ def PendingCall.decideArgument (sig : Signature) (final : Bool) (call : PendingC
       (some <$> store.unifyMode call.mode .borrow).mapError fun _ =>
         ⟨call.path, .ownNotAffine argumentTy (store.applyMode call.mode)⟩
   | some true =>
-      match argumentTy.dbVersion?, call.argumentVar with
-      | some _, some (_, true) => pure (some store)
-      | some version, some (_, false) => do
+      match argumentTy.dbVersion?.filter fun _ => call.lendable, call.argumentVar with
+      | some _, some true => pure (some store)
+      | some version, some false => do
           let store ← (store.unifyMode call.mode .borrow).mapError fun _ =>
             ⟨call.path, .givesOuter argumentTy⟩
           some <$> call.ambient store (.reads version)
@@ -467,7 +476,7 @@ def PendingCall.decideArgument (sig : Signature) (final : Bool) (call : PendingC
             match store.applyMode call.mode with
             | .rigid _ => ⟨call.path, .cannotPassAtMode argumentTy⟩
             | _ => ⟨call.path, .cannotLend argumentTy⟩
-          if argumentVar.any (!·.2) then throw ⟨call.path, .givesOuter argumentTy⟩
+          if argumentVar = some false then throw ⟨call.path, .givesOuter argumentTy⟩
           pure (some store)
 
 /-- Which db the call reads through (`CallEffect`), if that is decided: none
@@ -666,9 +675,10 @@ def inferAt (sig : Signature) (k : Nat) (ctx : Ctx Nat) (locals : Nat) (eff : In
       let argumentResult ← (inferAt sig k ctx locals eff argument functionResult.store).mapError
         (.under .appArgument)
       let store := argumentResult.store
-      let argumentVar := match argument with
-        | .var index => some (index, decide (index < locals))
-        | _ => none
+      let (argumentVar, lendable) : Option Bool × Bool := match argument with
+        | .var index => (some (decide (index < locals)),
+            ctx[index]?.any fun (scheme : Scheme Nat) => scheme.depth == 0)
+        | _ => (none, false)
       -- The function's arrow: its own, if its type is known to be one;
       -- otherwise a fresh one.
       let (mode, effect, resultTy, store) :=
@@ -682,7 +692,7 @@ def inferAt (sig : Signature) (k : Nat) (ctx : Ctx Nat) (locals : Nat) (eff : In
       let store ← store.unifyAt [] functionResult.ty
         (.arrow argumentResult.ty mode effect resultTy)
       let call : PendingCall :=
-        { path := [], mode, effect, argumentTy := argumentResult.ty, argumentVar,
+        { path := [], mode, effect, argumentTy := argumentResult.ty, argumentVar, lendable,
           locals := localTys ctx locals, eff }
       pure ⟨resultTy, .app functionResult.elaboration argumentResult.elaboration .own .pure,
         store, .node resultTy [functionResult.types, argumentResult.types],
@@ -730,7 +740,7 @@ def inferAt (sig : Signature) (k : Nat) (ctx : Ctx Nat) (locals : Nat) (eff : In
         rhsPending.under .letRhs ++ bodyResult.pending.under .letBody⟩
   | .fix self body, store => do
       let (selfTy, store) ← (paramTy k store self).getDM (throw (.here .illScopedAnnotation))
-      let bodyResult ← (inferAt sig k (.mono selfTy :: ctx) (locals + 1) eff body store).mapError
+      let bodyResult ← (inferAt sig k (.mono selfTy :: ctx) 1 .pure body store).mapError
         (.under .fixBody)
       let store ← bodyResult.store.unifyAt [] bodyResult.ty selfTy
       pure ⟨selfTy, .fix (some selfTy) bodyResult.elaboration, store,
@@ -823,7 +833,7 @@ def setLambdaModes (store : MStore) (elaboration : Expr InfTy) :
 
 /-- The first arrow of `ty` that breaks the kind rule for modes
 (`Ty.ModesOk`): its argument type and mode. -/
-def Ty.firstModeError (sig : Signature) : SemTy → Option (SemTy × SemMode)
+def Ty.firstModeError (sig : Signature) : Ty V → Option (Ty V × Mode V)
   | .arrow domain mode _ codomain =>
       if mode.IsBorrow ∨ domain.Affine sig then
         domain.firstModeError sig <|> codomain.firstModeError sig
@@ -905,6 +915,25 @@ def Expr.firstUndeterminedBranches (index : Nat) :
         Expr.firstUndeterminedBranches (index + 1) rest
 end
 
+/-- The first instantiation, or `fix`, whose type breaks the kind rule for
+modes, as an error. -/
+def firstInstanceModeError (sig : Signature) (store : MStore) :
+    List PendingNonAffine → Option InferError
+  | [] => none
+  | pending :: rest =>
+      match pending.types.findSome? fun ty => (store.apply ty).firstModeError sig with
+      | some (domain, mode) => some ⟨pending.path, .ownNotAffine domain mode⟩
+      | none => firstInstanceModeError sig store rest
+
+/-- A read with no db for it, where the innermost function body or recursive
+definition around it is a recursive definition, says so. -/
+def InferError.inRecursion (error : InferError) : InferError :=
+  let bodies := error.path.filter fun step => step = .lambdaBody ∨ step = .fixBody
+  match error.reason with
+  | .readWithoutDb effect =>
+      if bodies.getLast? = some .fixBody then ⟨error.path, .readInRecursion effect⟩ else error
+  | _ => error
+
 structure InferenceResult where
   elaboration : Elab
   ty : SemTy
@@ -918,10 +947,11 @@ of its elaboration are determined, every call's notes are decided, no
 type variable is instantiated with an affine type, and only affine arguments
 are owned or taken at a mode variable. -/
 def inferIn (sig : Signature) (k : Nat) (ctx : Ctx Empty) (src : Source) :
-    Except InferError (InferenceResult × TypeTree) := do
+    Except InferError (InferenceResult × TypeTree) := Except.mapError .inRecursion do
   let result ← inferAt sig k (ctx.map Scheme.lift) ctx.length .pure src []
   let (store, notes) ← resolveCalls sig result.pending.calls result.store
   if let some error := firstAffine sig store result.pending.nonAffine then throw error
+  if let some error := firstInstanceModeError sig store result.pending.nonAffine then throw error
   let resolved := store.apply result.ty
   let ty ← resolved.ground.getDM (throw (.here (.undeterminedType resolved)))
   let noted := notes.foldl (fun expr (path, passing, via) => expr.setNotes passing via path)
