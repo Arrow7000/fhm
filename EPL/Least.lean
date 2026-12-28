@@ -21,11 +21,7 @@ inductive Mode.Le : SemMode → SemMode → Prop
   | borrow : Mode.Le .borrow mode
   | refl : Mode.Le mode mode
 
-/-- `pure` is below every effect; any other effect only below itself. -/
-inductive Eff.Le : SemEff → SemEff → Prop
-  | pure : Eff.Le .pure effect
-  | refl : Eff.Le effect effect
-
+mutual
 /-- `left` is `right` with some of its effects lowered to `pure` and some of
 its modes to `borrow`. -/
 inductive Ty.Le : SemTy → SemTy → Prop
@@ -43,6 +39,15 @@ inductive Ty.Le : SemTy → SemTy → Prop
       Ty.Le (.app function argument) (.app function' argument')
   | bvar : Ty.Le (.bvar index) (.bvar index)
   | rigid : Ty.Le (.rigid level) (.rigid level)
+
+/-- `pure` is below every effect. Any other effect is only below itself, and a
+read below a read of a version with some effects and modes lowered (a version
+is a type, so it can contain some). -/
+inductive Eff.Le : SemEff → SemEff → Prop
+  | pure : Eff.Le .pure effect
+  | refl : Eff.Le effect effect
+  | reads : Ty.Le version version' → Eff.Le (.reads version) (.reads version')
+end
 
 /-- `Ty.Le` on optional annotations. -/
 def Ty.LeOpt : Option SemTy → Option SemTy → Prop
