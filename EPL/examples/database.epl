@@ -2,85 +2,170 @@
 --
 --     lake build epl && .lake/build/bin/epl EPL/examples/database.epl
 --
+-- or `EPL: Run File` in VS Code. Hover over any name to see its type.
+--
 -- A program that declares an entity gets a db, `db0`, with no rows in it.
 -- Running prints the types, the program's value, and the rows at the end.
 
 type Maybe a = Just a | Nothing
 
+--- An ordinary data type can be a column.
+type Role = Engineer | Manager
+
 --- A table. Every row also has an `id`.
 entity Person {
   name : List Char,
   age : Int,
+  role : Role,
   --- A link to another row.
   boss : Maybe Person
 }
 
 entity Car { name : List Char, owner : Person }
 
--- Writing
+-- 1. Writing ----------------------------------------------------------------
 
--- `Person { ... }` is a draft: a change that has not happened yet. `andThen`
--- joins two. `persist` makes the change. It uses up the db it is given and
--- returns a new one, whose version is named here `v1`.
-let ann = Person { name = "Ann", age = 40, boss = Nothing }
-let bob = Person { name = "Bob", age = 17, boss = Nothing }
-let MkAnyDb {v1} db1 = persist (andThen ann bob) db0
+-- `Person { ... }` is a draft: a change that has not happened yet.
+let person name age = Person { name = name, age = age, role = Engineer, boss = Nothing }
 
--- Reading
+-- `andThen` joins two drafts. `persist` makes the change. It uses up the db it
+-- is given and returns a new one, whose version is named here `v1`.
+let MkAnyDb {v1} db1 = persist (andThen (person "Ann" 40) (person "Bob" 17)) db0
 
-let getName : {v} Person v -> _ = \p -> p.boss
+-- 2. Reading ----------------------------------------------------------------
 
--- The queries are `all`, `count`, `filter`, `map` and `fold`.
+-- The queries are `all`, `count`, `filter`, `map` and `fold`. Reading does not
+-- use up the db.
 let names = db1.Person.map (\p -> p.name)
 let adults = db1.Person.filter (\p -> 18 < p.age)
 let totalAge = db1.Person.fold 0 (\p sum -> sum + p.age)
 
--- A function on rows works at every version of the db: `describe` is used
--- before and after the write below. Both tables have a `name`, so `p` needs
--- its annotation; the version can be left as `_`.
+-- Functions on rows and on dbs need no annotations, and work at every version:
+-- both of these are used before and after a write.
+let getAge p = p.age
+let headcount db = db.Person.count
+
+let agesBefore = db1.Person.map getAge
+let countBefore = headcount db1
+
+-- Two tables have a `name`, so here `p` needs its type. The version can be `_`.
 let describe (p : Person _) = (p.name, p.age)
-let before = db1.Person.map describe
 
--- Changing rows
+-- 3. Changing rows ----------------------------------------------------------
 
+-- `:=` makes a draft too. The function reads `p.age` when it is called.
 let birthday p = p.age := p.age + 1
 
--- The version can also be written, as `{v}`: a new hire is a change to the
--- same version of the db that their boss is a row of.
-let hire {v} (boss : Person v) =
-  Person { name = "Cat", age = 30, boss = Just boss }
+let promote p = p.role := Manager
 
--- One draft from many rows: for each adult, a birthday and a new hire.
-let changes = match adults with
-  | [] -> Person { name = "Dan", age = 1, boss = Nothing }
-  | p :: _ -> andThen (birthday p) (andThen (hire p) (Car { name = "Mini", owner = p }))
+-- A link is set like any other column. `{v}` names the version: both rows have
+-- to come from the same one.
+let reportsTo {v} (boss : Person v) (p : Person v) = p.boss := Just boss
+
+-- A new row can link to a row that is already there.
+let buyCar {v} (model : List Char) (p : Person v) = Car { name = model, owner = p }
+
+-- Everything in one draft happens at once, in one new version.
+let changes = match db1.Person.all with
+  | ann :: bob :: _ ->
+      andThen (birthday ann)
+        (andThen (promote ann)
+          (andThen (reportsTo ann bob)
+            (andThen (buyCar "Mini" ann) (buyCar "Fiat" ann))))
+  | _ -> person "Nobody" 0
 let MkAnyDb {v2} db2 = persist changes db1
 
-let after = db2.Person.map describe
-let bossOf {v} (p : Person v) : List Char = match p.boss with
+let agesAfter = db2.Person.map getAge
+let countAfter = headcount db2
+
+-- 4. Following links --------------------------------------------------------
+
+let bossName (p : Person _) : List Char = match p.boss with
   | Nothing -> "nobody"
   | Just boss -> boss.name
-let bosses = db2.Person.map bossOf
+let bosses = db2.Person.map (\p -> (p.name, bossName p))
 
--- Things to try (uncomment one at a time):
+-- Links chain: car, owner, name.
+let owners = db2.Car.map (\c -> (c.name, c.owner.name))
+
+-- Links the other way round are a query. There is no `==` yet, so this
+-- compares ids with `<`.
+let same (a : Int) (b : Int) : Bool =
+  if a < b then False else if b < a then False else True
+let carsOf {v} (db : Db v) (p : Person v) : List (Car v) =
+  db.Car.filter (\c -> same c.owner.id p.id)
+let garage = db2.Person.map (\p -> (p.name, match carsOf db2 p with
+  | [] -> "no car"
+  | c :: _ -> c.name))
+
+-- 5. Functions that write ---------------------------------------------------
+
+-- `!db`: the function takes the db and uses it up. It goes last.
+let hire name !db = persist (person name 30) db
+let MkAnyDb db3 = hire "Cat" db2
+
+-- Writing in only one branch is fine: both branches give back some db.
+let hireIfSmall name !db =
+  if db.Person.count < 10 then hire name db else MkAnyDb db
+let MkAnyDb db4 = hireIfSmall "Dan" db3
+
+-- One write per element. Each write makes a new version, so the loop passes
+-- along an `AnyDb`: a db of some version.
+let hireAll names (any : !AnyDb) : AnyDb = match names with
+  | [] -> any
+  | name :: rest -> match any with
+    | MkAnyDb db -> hireAll rest (hire name db)
+let MkAnyDb db5 = hireAll ["Eve", "Fay"] (MkAnyDb db4)
+
+-- To return something else as well, use a type of your own, with the db last.
+type Hired a = MkHired a AnyDb
+let hireAndCount name !db =
+  let before = db.Person.count
+  in MkHired before (hire name db)
+let MkHired countBeforeGus (MkAnyDb db6) = hireAndCount "Gus" db5
+
+-- 6. Many rows, one draft ---------------------------------------------------
+
+-- Fold over the rows, adding to the draft. It needs a draft to start from:
+-- there is no empty one yet.
+let everyoneOlder = db6.Person.fold (person "Hal" 1) (\p draft -> andThen draft (birthday p))
+
+-- 7. Rows after a write -----------------------------------------------------
+
+-- `adults` holds rows of `db1`, which is long gone. Their columns cannot be
+-- read any more, but an `id` never changes, so the row can be found again.
+let annId = match adults with
+  | [] -> 0
+  | ann :: _ -> ann.id
+let MkAnyDb db7 = persist everyoneOlder db6
+let annNow = db7.Person.filter (\p -> same p.id annId)
+
+-- Things to try, one at a time. Put them here, before the last expression.
 --
--- `adults` holds rows of version `v1`, which `persist` has replaced, so
--- reading one here would see the wrong data:
+-- A row of an old version. Reading it now would see the wrong data:
 --   let stale = match adults with
 --     | [] -> 0
 --     | p :: _ -> p.age
 --
+-- A function that reads an old db is caught where it is called:
+--   let countOld x = db1.Person.count + x
+--   let stale = countOld 1
+--
 -- `db1` is used up, so it cannot be written to again:
---   let again = persist (Person { name = "Eve", age = 5, boss = Nothing }) db1
+--   let again = persist (person "Ivy" 5) db1
 --
 -- Rows of different versions have different types:
 --   let mixed = match adults with
---     | [] -> db2.Person.all
---     | p :: _ -> p :: db2.Person.all
+--     | [] -> db7.Person.all
+--     | p :: _ -> p :: db7.Person.all
 --
--- A function that writes has to take the db, with `!`. Try leaving it out:
---   let save (age : Int) !db = persist (Person { name = "New", age = age, boss = Nothing }) db
---   let MkAnyDb db3 = save 5 db2
--- (`save` uses up `db2`, so the last line has to read `db3` instead.)
+-- A function that writes has to take the db, with `!`:
+--   let save db = persist (person "Jo" 5) db
 
-((names, totalAge), ((before, after), (bosses, db2.Car.map (\c -> c.owner.name))))
+let ann = match annNow with
+  | [] -> ("nobody", 0)
+  | p :: _ -> describe p
+
+-- The program's value: what was read along the way.
+type Tour a b c d = Tour a b c d
+Tour (agesBefore, agesAfter) (bosses, owners) garage (countBeforeGus, ann)

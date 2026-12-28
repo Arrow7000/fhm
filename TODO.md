@@ -499,3 +499,20 @@ The design is in [docs/versioned-db.md](./docs/versioned-db.md).
 - [ ] **Whether columns get names** in the core.
 - [ ] **Erasure theorem:** forgetting the types of an elaborated program doesn't
       change what it computes.
+- [ ] **`checkAffine` is complete.** Only soundness is proved
+      (`checkAffine_sound`): what it accepts is `Affine`. That it accepts
+      everything `Affine` allows is not.
+- [ ] **Getting at a row just inserted.** `persist` returns only the db, so the
+      new row has to be found with a query.
+- [ ] **`==`** on rows of one version and on plain data. There is only `<`.
+- [ ] **A draft in a `let` has one version.** `let x = P { n = 1 }` cannot be
+      persisted twice, and is an error if it is not used (`this binder's type
+      is not determined`). As a function, `let x n = P { n = n }`, it works.
+- [ ] **A recursive function cannot write and call itself with the new db**,
+      which has another version. Passing an `AnyDb` works (`hireAll` in
+      `EPL/examples/database.epl`).
+- [ ] **A column of another entity**, `p.owner` for a `Person`, is reported as
+      `Person` is not `Car`, not as a missing column.
+- [ ] **Editor: suggestions after a dot.** There are none. Any error also turns
+      off hover for the whole file, and an unfinished `p.` is a parse error, so
+      this needs error recovery first.
