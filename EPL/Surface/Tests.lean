@@ -293,4 +293,40 @@ def packPrelude : String :=
 #guard runToString "type T = MkT s\n1" == "1:14: type variable `s` is not in scope"
 #guard runToString "type T a = MkT {a} a\n1" == "1:12: type parameter `a` is bound twice"
 
+/-! ## Messages for what the surface cannot write yet
+
+The surface has no db syntax, so these errors only come from core programs. -/
+
+/-- The message for `reason`, with `Db Int` the only type in it. -/
+def message (reason : InferErrorReason) : String :=
+  reason.describe (fun _ => "Db Int") (fun _ => "v")
+
+#guard message (.givesOuter (.con 1)) ==
+  "this function may take its argument (it has `!` or a mode variable), but this `Db Int` comes \
+    from outside the enclosing function, which may be called more than once, so it can only be lent"
+#guard message (.affineFix (.con 1)) ==
+  "a recursive definition cannot be a `Db Int`: values of that type may only be used once"
+#guard message .confusedBinder ==
+  "this annotation uses a type variable as an effect, or an effect as a type"
+#guard (UnifyError.modeClash .borrow .own).describe (fun _ => "") (fun _ => "") ==
+  "one function borrows its argument, the other owns its argument (`!`)"
+#guard message (.cannotPassAtMode (.con 1)) ==
+  "this function takes its argument at a mode variable, so the argument may only be lent, but \
+    this `Db Int` is not a db variable of the enclosing function"
+#guard message (.unwrittenOwn (.con 1)) ==
+  "this function must take its `Db Int` (`!`), since it is used where a function that takes its \
+    argument is expected; mark the parameter `!`"
+#guard (InferErrorReason.ownNotAffine (.prim .int) .own).describe (fun _ => "Int") (fun _ => "v") ==
+  "only a db can be taken with `!` or at a mode variable; `Int` can be copied"
+#guard (UnifyError.modeEscape 3 (.rigid 1)).describe (fun _ => "") (fun _ => "") ==
+  "the mode `?3` cannot be a mode variable of an inner definition: it would escape its scope"
+#guard AffineErrorReason.consumeAtMode.describe ==
+  "this function may only have been lent this db (it takes it at a mode variable), so it cannot \
+    give it away"
+#guard AffineErrorReason.passBorrowed.describe ==
+  "this function only borrows this db, but passes it to a function that may take it (mark the \
+    parameter `!` to take it)"
+#guard AffineErrorReason.passAtOtherMode.describe ==
+  "this db is passed at a different mode variable than the one it was taken at"
+
 end EPL.Surface.Tests

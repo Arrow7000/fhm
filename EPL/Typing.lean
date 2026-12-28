@@ -121,16 +121,56 @@ def Ty.Affine (sig : Signature) (ty : Ty V) : Prop :=
 instance (sig : Signature) (ty : Ty V) : Decidable (ty.Affine sig) :=
   inferInstanceAs (Decidable (_ = some true))
 
+/-- The mode is `borrow`. -/
+def Mode.IsBorrow : Mode V → Prop
+  | .borrow => True
+  | _ => False
+
+/-- `Mode.IsBorrow` is decidable. -/
+instance : (mode : Mode V) → Decidable mode.IsBorrow
+  | .borrow => isTrue trivial
+  | .own | .bvar _ | .rigid _ | .var _ => isFalse id
+
+/-- The kind rule for modes: a function type owns its argument, or takes it
+at a mode variable, only if the argument is affine. Any other argument can be
+copied, so how the function takes it makes no difference, and `!Int -> Int`
+is ruled out: only borrowing arrows take non-affine arguments. A type
+variable is never affine (see `Ty.Affine`), so `forall a. !a -> a` is ruled
+out too. Required of every type that typing chooses (lambda parameters,
+`fix` binders, explicit lets' schemes, instantiations). -/
+def Ty.ModesOk (sig : Signature) : Ty V → Prop
+  | .arrow domain mode _ codomain =>
+      (mode.IsBorrow ∨ domain.Affine sig) ∧ domain.ModesOk sig ∧ codomain.ModesOk sig
+  | .app function argument => function.ModesOk sig ∧ argument.ModesOk sig
+  | .prim _ | .con _ | .bvar _ | .rigid _ | .var _ => True
+
+/-- `Ty.ModesOk` is decidable, by recursion on the type. -/
+def Ty.decModesOk (sig : Signature) : (ty : Ty V) → Decidable (ty.ModesOk sig)
+  | .arrow domain mode _ codomain =>
+      have := Ty.decModesOk sig domain
+      have := Ty.decModesOk sig codomain
+      decidable_of_iff ((mode.IsBorrow ∨ domain.Affine sig) ∧ domain.ModesOk sig ∧
+        codomain.ModesOk sig) (by simp [Ty.ModesOk])
+  | .app function argument =>
+      have := Ty.decModesOk sig function
+      have := Ty.decModesOk sig argument
+      decidable_of_iff (function.ModesOk sig ∧ argument.ModesOk sig) (by simp [Ty.ModesOk])
+  | .prim _ | .con _ | .bvar _ | .rigid _ | .var _ => isTrue (by simp [Ty.ModesOk])
+
+instance (sig : Signature) (ty : Ty V) : Decidable (ty.ModesOk sig) := Ty.decModesOk sig ty
+
 /-- `ty` is an instance of `scheme` by type arguments that are well formed at
-depth `k` and not affine, and effect arguments well formed at depth `k`.
-Every rule that instantiates type variables (scheme binders, data
-parameters, a constructor's own variables) uses this, which is the whole
-kind restriction on affine types. -/
+depth `k`, not affine and `ModesOk`, and effect and mode arguments well
+formed at depth `k`. Every rule that instantiates type variables (scheme
+binders, data parameters, a constructor's own variables) uses this, which is
+the whole kind restriction on affine types. -/
 def Scheme.InstanceIn (sig : Signature) (k : Nat) (scheme : Scheme V) (ty : Ty V) : Prop :=
-  ∃ (args : List (Ty V)) (effects : List (Eff V)),
+  ∃ (args : List (Ty V)) (effects : List (Eff V)) (modes : List (Mode V)),
     args.length = scheme.arity ∧ effects.length = scheme.effects ∧
-    (∀ arg ∈ args, arg.WF k ∧ ¬ arg.Affine sig) ∧ (∀ effect ∈ effects, effect.WF k) ∧
-    scheme.inst args effects = ty
+    modes.length = scheme.modes ∧
+    (∀ arg ∈ args, arg.WF k ∧ ¬ arg.Affine sig ∧ arg.ModesOk sig) ∧
+    (∀ effect ∈ effects, effect.WF k) ∧ (∀ mode ∈ modes, mode.WF k) ∧
+    scheme.inst args effects modes = ty
 
 /-- `domain_1 -> ... -> domain_n -> codomain`, every arrow pure, each domain
 borrowed. -/
@@ -140,7 +180,7 @@ def Ty.arrows (domains : List (Ty V)) (codomain : Ty V) : Ty V :=
 /-- The mode a constructor takes a field of type `ty` in: owned if the field
 is affine, so `MkAnyDb` takes its `Db`, but borrowed otherwise, so `Just`
 can be passed to `map`. -/
-def Ty.fieldMode (sig : Signature) (ty : Ty V) : Mode :=
+def Ty.fieldMode (sig : Signature) (ty : Ty V) : Mode V :=
   if ty.Affine sig then .own else .borrow
 
 /-! ## Declarations -/
@@ -155,14 +195,15 @@ variables are binders of its scheme like the parameters, they just do not
 occur in the result. -/
 def DataDecl.ctorScheme (sig : Signature) (decl : DataDecl) (type : DeclId) (ctor : CtorDecl) :
     Scheme Empty :=
-  ⟨decl.params + ctor.existentials, 0,
+  ⟨decl.params + ctor.existentials, 0, 0,
     ctor.fields.foldr (fun field rest => .arrow field (field.fieldMode sig) .pure rest)
       (decl.selfTy type)⟩
 
 /-- Every field type mentions only the declaration's parameters and its
 constructor's own variables. -/
 def DataDecl.WF (decl : DataDecl) : Prop :=
-  ∀ ctor ∈ decl.ctors, ∀ field ∈ ctor.fields, field.Scoped 0 (decl.params + ctor.existentials) 0
+  ∀ ctor ∈ decl.ctors, ∀ field ∈ ctor.fields,
+    field.Scoped 0 (decl.params + ctor.existentials) 0 0
 
 /-- `DataDecl.WF` is decidable. -/
 instance (decl : DataDecl) : Decidable decl.WF :=
@@ -171,13 +212,15 @@ instance (decl : DataDecl) : Decidable decl.WF :=
 /-- A declaration that is not affine has no affine fields: otherwise using a
 `Box = MkBox (Db v)` twice would give two `Db v`s. (A field whose type is a
 parameter is never affine, because parameters are never instantiated with
-affine types.) -/
+affine types.) And every field type follows the kind rule for modes
+(`Ty.ModesOk`). -/
 def DataDecl.AffineClosed (sig : Signature) (decl : DataDecl) : Prop :=
-  decl.affine = false → ∀ ctor ∈ decl.ctors, ∀ field ∈ ctor.fields, ¬ field.Affine sig
+  (decl.affine = false → ∀ ctor ∈ decl.ctors, ∀ field ∈ ctor.fields, ¬ field.Affine sig) ∧
+    ∀ ctor ∈ decl.ctors, ∀ field ∈ ctor.fields, field.ModesOk sig
 
 /-- `DataDecl.AffineClosed` is decidable. -/
 instance (sig : Signature) (decl : DataDecl) : Decidable (decl.AffineClosed sig) :=
-  inferInstanceAs (Decidable (_ → _))
+  inferInstanceAs (Decidable ((_ → _) ∧ _))
 
 /-- Data declaration `type`; `none` if the signature does not declare it, it
 is an entity, or it is not well formed (`WF`) or not `AffineClosed`. (The
@@ -188,10 +231,11 @@ def Signature.data? (sig : Signature) (type : DeclId) : Option DataDecl :=
   | some (.data decl) => if decl.WF ∧ decl.AffineClosed sig then some decl else none
   | _ => none
 
-/-- Every column mentions only the version (`bvar 0`), and none is affine: an
-entity is not affine, so it cannot hold a `Db`. -/
+/-- Every column mentions only the version (`bvar 0`), none is affine (an
+entity is not affine, so it cannot hold a `Db`), and every column type
+follows the kind rule for modes (`Ty.ModesOk`). -/
 def EntityDecl.WF (sig : Signature) (decl : EntityDecl) : Prop :=
-  ∀ column ∈ decl.columns, column.Scoped 0 1 0 ∧ ¬ column.Affine sig
+  ∀ column ∈ decl.columns, column.Scoped 0 1 0 0 ∧ ¬ column.Affine sig ∧ column.ModesOk sig
 
 /-- `EntityDecl.WF` is decidable. -/
 instance (sig : Signature) (decl : EntityDecl) : Decidable (decl.WF sig) :=
@@ -248,25 +292,25 @@ def DbOp.scheme (sig : Signature) (op : DbOp) : Option (Scheme Empty) :=
     match op with
     | .field entity column =>
         (sig.column? entity column).map fun columnTy =>
-          ⟨1, 0, .arrow (Ty.entity entity v) .borrow readsV columnTy⟩
+          ⟨1, 0, 0, .arrow (Ty.entity entity v) .borrow readsV columnTy⟩
     | .id entity =>
         (sig.entity? entity).map fun _ =>
-          ⟨1, 0, .arrow (Ty.entity entity v) .borrow .pure (.prim .int)⟩
+          ⟨1, 0, 0, .arrow (Ty.entity entity v) .borrow .pure (.prim .int)⟩
     | .fold entity =>
         let r : SemTy := .bvar 1
         (sig.entity? entity).map fun _ =>
-          ⟨2, 0, .arrow (Ty.db v) .borrow .pure
+          ⟨2, 0, 0, .arrow (Ty.db v) .borrow .pure
             (.arrow r .borrow readsV
               (.arrow (.arrow (Ty.entity entity v) .borrow readsV (.arrow r .borrow readsV r))
                 .borrow readsV r))⟩
     | .assign entity column =>
         (sig.column? entity column).map fun columnTy =>
-          ⟨1, 0, Ty.arrows [Ty.entity entity v, columnTy] (Ty.draft v)⟩
+          ⟨1, 0, 0, Ty.arrows [Ty.entity entity v, columnTy] (Ty.draft v)⟩
     | .insert entity =>
-        (sig.entity? entity).map fun decl => ⟨1, 0, Ty.arrows decl.columns (Ty.draft v)⟩
-    | .andThen => some ⟨1, 0, Ty.arrows [Ty.draft v, Ty.draft v] (Ty.draft v)⟩
+        (sig.entity? entity).map fun decl => ⟨1, 0, 0, Ty.arrows decl.columns (Ty.draft v)⟩
+    | .andThen => some ⟨1, 0, 0, Ty.arrows [Ty.draft v, Ty.draft v] (Ty.draft v)⟩
     | .persist =>
-        some ⟨1, 0, .arrow (Ty.draft v) .borrow .pure (.arrow (Ty.db v) .own .pure .anyDb)⟩
+        some ⟨1, 0, 0, .arrow (Ty.draft v) .borrow .pure (.arrow (Ty.db v) .own .pure .anyDb)⟩
   else none
 
 /-- The scheme of an operator; `none` for a comparison if the signature has
@@ -286,7 +330,7 @@ type `T args` and with `hidden` for the constructor's own variables: its
 fields, each instantiated at `args ++ hidden`, the last field innermost (it is
 `var 0`; see `Pattern`). -/
 def CtorDecl.fieldCtx (ctor : CtorDecl) (args hidden : List SemTy) : Ctx Empty :=
-  (ctor.fields.map fun field => .mono (field.instantiate (args ++ hidden) [])).reverse
+  (ctor.fields.map fun field => .mono (field.instantiate (args ++ hidden) [] [])).reverse
 
 /-- Variable `index` is the db that reads of `version` go through: it is the
 innermost of the first `locals` variables (those bound in the current
@@ -299,36 +343,38 @@ def Ctx.Catches (ctx : Ctx Empty) (locals : Nat) (version : SemTy) (index : Nat)
 
 /-- `CallEffect ctx locals eff effect via`: a call whose function has effect
 `effect`, in a function body that reads `eff`, gets the note `via` (see
-`Expr.app`):
+`Via`):
 
-* a pure call reads nothing, and gets no note;
+* a pure call reads nothing;
 * a call that reads a version with a db variable of that version bound in
   the current function body reads through that db, and is noted with it,
   for `Affine` to check that the db is live when the call happens;
 * any other call is a read of the enclosing function: its effect must be
-  `eff`, and it gets no note. -/
+  `eff`, and the caller supplies the db. -/
 inductive CallEffect (ctx : Ctx Empty) (locals : Nat) (eff : SemEff) :
-    SemEff → Option Elab → Prop
+    SemEff → Via Elab → Prop
 
-  | pure : CallEffect ctx locals eff .pure none
+  | pure : CallEffect ctx locals eff .pure .pure
 
   | caught :
       ctx.Catches locals version index →
-      CallEffect ctx locals eff (.reads version) (some (.var index))
+      CallEffect ctx locals eff (.reads version) (.db (.var index))
 
   | ambient :
       eff ≠ .pure →
       (∀ version index, eff = .reads version → ¬ ctx.Catches locals version index) →
-      CallEffect ctx locals eff eff none
+      CallEffect ctx locals eff eff .caller
 
 /-! ## Typing -/
 
 /-- `scheme` completes the written annotation `ann` at depth `k`. -/
-structure PolyAnn.Completes (k : Nat) (ann : PolyAnn Template) (scheme : Scheme Empty) :
-    Prop where
+structure PolyAnn.Completes (sig : Signature) (k : Nat) (ann : PolyAnn Template)
+    (scheme : Scheme Empty) : Prop where
   arity_eq : scheme.arity = ann.arity
   effects_eq : scheme.effects = ann.effects
+  modes_eq : scheme.modes = ann.modes
   wf : scheme.WF k
+  modes_ok : scheme.body.ModesOk sig
   body_matches : ann.body.Matches (scheme.skolemize k)
 
 /-- The type of a side condition on explicit polymorphic lets: a predicate on
@@ -394,29 +440,42 @@ inductive TypingWith (sig : Signature) (Det : LetCondition) :
       scheme.InstanceIn sig k ty →
       TypingWith sig Det k ctx locals eff (.var index) (.var index) ty
 
-  /-- `fun x => body : paramTy ->{bodyEff} bodyTy`, taking `x` in the written
-  `mode`, for some well-formed `paramTy` that completes the annotation (if
-  any). The body is a new function body: only `x` is local, and what it
-  reads, `bodyEff`, goes on the arrow. The lambda itself reads nothing, so
-  `eff` is unconstrained. The elaboration records `paramTy`. -/
+  /-- `fun x => body : paramTy ->{bodyEff} bodyTy`, for some well-formed
+  `paramTy` that completes the annotation (if any), taking `x` in `mode`:
+  the `written` one, or, if nothing was written (`borrow`), a mode variable
+  in scope, so that the lambda fits a signature such as
+  `forall m. (!m Db v -> T) -> !m Db v -> T`. An arrow that does not borrow
+  needs an affine `paramTy` (`Ty.ModesOk`). The body is a new function body:
+  only `x` is local, and what it reads, `bodyEff`, goes on the arrow. The
+  lambda itself reads nothing, so `eff` is unconstrained. The elaboration
+  records `paramTy` and `mode`. -/
   | lambda :
       paramTy.WF k →
+      paramTy.ModesOk sig →
       bodyEff.WF k →
+      mode.WF k →
+      (mode = written ∨ (written = .borrow ∧ ∃ level, mode = .rigid level)) →
+      (mode.IsBorrow ∨ paramTy.Affine sig) →
       Template.MatchesOpt param paramTy →
       TypingWith sig Det k (.mono paramTy :: ctx) 1 bodyEff body bodyElab bodyTy →
-      TypingWith sig Det k ctx locals eff (.lambda param mode body)
+      TypingWith sig Det k ctx locals eff (.lambda param written body)
         (.lambda (some paramTy) mode bodyElab) (.arrow paramTy mode bodyEff bodyTy)
 
   /-- Application, the argument given rather than lent: the function owns
-  it, or it is not affine. The call's note `via` is as `CallEffect` says. -/
+  it, or it is not affine. An affine variable from outside the current
+  function body cannot be given away (the function may be called twice), only
+  lent (`appLent`). `Affine` would reject it anyway; ruling it out here means
+  that a function of unknown type applied to such a db must borrow it, so
+  there is a least typing. The call's note `via` is as `CallEffect` says. -/
   | app :
       TypingWith sig Det k ctx locals eff function functionElab
         (.arrow domain mode effect resultTy) →
       TypingWith sig Det k ctx locals eff argument argumentElab domain →
       (mode = .own ∨ ¬ domain.Affine sig) →
+      (∀ index, argument = .var index → domain.Affine sig → index < locals) →
       CallEffect ctx locals eff effect via →
-      TypingWith sig Det k ctx locals eff (.app function argument false none)
-        (.app functionElab argumentElab false via) resultTy
+      TypingWith sig Det k ctx locals eff (.app function argument .own .pure)
+        (.app functionElab argumentElab .own via) resultTy
 
   /-- Application with a lent db: the function borrows a `Db version`, and
   the argument is a variable of that type, noted `lent`. A local variable
@@ -431,8 +490,25 @@ inductive TypingWith (sig : Signature) (Det : LetCondition) :
       ctx[index]? = some (.mono (Ty.db version)) →
       (locals ≤ index → eff = .reads version) →
       CallEffect ctx locals eff effect via →
-      TypingWith sig Det k ctx locals eff (.app function (.var index) false none)
-        (.app functionElab (.var index) true via) resultTy
+      TypingWith sig Det k ctx locals eff (.app function (.var index) .own .pure)
+        (.app functionElab (.var index) .borrow via) resultTy
+
+  /-- Application at a mode variable: the function takes a `Db version` at
+  mode variable `m` (it is a parameter of a function whose signature has
+  `m`, like `f` in `apply f db = f db`), and the argument is a db variable
+  of the current function body, noted `rigid m`. Whether it is lent or given
+  is up to `m`, so `Affine` treats it as both: it must be live during the
+  call, and cannot be used after it. A variable from outside the current
+  function body could only be lent, so it cannot be passed at `m`. -/
+  | appAt :
+      TypingWith sig Det k ctx locals eff function functionElab
+        (.arrow (Ty.db version) (.rigid level) effect resultTy) →
+      (Ty.db version : SemTy).Affine sig →
+      ctx[index]? = some (.mono (Ty.db version)) →
+      index < locals →
+      CallEffect ctx locals eff effect via →
+      TypingWith sig Det k ctx locals eff (.app function (.var index) .own .pure)
+        (.app functionElab (.var index) (.rigid level) via) resultTy
 
   /-- Unannotated `let`: no generalization, so `body` sees the right-hand side
   at its one (mono)type. The binder is local. The elaboration records the
@@ -442,7 +518,7 @@ inductive TypingWith (sig : Signature) (Det : LetCondition) :
       TypingWith sig Det k ctx locals eff rhs rhsElab rhsTy →
       TypingWith sig Det k (.mono rhsTy :: ctx) (locals + 1) eff body bodyElab bodyTy →
       TypingWith sig Det k ctx locals eff (.letIn none rhs body)
-        (.letIn (some ⟨0, 0, rhsTy⟩) rhsElab bodyElab) bodyTy
+        (.letIn (some ⟨0, 0, 0, rhsTy⟩) rhsElab bodyElab) bodyTy
 
   /-- `let x : forall as. T = rhs in body`: complete the annotation to
   `scheme`, check `rhs` against its generic instance (binders as the fresh
@@ -450,20 +526,24 @@ inductive TypingWith (sig : Signature) (Det : LetCondition) :
   give `body` the scheme. The elaboration records the scheme in `PolyAnn`
   form. -/
   | letPoly :
-      ann.Completes k scheme →
+      ann.Completes sig k scheme →
       TypingWith sig Det (k + scheme.depth) ctx locals eff rhs rhsElab (scheme.skolemize k) →
       Det k ctx locals eff ann rhs scheme →
       TypingWith sig Det k (scheme :: ctx) (locals + 1) eff body bodyElab bodyTy →
       TypingWith sig Det k ctx locals eff (.letIn (some ann) rhs body)
-        (.letIn (some ⟨scheme.arity, scheme.effects, scheme.skolemize k⟩) rhsElab bodyElab)
+        (.letIn (some ⟨scheme.arity, scheme.effects, scheme.modes, scheme.skolemize k⟩) rhsElab
+          bodyElab)
         bodyTy
 
   /-- `fix self => body : selfTy`, for some well-formed `selfTy` that completes
   the annotation (if any), if `body : selfTy` assuming `self : selfTy`. The
-  body runs where the `fix` does, so it is in the same function body. The
-  elaboration records `selfTy`. -/
+  body runs where the `fix` does, so it is in the same function body.
+  `selfTy` is not affine: `self` stands for the whole `fix`, so each use of it
+  would be another copy. The elaboration records `selfTy`. -/
   | fix :
       selfTy.WF k →
+      selfTy.ModesOk sig →
+      ¬ selfTy.Affine sig →
       Template.MatchesOpt self selfTy →
       TypingWith sig Det k (.mono selfTy :: ctx) (locals + 1) eff body bodyElab selfTy →
       TypingWith sig Det k ctx locals eff (.fix self body) (.fix (some selfTy) bodyElab) selfTy
@@ -544,7 +624,7 @@ without binders is an ordinary partial annotation, which later uses may
 determine. -/
 def Determined (sig : Signature) : LetCondition := fun k ctx locals eff ann rhs scheme =>
   scheme.depth = 0 ∨
-    ∀ other otherElab, ann.Completes k other →
+    ∀ other otherElab, ann.Completes sig k other →
       Typing sig (k + other.depth) ctx locals eff rhs otherElab (other.skolemize k) →
         other = scheme
 
@@ -560,9 +640,10 @@ abbrev Elaborates (sig : Signature) := TypingWith sig (Determined sig)
 /-- A lent argument at runtime: a variable of type `Db version` (if not
 local, lending it reads `version`, which must be `eff`, as in
 `TypingWith.appLent`), or, once evaluation has substituted it, the db
-itself. -/
+itself. A lent db needs no condition on `eff` here: if it was lent from
+outside a lambda, the lambda's arrow says so (`RuntimeTyping.lambda`). -/
 inductive Lendable (k : Nat) (ctx : Ctx Empty) (locals : Nat) (eff : SemEff) :
-    RuntimeExpr → SemTy → Prop
+    Elab → SemTy → Prop
 
   | var :
       ctx[index]? = some (.mono (Ty.db version)) →
@@ -573,20 +654,71 @@ inductive Lendable (k : Nat) (ctx : Ctx Empty) (locals : Nat) (eff : SemEff) :
       tag < k →
       Lendable k ctx locals eff (.versioned (.db tag)) (.rigid tag)
 
-/-- Typing of erased programs. Its one `let` rule asks the right-hand side to
-have every instance of the bound scheme, at every extension of the rigid
+/-- `RuntimeVia k ctx eff effect via`: at runtime, the note `via` is right for
+a call whose function has effect `effect`, in a function body that reads
+`eff`. `CallEffect` chooses the note; this checks it, and each note has
+exactly one effect it is right for. -/
+inductive RuntimeVia (k : Nat) (ctx : Ctx Empty) (eff : SemEff) :
+    SemEff → Via Elab → Prop
+
+  /-- The call is pure. -/
+  | pure : RuntimeVia k ctx eff .pure .pure
+
+  /-- The call reads what the function body reads. (That can be `pure`: the
+  calls `f x` in the body of `map : (a ->{e} b) -> ...` keep this note where
+  `map` is used with `e` as `pure`.) -/
+  | caller : RuntimeVia k ctx eff eff .caller
+
+  /-- The call reads the version of this db variable. -/
+  | var :
+      ctx[index]? = some (.mono (Ty.db version)) →
+      RuntimeVia k ctx eff (.reads version) (.db (.var index))
+
+  /-- The call reads the version of this db, once evaluation has substituted
+  it for the variable. -/
+  | db :
+      tag < k →
+      RuntimeVia k ctx eff (.reads (.rigid tag)) (.db (.versioned (.db tag)))
+
+mutual
+/-- The versions of the dbs (values, not variables) that running the
+expression lends (or passes at a mode variable, which may lend), not
+counting what is inside nested lambdas: those lend only when they are
+called. -/
+def Expr.lentTags : Expr A → List VersionTag
+  | .app function (.versioned (.db tag)) .borrow _ => tag :: function.lentTags
+  | .app function (.versioned (.db tag)) (.rigid _) _ => tag :: function.lentTags
+  | .app function argument _ _ => function.lentTags ++ argument.lentTags
+  | .letIn _ rhs body => rhs.lentTags ++ body.lentTags
+  | .fix _ body => body.lentTags
+  | .match scrutinee branches => scrutinee.lentTags ++ Expr.lentTagsBranches branches
+  | .lit _ | .primOp _ | .ctor _ | .var _ | .lambda .. | .versioned _ => []
+
+/-- `Expr.lentTags` of every branch body. -/
+def Expr.lentTagsBranches : List (Pattern × Expr A) → List VersionTag
+  | [] => []
+  | (_, body) :: rest => body.lentTags ++ Expr.lentTagsBranches rest
+end
+
+/-- Typing of running programs: elaborated programs in which evaluation has
+substituted values for variables. Its one `let` rule asks the right-hand side
+to have every instance of the bound scheme, at every extension of the rigid
 context (Kripke style), so depth weakening and value substitution need no
-type-level reasoning. Erasure (`TypingWith.erase`) is where the generic
+type-level reasoning. The step from `TypingWith` is where the generic
 skolem check of `letPoly` is turned into this form, by one type-substitution
 lemma (`RuntimeTyping.substRigids`). A monomorphic let is the case
 `depth = 0`.
 
+The annotations are those of the elaboration, and evaluation ignores them;
+since a polymorphic definition is annotated once and used at many types, an
+annotation need not be the type itself. All that matters is that it says
+correctly whether the binder is affine, which is what `Affine` reads off it.
+
 Effects are as in `TypingWith`, except that the notes are checked rather
-than chosen: a call noted `via db` reads through `db`, a `Db` of the call's
-version; a call without a note is pure or reads `eff`. A versioned value's
-tag is a rigid level (see `Versioned`). -/
+than chosen (`RuntimeVia`). A versioned value's tag is a rigid level (see
+`Versioned`). -/
 inductive RuntimeTyping (sig : Signature) :
-    Nat → Ctx Empty → Nat → SemEff → RuntimeExpr → SemTy → Prop
+    Nat → Ctx Empty → Nat → SemEff → Elab → SemTy → Prop
 
   /-- A literal has its built-in type. -/
   | lit :
@@ -614,65 +746,71 @@ inductive RuntimeTyping (sig : Signature) :
       RuntimeTyping sig k ctx locals eff (.var index) ty
 
   /-- `fun x => body : paramTy ->{bodyEff} bodyTy`, for any well-formed
-  `paramTy` and `bodyEff`. -/
+  `paramTy`, `bodyEff` and `mode`. If the body lends a db of version `v` (a
+  db from outside the lambda, which evaluation has substituted), the lambda
+  must read `v`, as `Lendable.var` required of the variable the db replaced.
+  So after a write, a closure holding the old db cannot be called: that needs
+  a live db of `v`, and there is none.
+
+  The `recorded` mode, like the annotation, is the elaboration's, which a
+  polymorphic definition shares between its uses: a lambda recorded at a
+  mode variable is used at every mode. Only a lambda that owns its parameter
+  (`!`) must keep owning it, since its body may consume it. -/
   | lambda :
       paramTy.WF k →
+      paramTy.ModesOk sig →
       bodyEff.WF k →
+      mode.WF k →
+      (mode.IsBorrow ∨ paramTy.Affine sig) →
+      (recorded = .own → mode = .own) →
+      (ann.Affine sig ↔ paramTy.Affine sig) →
+      (∀ tag ∈ body.lentTags, bodyEff = .reads (.rigid tag)) →
       RuntimeTyping sig k (.mono paramTy :: ctx) 1 bodyEff body bodyTy →
-      RuntimeTyping sig k ctx locals eff (.lambda param mode body)
+      RuntimeTyping sig k ctx locals eff (.lambda (some ann) recorded body)
         (.arrow paramTy mode bodyEff bodyTy)
 
-  /-- Application, the argument given, without a `via` note: the call is
-  pure or reads `eff`. -/
+  /-- Application, the argument given: noted `own`, or noted at a mode
+  variable that this use of the function owns. -/
   | app :
       RuntimeTyping sig k ctx locals eff function (.arrow domain mode effect resultTy) →
       RuntimeTyping sig k ctx locals eff argument domain →
       (mode = .own ∨ ¬ domain.Affine sig) →
-      (effect = .pure ∨ effect = eff) →
-      RuntimeTyping sig k ctx locals eff (.app function argument false none) resultTy
+      (passing = .own ∨ ∃ level, passing = .rigid level) →
+      RuntimeVia k ctx eff effect via →
+      RuntimeTyping sig k ctx locals eff (.app function argument passing via) resultTy
 
-  /-- Application, the argument given, reading through the db `db`. -/
-  | appVia :
-      RuntimeTyping sig k ctx locals eff function
-        (.arrow domain mode (.reads version) resultTy) →
-      RuntimeTyping sig k ctx locals eff argument domain →
-      (mode = .own ∨ ¬ domain.Affine sig) →
-      RuntimeTyping sig k ctx locals eff db (Ty.db version) →
-      RuntimeTyping sig k ctx locals eff (.app function argument false (some db)) resultTy
-
-  /-- Application with a lent db (`Lendable`), without a `via` note. -/
+  /-- Application with a lent db (`Lendable`): noted `borrow`, or noted at a
+  mode variable, which this use of the function borrows or takes at a mode
+  variable. -/
   | appLent :
       RuntimeTyping sig k ctx locals eff function
-        (.arrow (Ty.db argVersion) .borrow effect resultTy) →
+        (.arrow (Ty.db argVersion) mode effect resultTy) →
+      (mode.IsBorrow ∨ ∃ level, mode = .rigid level) →
+      (passing = .borrow ∨ ∃ level, passing = .rigid level) →
       (Ty.db argVersion : SemTy).Affine sig →
       Lendable k ctx locals eff argument argVersion →
-      (effect = .pure ∨ effect = eff) →
-      RuntimeTyping sig k ctx locals eff (.app function argument true none) resultTy
-
-  /-- Application with a lent db (`Lendable`), reading through the db `db`. -/
-  | appLentVia :
-      RuntimeTyping sig k ctx locals eff function
-        (.arrow (Ty.db argVersion) .borrow (.reads version) resultTy) →
-      (Ty.db argVersion : SemTy).Affine sig →
-      Lendable k ctx locals eff argument argVersion →
-      RuntimeTyping sig k ctx locals eff db (Ty.db version) →
-      RuntimeTyping sig k ctx locals eff (.app function argument true (some db)) resultTy
+      RuntimeVia k ctx eff effect via →
+      RuntimeTyping sig k ctx locals eff (.app function argument passing via) resultTy
 
   /-- `let x = rhs in body`, with `x : scheme` in `body`, if `rhs` has every
   instance of `scheme` at every depth `k' ≥ k`. -/
   | letIn :
       scheme.WF k →
+      (ann.body.Affine sig ↔ scheme.body.Affine sig) →
       (∀ k', k ≤ k' → ∀ ty, scheme.InstanceIn sig k' ty →
         RuntimeTyping sig k' ctx locals eff rhs ty) →
       RuntimeTyping sig k (scheme :: ctx) (locals + 1) eff body bodyTy →
-      RuntimeTyping sig k ctx locals eff (.letIn ann rhs body) bodyTy
+      RuntimeTyping sig k ctx locals eff (.letIn (some ann) rhs body) bodyTy
 
-  /-- `fix self => body : selfTy`, for any well-formed `selfTy`, if
-  `body : selfTy` assuming `self : selfTy`. -/
+  /-- `fix self => body : selfTy`, for any well-formed `selfTy` that is not
+  affine, if `body : selfTy` assuming `self : selfTy`. -/
   | fix :
       selfTy.WF k →
+      selfTy.ModesOk sig →
+      ¬ selfTy.Affine sig →
+      ¬ ann.Affine sig →
       RuntimeTyping sig k (.mono selfTy :: ctx) (locals + 1) eff body selfTy →
-      RuntimeTyping sig k ctx locals eff (.fix self body) selfTy
+      RuntimeTyping sig k ctx locals eff (.fix (some ann) body) selfTy
 
   /-- A match on a value of type `T args`, as in `TypingWith`: at least one
   branch, every pattern a constructor of `T` binding one variable per field,
@@ -681,8 +819,8 @@ inductive RuntimeTyping (sig : Signature) :
   `hidden` of the constructor's own variables (well formed and not affine,
   as for any instantiation), at every depth `k' ≥ k`. `resultTy` is fixed
   before `hidden` is chosen, so it cannot depend on it: that order of
-  quantifiers is this rule's escape check. Erasure turns `TypingWith`'s fresh
-  rigid levels into this form by the same type substitution as for
+  quantifiers is this rule's escape check. `TypingWith`'s fresh rigid levels
+  are turned into this form by the same type substitution as for
   `letPoly`. -/
   | «match» :
       RuntimeTyping sig k ctx locals eff scrutinee (Ty.apps (.con type) args) →
@@ -739,7 +877,7 @@ inductive Exhaustive {A : Type} (sig : Signature) : Expr A → Prop
   | lambda : Exhaustive sig body → Exhaustive sig (.lambda param mode body)
 
   | app : Exhaustive sig function → Exhaustive sig argument →
-      (∀ db, via = some db → Exhaustive sig db) →
+      (∀ db, via = .db db → Exhaustive sig db) →
       Exhaustive sig (.app function argument lent via)
 
   | letIn : Exhaustive sig rhs → Exhaustive sig body → Exhaustive sig (.letIn ann rhs body)
@@ -769,8 +907,9 @@ mutual
 def Expr.exhaustive (sig : Signature) : Expr A → Bool
   | .lit _ | .primOp _ | .ctor _ | .var _ | .versioned _ => true
   | .lambda _ _ body | .fix _ body => body.exhaustive sig
-  | .app function argument _ none => function.exhaustive sig && argument.exhaustive sig
-  | .app function argument _ (some db) =>
+  | .app function argument _ .pure | .app function argument _ .caller =>
+      function.exhaustive sig && argument.exhaustive sig
+  | .app function argument _ (.db db) =>
       function.exhaustive sig && argument.exhaustive sig && db.exhaustive sig
   | .letIn _ rhs body => rhs.exhaustive sig && body.exhaustive sig
   | .match scrutinee branches =>

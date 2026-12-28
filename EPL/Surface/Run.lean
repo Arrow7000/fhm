@@ -178,7 +178,7 @@ def checkWithTypes (source : String) : Except Error (Lowering × InferenceResult
 /-- Infer the type of a program and run it for at most `fuel` steps: its value
 (`none` if fuel ran out) and type. -/
 def run (source : String) (fuel : Nat := 100000) :
-    Except Error (Lowering × Option RuntimeExpr × SemTy) := do
+    Except Error (Lowering × Option Elab × SemTy) := do
   let lowering ← frontEnd source
   match evaluate lowering.sig lowering.term fuel with
   | .error (.rejected error) => throw (lowering.inferError error)
@@ -199,7 +199,13 @@ def showTy (globals : Globals) (var : V → String) (rigid : Nat → String) :
   | _, .prim .char => "Char"
   | _, .prim .unit => "Unit"
   | prec, .arrow domain mode effect codomain =>
-      let own := match mode with | .own => "!" | .borrow => ""
+      -- A mode not decided yet prints as borrowed: unless something decides
+      -- it, it will be. A mode variable `m` prints as `!m `: owned if `m` is.
+      let own := match mode with
+        | .own => "!"
+        | .rigid level => s!"!{rigid level} "
+        | .bvar index => s!"!#{index} "
+        | .borrow | .var _ => ""
       parens (prec ≥ 1)
         s!"{own}{showTy globals var rigid 1 domain} {showArrow globals var rigid effect} \
           {showTy globals var rigid 0 codomain}"
@@ -243,6 +249,14 @@ def showInfEff (globals : Globals) (tyVars : List (String × Nat)) : InfEff → 
   | .rigid level => rigidName tyVars level
   | .var id => s!"?{id}"
 
+/-- What a function of this mode does with its argument. -/
+def showInfMode : InfMode → String
+  | .borrow => "borrows its argument"
+  | .own => "owns its argument (`!`)"
+  | .rigid level => s!"takes its argument at mode variable `'{level}`"
+  | .bvar index => s!"takes its argument at mode variable `#{index}`"
+  | .var id => s!"takes its argument in an unknown mode `?{id}`"
+
 /-- A printed value, with what printing it inside another value needs. -/
 inductive Shown where
   | atom (text : String)
@@ -266,7 +280,7 @@ def Shown.arg : Shown → String
 
 /-- Print the head of an application spine applied to `args`. Partial
 applications and functions print as `<function>`. -/
-def showValueAux (globals : Globals) : RuntimeExpr → List Shown → Shown
+def showValueAux (globals : Globals) : Elab → List Shown → Shown
   | .app function argument _ _, args =>
       showValueAux globals function (showValueAux globals argument [] :: args)
   | .ctor ref, args =>
@@ -288,7 +302,7 @@ def showValueAux (globals : Globals) : RuntimeExpr → List Shown → Shown
   | .lit .unit, [] => .atom "()"
   | _, _ => .atom "<function>"
 
-def showValue (globals : Globals) (value : RuntimeExpr) : String :=
+def showValue (globals : Globals) (value : Elab) : String :=
   (showValueAux globals value []).text
 
 /-! ## Symbols
@@ -617,9 +631,13 @@ def _root_.EPL.UnifyError.describe (showTy : InfTy → String) (showEff : InfEff
   | .occurs id ty => s!"`?{id}` would be the infinite type `{showTy ty}`"
   | .escape id ty => s!"`?{id}` cannot be `{showTy ty}`: a type variable would escape its scope"
   | .effectClash left right => s!"`{showEff left}` is not `{showEff right}`"
+  | .modeClash left right =>
+      s!"one function {showInfMode left}, the other {showInfMode right}"
   | .effectOccurs id effect => s!"`?{id}` would be the infinite effect `{showEff effect}`"
   | .effectEscape id effect =>
       s!"`?{id}` cannot be `{showEff effect}`: a variable would escape its scope"
+  | .modeEscape id _ =>
+      s!"the mode `?{id}` cannot be a mode variable of an inner definition: it would escape its scope"
   | .outOfFuel => "unification ran out of fuel"
 
 def _root_.EPL.InferErrorReason.describe (showTy : InfTy → String) (showEff : InfEff → String) :
@@ -640,6 +658,21 @@ def _root_.EPL.InferErrorReason.describe (showTy : InfTy → String) (showEff : 
   | .ambiguousRead => "which db this reads through is not determined; annotate the version"
   | .affineInstantiation ty =>
       s!"a type variable cannot be `{showTy ty}`: values of that type may only be used once"
+  | .givesOuter ty =>
+      s!"this function may take its argument (it has `!` or a mode variable), but this \
+        `{showTy ty}` comes from outside the enclosing function, which may be called more than \
+        once, so it can only be lent"
+  | .cannotPassAtMode ty =>
+      s!"this function takes its argument at a mode variable, so the argument may only be lent, \
+        but this `{showTy ty}` is not a db variable of the enclosing function"
+  | .unwrittenOwn ty =>
+      s!"this function must take its `{showTy ty}` (`!`), since it is used where a function \
+        that takes its argument is expected; mark the parameter `!`"
+  | .ownNotAffine domain _ =>
+      s!"only a db can be taken with `!` or at a mode variable; `{showTy domain}` can be copied"
+  | .affineFix ty =>
+      s!"a recursive definition cannot be a `{showTy ty}`: values of that type may only be used once"
+  | .confusedBinder => "this annotation uses a type variable as an effect, or an effect as a type"
   | .illScopedAnnotation => "this annotation mentions a type variable that is not in scope"
   | .emptyMatch => "a match needs an arm"
   | .unknownType => "unknown type in a pattern"
@@ -675,6 +708,14 @@ def _root_.EPL.AffineErrorReason.describe : AffineErrorReason → String
   | .consumeBorrowed =>
       "this function only borrows this db, so it cannot give it away \
         (mark the parameter `!` to take it)"
+  | .consumeAtMode =>
+      "this function may only have been lent this db (it takes it at a mode variable), \
+        so it cannot give it away"
+  | .passBorrowed =>
+      "this function only borrows this db, but passes it to a function that may take it \
+        (mark the parameter `!` to take it)"
+  | .passAtOtherMode =>
+      "this db is passed at a different mode variable than the one it was taken at"
   | .lendConsumed => "this db is lent here, but it has already been used up"
   | .readConsumed => "this reads through a db that has already been used up by now; read it before the write"
   | .malformed => "this elaboration is malformed (not expected to happen)"

@@ -20,6 +20,18 @@ inductive AffineErrorReason where
   function body (a function may run more than once, so it cannot consume
   anything from outside). -/
   | consumeBorrowed
+  /-- The variable is consumed here, but the current function takes it at a
+  mode variable: its caller may only have lent it. It can only be lent, or
+  passed on at the same mode. -/
+  | consumeAtMode
+  /-- The variable is passed here to a function that takes it at a mode
+  variable, so may consume it, but the current function body only borrows
+  it (a parameter without `!`, or a variable from outside the body). -/
+  | passBorrowed
+  /-- The variable is passed here to a function that takes it at one mode
+  variable, but the current function takes it at another: one may be `own`
+  while the other is `borrow`. -/
+  | passAtOtherMode
   /-- The variable is lent here (to a function that borrows it), but it has
   already been consumed. -/
   | lendConsumed
@@ -47,18 +59,30 @@ def AffineError.under (step : ExprStep) (error : AffineError) : AffineError :=
 and `right`: consumed if either branch consumed it (`Usage.Le`). -/
 def Usage.join : Usage → Usage → Usage
   | .affine (.owned true), _ | _, .affine (.owned true) => .affine (.owned true)
+  | .affine (.atMode level true), _ | _, .affine (.atMode level true) =>
+      .affine (.atMode level true)
   | usage, _ => usage
 
 /-- The variable is live (`Usage.Live`). -/
 def Usage.isLive : Usage → Bool
-  | .affine .borrowed | .affine (.owned false) => true
+  | .affine .borrowed | .affine (.owned false) | .affine (.atMode _ false) => true
   | _ => false
 
+/-- `Usage.PassAt`, as a check: the usage after passing the variable on at
+mode variable `level`, or why it cannot be. -/
+def Usage.passAt (level : Nat) : Usage → Except AffineErrorReason Usage
+  | .affine (.owned false) => pure (.affine (.owned true))
+  | .affine (.atMode level' false) =>
+      if level' = level then pure (.affine (.atMode level true)) else throw .passAtOtherMode
+  | .affine (.owned true) | .affine (.atMode _ true) => throw .consumedTwice
+  | .affine .borrowed => throw .passBorrowed
+  | .unrestricted => throw .malformed
+
 /-- `Usage.ViaLive`, as a check. -/
-def viaLive (usages : List Usage) : Option Elab → Bool
-  | none => true
-  | some (.var index) => (usages[index]?.map Usage.isLive).getD false
-  | some _ => false
+def viaLive (usages : List Usage) : Via Elab → Bool
+  | .pure | .caller => true
+  | .db (.var index) => (usages[index]?.map Usage.isLive).getD false
+  | .db _ => false
 
 mutual
 /-- `Affine`, as a check: the usages after `elab`, or the first violation. -/
@@ -68,8 +92,10 @@ def checkAffine (sig : Signature) : List Usage → Elab → Except AffineError (
       match usages[index]? with
       | some .unrestricted => pure usages
       | some (.affine (.owned false)) => pure (usages.set index (.affine (.owned true)))
-      | some (.affine (.owned true)) => throw (.here .consumedTwice)
+      | some (.affine (.owned true)) | some (.affine (.atMode _ true)) =>
+          throw (.here .consumedTwice)
       | some (.affine .borrowed) => throw (.here .consumeBorrowed)
+      | some (.affine (.atMode _ false)) => throw (.here .consumeAtMode)
       | none => throw (.here .malformed)
   | usages, .lambda (some paramTy) mode body => do
       let _ ← (checkAffine sig (Usage.ofParam sig paramTy mode :: usages.map Usage.enter)
@@ -80,16 +106,22 @@ def checkAffine (sig : Signature) : List Usage → Elab → Except AffineError (
         (.under .fixBody)
       pure usages
   | _, .lambda none _ _ | _, .fix none _ | _, .letIn none _ _ => throw (.here .malformed)
-  | usages, .app function argument lent via => do
+  | usages, .app function argument passing via => do
       let middle ← (checkAffine sig usages function).mapError (.under .appFunction)
       let after ←
-        if lent then
-          match argument with
-          | .var index =>
-              if (middle[index]?.map Usage.isLive).getD false then pure middle
-              else throw (AffineError.under .appArgument (.here .lendConsumed))
-          | _ => throw (.here .malformed)
-        else (checkAffine sig middle argument).mapError (.under .appArgument)
+        match passing, argument with
+        | .own, _ => (checkAffine sig middle argument).mapError (.under .appArgument)
+        | .borrow, .var index =>
+            if (middle[index]?.map Usage.isLive).getD false then pure middle
+            else throw (AffineError.under .appArgument (.here .lendConsumed))
+        | .rigid level, .var index =>
+            match middle[index]? with
+            | some usage =>
+                match usage.passAt level with
+                | .ok passed => pure (middle.set index passed)
+                | .error reason => throw (AffineError.under .appArgument (.here reason))
+            | none => throw (.here .malformed)
+        | _, _ => throw (.here .malformed)
       if viaLive after via then pure after else throw (.here .readConsumed)
   | usages, .letIn (some ann) rhs body => do
       let middle ← (checkAffine sig usages rhs).mapError (.under .letRhs)

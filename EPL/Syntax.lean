@@ -15,17 +15,24 @@ are their own syntax, mutually defined with types (an effect may name a
 version, which is a type), with their own variables, so that a type never
 contains an effect except on an arrow.
 
-Type and effect variables come in two further kinds, both natural numbers:
+A function type also carries a *mode* (`Mode V`): whether the function
+borrows its argument or owns it. Modes are their own syntax too, with
+variables of their own, so that a function can borrow or own as its caller
+needs (`apply : forall m. (!m Db v -> T) -> !m Db v -> T`).
+
+Type, effect and mode variables come in two further kinds, both natural
+numbers:
 
 * `bvar i` — bound by the enclosing `Scheme` (de Bruijn index). Occurs only in
-  scheme bodies: in contexts and in data declarations. A scheme binds types
-  and effects separately, so `Ty.bvar 0` and `Eff.bvar 0` are different
-  binders.
-* `rigid l` — a skolem/type or effect variable in scope, by *level*: the
-  binders of the written schemes enclosing a source position are levels
-  `0, 1, ...`, outermost first, types and effects alike (a scheme's type
-  binders first, then its effect binders). Source annotations always refer
-  to variables by level, so no source term is ever re-indexed.
+  scheme bodies: in contexts and in data declarations. A scheme binds types,
+  effects and modes separately, so `Ty.bvar 0`, `Eff.bvar 0` and
+  `Mode.bvar 0` are different binders.
+* `rigid l` — a skolem/type, effect or mode variable in scope, by *level*:
+  the binders of the written schemes enclosing a source position are levels
+  `0, 1, ...`, outermost first, all three sorts alike (a scheme's type
+  binders first, then its effect binders, then its mode binders). Source
+  annotations always refer to variables by level, so no source term is ever
+  re-indexed.
 
 Every operation on types that replaces variables is an instance of the one
 traversal `Ty.subst`, whose laws (`Ty.subst_subst`, `Ty.subst_congr`,
@@ -62,14 +69,34 @@ inductive PrimTy where
   deriving DecidableEq, Repr
 
 /-- How a function takes its argument. Only matters for affine arguments
-(see `Ty.Affine`): any other argument can be copied anyway. -/
-inductive Mode where
+(see `Ty.Affine`): any other argument can be copied anyway, so an arrow whose
+argument is not affine always borrows (`Ty.ModesOk`). Parametric in the
+flexible variables `V`, like `Ty` and `Eff`.
+
+A scheme can quantify over modes, so that one function borrows or owns its
+argument as its caller needs: `apply f db = f db` has the type
+`forall m. (!m Db v -> T) -> !m Db v -> T`, and consumes `db` exactly when `f`
+does. (`!m T` is an argument taken at mode variable `m`: owned if `m` is.) -/
+inductive Mode (V : Type) where
   /-- The function borrows its argument: the caller keeps it, and it stays
   usable after the call. The default; written `x : T`. -/
   | borrow
   /-- The function takes ownership of its argument and may consume it, as
   `persist` takes its db. Written `x : !T`. -/
   | own
+  /-- Mode binder `index` of the enclosing `Scheme`, such as the `m` of
+  `apply : forall m. (!m Db v -> T) -> !m Db v -> T`. -/
+  | bvar (index : Nat)
+  /-- A mode variable in scope, by level, like `Ty.rigid`: inside `apply`'s
+  body, `m` is one. A function that takes its argument at a mode variable
+  may be called by one that borrows it or by one that owns it, so its body
+  must work for both: it may lend the argument, or pass it on at the same
+  mode, but not consume it. -/
+  | rigid (level : Nat)
+  /-- A flexible mode: none in `SemMode`, a metavariable in `InfMode`. A
+  function whose type is not known yet has an arrow with such a mode. One
+  that nothing decides becomes `borrow`, which asks the least of the caller. -/
+  | var (v : V)
   deriving DecidableEq, Repr
 
 mutual
@@ -81,7 +108,7 @@ inductive Ty (V : Type) where
   | prim (name : PrimTy)
   /-- The function type `domain ->{effect} codomain`: it takes its argument
   as `mode` says, and calling it reads what `effect` says. -/
-  | arrow (domain : Ty V) (mode : Mode) (effect : Eff V) (codomain : Ty V)
+  | arrow (domain : Ty V) (mode : Mode V) (effect : Eff V) (codomain : Ty V)
   /-- Declared type number `id` of the program's signature, unapplied: if
   `List` is declaration 1, then `List` is `.con 1` and `List Int` is
   `.app (.con 1) (.prim .int)`. -/
@@ -134,10 +161,15 @@ abbrev InfEff := Eff Nat
 /-- Partial effect annotations. -/
 abbrev TemplateEff := Eff String
 
+/-- Declarative modes: `borrow`, `own`, or a mode variable. -/
+abbrev SemMode := Mode Empty
+/-- Modes during inference. -/
+abbrev InfMode := Mode Nat
+
 /-! ## The one substitution -/
 
 /-- What to put in place of each kind of variable: type variables become
-types, effect variables become effects. -/
+types, effect variables effects, mode variables modes. -/
 structure Ty.Subst (V W : Type) where
   bvar : Nat → Ty W
   rigid : Nat → Ty W
@@ -145,6 +177,17 @@ structure Ty.Subst (V W : Type) where
   effBvar : Nat → Eff W
   effRigid : Nat → Eff W
   effVar : V → Eff W
+  modeBvar : Nat → Mode W
+  modeRigid : Nat → Mode W
+  modeVar : V → Mode W
+
+/-- `Ty.subst` on a mode. -/
+def Mode.subst (σ : Ty.Subst V W) : Mode V → Mode W
+  | .borrow => .borrow
+  | .own => .own
+  | .bvar index => σ.modeBvar index
+  | .rigid level => σ.modeRigid level
+  | .var v => σ.modeVar v
 
 mutual
 /-- Replace every variable as `σ` says. Every other variable-replacing
@@ -152,7 +195,7 @@ operation on types is an instance of this one. -/
 def Ty.subst (σ : Ty.Subst V W) : Ty V → Ty W
   | .prim name => .prim name
   | .arrow domain mode effect codomain =>
-      .arrow (domain.subst σ) mode (effect.subst σ) (codomain.subst σ)
+      .arrow (domain.subst σ) (mode.subst σ) (effect.subst σ) (codomain.subst σ)
   | .con id => .con id
   | .app function argument => .app (function.subst σ) (argument.subst σ)
   | .bvar index => σ.bvar index
@@ -169,60 +212,75 @@ def Eff.subst (σ : Ty.Subst V W) : Eff V → Eff W
 end
 
 /-- The substitution that leaves every variable as it is. -/
-def Ty.Subst.id : Ty.Subst V V := ⟨.bvar, .rigid, .var, .bvar, .rigid, .var⟩
+def Ty.Subst.id : Ty.Subst V V :=
+  ⟨.bvar, .rigid, .var, .bvar, .rigid, .var, .bvar, .rigid, .var⟩
 
 /-- First `σ`, then `τ`. -/
 def Ty.Subst.comp (σ : Ty.Subst U V) (τ : Ty.Subst V W) : Ty.Subst U W :=
   ⟨fun i => (σ.bvar i).subst τ, fun l => (σ.rigid l).subst τ, fun v => (σ.var v).subst τ,
     fun i => (σ.effBvar i).subst τ, fun l => (σ.effRigid l).subst τ,
-    fun v => (σ.effVar v).subst τ⟩
+    fun v => (σ.effVar v).subst τ, fun i => (σ.modeBvar i).subst τ,
+    fun l => (σ.modeRigid l).subst τ, fun v => (σ.modeVar v).subst τ⟩
 
 /-- The substitution that replaces flexible variables only. -/
-def Ty.Subst.ofVars (f : V → Ty W) (g : V → Eff W) : Ty.Subst V W :=
-  ⟨.bvar, .rigid, f, .bvar, .rigid, g⟩
+def Ty.Subst.ofVars (f : V → Ty W) (g : V → Eff W) (h : V → Mode W) : Ty.Subst V W :=
+  ⟨.bvar, .rigid, f, .bvar, .rigid, g, .bvar, .rigid, h⟩
 
 /-- Replace flexible variables (monadic bind): type variables by `f`,
-effect variables by `g`. -/
-def Ty.bind (ty : Ty V) (f : V → Ty W) (g : V → Eff W) : Ty W :=
-  ty.subst (.ofVars f g)
+effect variables by `g`, mode variables by `h`. -/
+def Ty.bind (ty : Ty V) (f : V → Ty W) (g : V → Eff W) (h : V → Mode W) : Ty W :=
+  ty.subst (.ofVars f g h)
 
 /-- `Ty.bind` on an effect. -/
-def Eff.bind (effect : Eff V) (f : V → Ty W) (g : V → Eff W) : Eff W :=
-  effect.subst (.ofVars f g)
+def Eff.bind (effect : Eff V) (f : V → Ty W) (g : V → Eff W) (h : V → Mode W) : Eff W :=
+  effect.subst (.ofVars f g h)
 
 /-- A semantic type, seen at any variable type. -/
 def Ty.lift (ty : SemTy) : Ty V :=
-  ty.bind Empty.elim Empty.elim
+  ty.bind Empty.elim Empty.elim Empty.elim
 
 /-- A semantic effect, seen at any variable type. -/
 def Eff.lift (effect : SemEff) : Eff V :=
-  effect.bind Empty.elim Empty.elim
+  effect.bind Empty.elim Empty.elim Empty.elim
+
+/-- A semantic mode, seen at any variable type. -/
+def Mode.lift : SemMode → Mode V
+  | .borrow => .borrow
+  | .own => .own
+  | .bvar index => .bvar index
+  | .rigid level => .rigid level
 
 /-- The substitution that replaces scheme-bound variables: type binder `i`
-by `args[i]`, effect binder `i` by `effects[i]`. -/
-def Ty.Subst.instantiate (args : List (Ty V)) (effects : List (Eff V)) : Ty.Subst V V :=
+by `args[i]`, effect binder `i` by `effects[i]`, mode binder `i` by
+`modes[i]`. -/
+def Ty.Subst.instantiate (args : List (Ty V)) (effects : List (Eff V)) (modes : List (Mode V)) :
+    Ty.Subst V V :=
   ⟨fun i => args.getD i (.bvar i), .rigid, .var,
-    fun i => effects.getD i (.bvar i), .rigid, .var⟩
+    fun i => effects.getD i (.bvar i), .rigid, .var,
+    fun i => modes.getD i (.bvar i), .rigid, .var⟩
 
 /-- Replace scheme-bound variables (see `Ty.Subst.instantiate`). -/
-def Ty.instantiate (args : List (Ty V)) (effects : List (Eff V)) (ty : Ty V) : Ty V :=
-  ty.subst (.instantiate args effects)
+def Ty.instantiate (args : List (Ty V)) (effects : List (Eff V)) (modes : List (Mode V))
+    (ty : Ty V) : Ty V :=
+  ty.subst (.instantiate args effects modes)
 
 /-- The substitution that replaces rigid variables: type levels by `f`,
-effect levels by `g`. -/
-def Ty.Subst.rigids (f : Nat → Ty V) (g : Nat → Eff V) : Ty.Subst V V :=
-  ⟨.bvar, f, .var, .bvar, g, .var⟩
+effect levels by `g`, mode levels by `h`. -/
+def Ty.Subst.rigids (f : Nat → Ty V) (g : Nat → Eff V) (h : Nat → Mode V) : Ty.Subst V V :=
+  ⟨.bvar, f, .var, .bvar, g, .var, .bvar, h, .var⟩
 
 /-- Replace rigid variables (type substitution). -/
-def Ty.substRigids (f : Nat → Ty V) (g : Nat → Eff V) (ty : Ty V) : Ty V :=
-  ty.subst (.rigids f g)
+def Ty.substRigids (f : Nat → Ty V) (g : Nat → Eff V) (h : Nat → Mode V) (ty : Ty V) : Ty V :=
+  ty.subst (.rigids f g h)
 
 /-- Turn the levels of a scheme opened at depth `k` back into its binders:
-type levels `k, ..., k+n-1` into `bvar 0, ..., bvar (n-1)`, and effect
-levels `k+n, ..., k+n+m-1` into effect binders `0, ..., m-1`. -/
-def Ty.closeRigids (k n m : Nat) (ty : Ty V) : Ty V :=
+type levels `k, ..., k+n-1` into `bvar 0, ..., bvar (n-1)`, effect levels
+`k+n, ..., k+n+m-1` into effect binders `0, ..., m-1`, and mode levels
+`k+n+m, ..., k+n+m+p-1` into mode binders `0, ..., p-1`. -/
+def Ty.closeRigids (k n m p : Nat) (ty : Ty V) : Ty V :=
   ty.substRigids (fun l => if k ≤ l ∧ l < k + n then .bvar (l - k) else .rigid l)
     (fun l => if k + n ≤ l ∧ l < k + n + m then .bvar (l - k - n) else .rigid l)
+    (fun l => if k + n + m ≤ l ∧ l < k + n + m + p then .bvar (l - k - n - m) else .rigid l)
 
 /-- The type levels `k, ..., k+n-1`. -/
 def rigidBlock (k n : Nat) : List (Ty V) :=
@@ -232,12 +290,22 @@ def rigidBlock (k n : Nat) : List (Ty V) :=
 def effRigidBlock (k n : Nat) : List (Eff V) :=
   (List.range n).map fun i => .rigid (k + i)
 
+/-- The mode levels `k, ..., k+n-1`. -/
+def modeRigidBlock (k n : Nat) : List (Mode V) :=
+  (List.range n).map fun i => .rigid (k + i)
+
+/-- The flexible variable of a mode, if it is one. -/
+def Mode.vars : Mode V → List V
+  | .borrow | .own | .bvar _ | .rigid _ => []
+  | .var v => [v]
+
 mutual
-/-- The flexible variables of a type, types and effects alike, in order,
-with repetition. -/
+/-- The flexible variables of a type (of types, effects and modes alike), in
+order, with repetition. -/
 def Ty.vars : Ty V → List V
   | .prim _ | .con _ | .bvar _ | .rigid _ => []
-  | .arrow domain _ effect codomain => domain.vars ++ effect.vars ++ codomain.vars
+  | .arrow domain mode effect codomain =>
+      domain.vars ++ mode.vars ++ effect.vars ++ codomain.vars
   | .app function argument => function.vars ++ argument.vars
   | .var v => [v]
 
@@ -249,10 +317,11 @@ def Eff.vars : Eff V → List V
 end
 
 mutual
-/-- The number of nodes. A termination measure for unification. -/
+/-- The number of nodes (a mode counts as one). A termination measure for
+unification. -/
 def Ty.size : Ty V → Nat
   | .prim _ | .con _ | .bvar _ | .rigid _ | .var _ => 1
-  | .arrow domain _ effect codomain => domain.size + effect.size + codomain.size + 1
+  | .arrow domain _ effect codomain => domain.size + 1 + effect.size + codomain.size + 1
   | .app function argument => function.size + argument.size + 1
 
 /-- `Ty.size` of an effect. -/
@@ -261,12 +330,20 @@ def Eff.size : Eff V → Nat
   | .reads version => version.size + 1
 end
 
+/-- The mode, if it is not a flexible variable. -/
+def Mode.ground : Mode V → Option SemMode
+  | .borrow => some .borrow
+  | .own => some .own
+  | .bvar index => some (.bvar index)
+  | .rigid level => some (.rigid level)
+  | .var _ => none
+
 mutual
 /-- The type, if it has no flexible variables. -/
 def Ty.ground : Ty V → Option SemTy
   | .prim name => some (.prim name)
   | .arrow domain mode effect codomain => do
-      some (.arrow (← domain.ground) mode (← effect.ground) (← codomain.ground))
+      some (.arrow (← domain.ground) (← mode.ground) (← effect.ground) (← codomain.ground))
   | .con id => some (.con id)
   | .app function argument => do some (.app (← function.ground) (← argument.ground))
   | .bvar index => some (.bvar index)
@@ -284,121 +361,150 @@ end
 
 /-! ## Scope -/
 
+/-- A mode's rigid level is below `rigids`, its bound index below `modes`.
+Flexible variables are unconstrained. -/
+def Mode.Scoped (rigids modes : Nat) : Mode V → Prop
+  | .borrow | .own | .var _ => True
+  | .bvar index => index < modes
+  | .rigid level => level < rigids
+
+/-- `Mode.Scoped` is decidable. -/
+instance (rigids modes : Nat) : (mode : Mode V) → Decidable (mode.Scoped rigids modes)
+  | .borrow | .own | .var _ => isTrue (by simp [Mode.Scoped])
+  | .bvar index => decidable_of_iff (index < modes) (by simp [Mode.Scoped])
+  | .rigid level => decidable_of_iff (level < rigids) (by simp [Mode.Scoped])
+
 mutual
 /-- Rigid levels are below `rigids`, bound type indices below `binders`,
-bound effect indices below `effects`. Flexible variables are unconstrained. -/
-def Ty.Scoped (rigids binders effects : Nat) : Ty V → Prop
+bound effect indices below `effects`, bound mode indices below `modes`.
+Flexible variables are unconstrained. -/
+def Ty.Scoped (rigids binders effects modes : Nat) : Ty V → Prop
   | .prim _ | .con _ | .var _ => True
-  | .arrow domain _ effect codomain =>
-      domain.Scoped rigids binders effects ∧ effect.Scoped rigids binders effects ∧
-        codomain.Scoped rigids binders effects
+  | .arrow domain mode effect codomain =>
+      domain.Scoped rigids binders effects modes ∧ mode.Scoped rigids modes ∧
+        effect.Scoped rigids binders effects modes ∧ codomain.Scoped rigids binders effects modes
   | .app function argument =>
-      function.Scoped rigids binders effects ∧ argument.Scoped rigids binders effects
+      function.Scoped rigids binders effects modes ∧ argument.Scoped rigids binders effects modes
   | .bvar index => index < binders
   | .rigid level => level < rigids
 
 /-- `Ty.Scoped` for an effect. -/
-def Eff.Scoped (rigids binders effects : Nat) : Eff V → Prop
+def Eff.Scoped (rigids binders effects modes : Nat) : Eff V → Prop
   | .pure | .var _ => True
-  | .reads version => version.Scoped rigids binders effects
+  | .reads version => version.Scoped rigids binders effects modes
   | .bvar index => index < effects
   | .rigid level => level < rigids
 end
 
 mutual
 /-- `Ty.Scoped` is decidable, by recursion on the type. -/
-def Ty.decScoped (rigids binders effects : Nat) :
-    (ty : Ty V) → Decidable (ty.Scoped rigids binders effects)
+def Ty.decScoped (rigids binders effects modes : Nat) :
+    (ty : Ty V) → Decidable (ty.Scoped rigids binders effects modes)
   | .prim _ | .con _ | .var _ => isTrue (by simp [Ty.Scoped])
-  | .arrow domain _ effect codomain =>
-      have := Ty.decScoped rigids binders effects domain
-      have := Eff.decScoped rigids binders effects effect
-      have := Ty.decScoped rigids binders effects codomain
-      decidable_of_iff (domain.Scoped rigids binders effects ∧
-        effect.Scoped rigids binders effects ∧ codomain.Scoped rigids binders effects)
+  | .arrow domain mode effect codomain =>
+      have := Ty.decScoped rigids binders effects modes domain
+      have := Eff.decScoped rigids binders effects modes effect
+      have := Ty.decScoped rigids binders effects modes codomain
+      decidable_of_iff (domain.Scoped rigids binders effects modes ∧ mode.Scoped rigids modes ∧
+        effect.Scoped rigids binders effects modes ∧ codomain.Scoped rigids binders effects modes)
         (by simp [Ty.Scoped])
   | .app function argument =>
-      have := Ty.decScoped rigids binders effects function
-      have := Ty.decScoped rigids binders effects argument
-      decidable_of_iff (function.Scoped rigids binders effects ∧
-        argument.Scoped rigids binders effects) (by simp [Ty.Scoped])
+      have := Ty.decScoped rigids binders effects modes function
+      have := Ty.decScoped rigids binders effects modes argument
+      decidable_of_iff (function.Scoped rigids binders effects modes ∧
+        argument.Scoped rigids binders effects modes) (by simp [Ty.Scoped])
   | .bvar index => decidable_of_iff (index < binders) (by simp [Ty.Scoped])
   | .rigid level => decidable_of_iff (level < rigids) (by simp [Ty.Scoped])
 
 /-- `Eff.Scoped` is decidable. -/
-def Eff.decScoped (rigids binders effects : Nat) :
-    (effect : Eff V) → Decidable (effect.Scoped rigids binders effects)
+def Eff.decScoped (rigids binders effects modes : Nat) :
+    (effect : Eff V) → Decidable (effect.Scoped rigids binders effects modes)
   | .pure | .var _ => isTrue (by simp [Eff.Scoped])
   | .reads version =>
-      have := Ty.decScoped rigids binders effects version
-      decidable_of_iff (version.Scoped rigids binders effects) (by simp [Eff.Scoped])
+      have := Ty.decScoped rigids binders effects modes version
+      decidable_of_iff (version.Scoped rigids binders effects modes) (by simp [Eff.Scoped])
   | .bvar index => decidable_of_iff (index < effects) (by simp [Eff.Scoped])
   | .rigid level => decidable_of_iff (level < rigids) (by simp [Eff.Scoped])
 end
 
-instance (rigids binders effects : Nat) (ty : Ty V) :
-    Decidable (ty.Scoped rigids binders effects) := Ty.decScoped rigids binders effects ty
+instance (rigids binders effects modes : Nat) (ty : Ty V) :
+    Decidable (ty.Scoped rigids binders effects modes) :=
+  Ty.decScoped rigids binders effects modes ty
 
-instance (rigids binders effects : Nat) (effect : Eff V) :
-    Decidable (effect.Scoped rigids binders effects) :=
-  Eff.decScoped rigids binders effects effect
+instance (rigids binders effects modes : Nat) (effect : Eff V) :
+    Decidable (effect.Scoped rigids binders effects modes) :=
+  Eff.decScoped rigids binders effects modes effect
 
 /-- A type at rigid depth `k`: rigid levels below `k`, no bound variables. -/
-abbrev Ty.WF (k : Nat) (ty : Ty V) : Prop := ty.Scoped k 0 0
+abbrev Ty.WF (k : Nat) (ty : Ty V) : Prop := ty.Scoped k 0 0 0
 
 /-- An effect at rigid depth `k`. -/
-abbrev Eff.WF (k : Nat) (effect : Eff V) : Prop := effect.Scoped k 0 0
+abbrev Eff.WF (k : Nat) (effect : Eff V) : Prop := effect.Scoped k 0 0 0
+
+/-- A mode at rigid depth `k`. -/
+abbrev Mode.WF (k : Nat) (mode : Mode V) : Prop := mode.Scoped k 0
 
 /-! ## Schemes -/
 
-/-- `forall (arity type binders) (effects effect binders). body`; the body
-names its type binders `Ty.bvar 0 ... Ty.bvar (arity - 1)` and its effect
-binders `Eff.bvar 0 ... Eff.bvar (effects - 1)`. -/
+/-- `forall (arity type binders) (effects effect binders) (modes mode
+binders). body`; the body names its type binders
+`Ty.bvar 0 ... Ty.bvar (arity - 1)`, its effect binders
+`Eff.bvar 0 ... Eff.bvar (effects - 1)` and its mode binders
+`Mode.bvar 0 ... Mode.bvar (modes - 1)`. -/
 structure Scheme (V : Type) where
   arity : Nat
   effects : Nat
+  modes : Nat
   body : Ty V
   deriving DecidableEq, Repr
 
 /-- A type as a scheme with no binders. -/
-def Scheme.mono (ty : Ty V) : Scheme V := ⟨0, 0, ty⟩
+def Scheme.mono (ty : Ty V) : Scheme V := ⟨0, 0, 0, ty⟩
 
-/-- The instance at `args` and `effects`: type binder `i` becomes
-`args[i]`, effect binder `i` becomes `effects[i]`. -/
-def Scheme.inst (scheme : Scheme V) (args : List (Ty V)) (effects : List (Eff V)) : Ty V :=
-  scheme.body.instantiate args effects
+/-- The instance at `args`, `effects` and `modes`: type binder `i` becomes
+`args[i]`, effect binder `i` becomes `effects[i]`, mode binder `i` becomes
+`modes[i]`. -/
+def Scheme.inst (scheme : Scheme V) (args : List (Ty V)) (effects : List (Eff V))
+    (modes : List (Mode V)) : Ty V :=
+  scheme.body.instantiate args effects modes
 
 /-- How many rigid levels opening the scheme takes: one per binder. -/
-def Scheme.depth (scheme : Scheme V) : Nat := scheme.arity + scheme.effects
+def Scheme.depth (scheme : Scheme V) : Nat := scheme.arity + scheme.effects + scheme.modes
 
 /-- The generic instance at rigid depth `k`: type binders become levels
-`k, ..., k + arity - 1`, effect binders the levels after them. -/
+`k, ..., k + arity - 1`, effect binders the levels after them, then mode
+binders. -/
 def Scheme.skolemize (scheme : Scheme V) (k : Nat) : Ty V :=
   scheme.inst (rigidBlock k scheme.arity) (effRigidBlock (k + scheme.arity) scheme.effects)
+    (modeRigidBlock (k + scheme.arity + scheme.effects) scheme.modes)
 
 /-- `Ty.bind` on the body: replace flexible variables. -/
-def Scheme.bind (scheme : Scheme V) (f : V → Ty W) (g : V → Eff W) : Scheme W :=
-  ⟨scheme.arity, scheme.effects, scheme.body.bind f g⟩
+def Scheme.bind (scheme : Scheme V) (f : V → Ty W) (g : V → Eff W) (h : V → Mode W) :
+    Scheme W :=
+  ⟨scheme.arity, scheme.effects, scheme.modes, scheme.body.bind f g h⟩
 
 /-- `Ty.lift` on the body: a semantic scheme, seen at any variable type. -/
 def Scheme.lift (scheme : Scheme Empty) : Scheme V :=
-  ⟨scheme.arity, scheme.effects, scheme.body.lift⟩
+  ⟨scheme.arity, scheme.effects, scheme.modes, scheme.body.lift⟩
 
 /-- `Ty.substRigids` on the body: replace rigid variables. -/
-def Scheme.substRigids (f : Nat → Ty V) (g : Nat → Eff V) (scheme : Scheme V) : Scheme V :=
-  ⟨scheme.arity, scheme.effects, scheme.body.substRigids f g⟩
+def Scheme.substRigids (f : Nat → Ty V) (g : Nat → Eff V) (h : Nat → Mode V)
+    (scheme : Scheme V) : Scheme V :=
+  ⟨scheme.arity, scheme.effects, scheme.modes, scheme.body.substRigids f g h⟩
 
 /-- A scheme at rigid depth `k`: rigid levels below `k`, bound indices below
 the binder counts. -/
 abbrev Scheme.WF (k : Nat) (scheme : Scheme V) : Prop :=
-  scheme.body.Scoped k scheme.arity scheme.effects
+  scheme.body.Scoped k scheme.arity scheme.effects scheme.modes
 
 /-- `ty` is an instance of `scheme` by arguments well-formed at depth `k`. -/
 def Scheme.Instance (k : Nat) (scheme : Scheme V) (ty : Ty V) : Prop :=
-  ∃ (args : List (Ty V)) (effects : List (Eff V)),
+  ∃ (args : List (Ty V)) (effects : List (Eff V)) (modes : List (Mode V)),
     args.length = scheme.arity ∧ effects.length = scheme.effects ∧
+    modes.length = scheme.modes ∧
     (∀ arg ∈ args, arg.WF k) ∧ (∀ effect ∈ effects, effect.WF k) ∧
-    scheme.inst args effects = ty
+    (∀ mode ∈ modes, mode.WF k) ∧
+    scheme.inst args effects modes = ty
 
 /-- A typing context: entry `i` is the scheme of term variable `var i`, so the
 innermost binder comes first. -/
@@ -409,11 +515,12 @@ def Ctx.WF (k : Nat) (ctx : Ctx V) : Prop := ∀ scheme ∈ ctx, scheme.WF k
 
 /-! ## Templates -/
 
-/-- Some assignment of types and effects to the holes completes the template
-to `ty`. Holes with the same name get the same type (or effect). -/
+/-- Some assignment of types, effects and modes to the holes completes the
+template to `ty`. Holes with the same name get the same type (or effect, or
+mode). -/
 def Template.Matches (template : Template) (ty : SemTy) : Prop :=
-  ∃ (holes : String → SemTy) (effectHoles : String → SemEff),
-    template.bind holes effectHoles = ty
+  ∃ (holes : String → SemTy) (effectHoles : String → SemEff) (modeHoles : String → SemMode),
+    template.bind holes effectHoles modeHoles = ty
 
 /-- An optional annotation; `none` matches every type. -/
 def Template.MatchesOpt : Option Template → SemTy → Prop
@@ -529,7 +636,7 @@ and these constructors (numbered from 0 in declaration order;
 
 So `Cons 3 Nil : List Int` is
 `.app (.app (.ctor ⟨1, 1⟩) (.lit (.int 3))) (.ctor ⟨1, 0⟩)` (each `.app`
-with the notes `false none`, see `Expr.app`), and
+with the notes `false .pure`, see `Expr.app`), and
 `match xs with | Nil => a | Cons h t => b` is
 `.match xs [(⟨⟨1, 0⟩, 0⟩, a), (⟨⟨1, 1⟩, 2⟩, b)]` (see `Pattern`).
 
@@ -619,26 +726,53 @@ inductive Versioned where
   deriving DecidableEq, Repr
 
 /-- A polymorphic let's annotation `forall (arity type binders) (effects
-effect binders). body`. Unlike a `Scheme`, the body names its binders by
-rigid level: at depth `k` the type binders are `rigid k, ...,
-rigid (k + arity - 1)` and the effect binders the levels after them. -/
+effect binders) (modes mode binders). body`. Unlike a `Scheme`, the body
+names its binders by rigid level: at depth `k` the type binders are
+`rigid k, ..., rigid (k + arity - 1)`, the effect binders the levels after
+them, and the mode binders the levels after those. -/
 structure PolyAnn (A : Type) where
   arity : Nat
   effects : Nat
+  modes : Nat
   body : A
   deriving DecidableEq, Repr
 
 /-- Map the body, keeping the binder counts. -/
-def PolyAnn.map (f : A → B) (ann : PolyAnn A) : PolyAnn B := ⟨ann.arity, ann.effects, f ann.body⟩
+def PolyAnn.map (f : A → B) (ann : PolyAnn A) : PolyAnn B :=
+  ⟨ann.arity, ann.effects, ann.modes, f ann.body⟩
+
+/-- Which db a call reads through: a note that typing writes on every
+application (see `Expr.app`). `E` is the type of expressions. -/
+inductive Via (E : Type) where
+  /-- The call reads nothing. A source program has this note everywhere;
+  typing writes the others. -/
+  | pure
+  /-- The call reads, and the current function body has no db of that version
+  of its own: whoever calls the function supplies one. The read is then part
+  of the function's effect. When the function is called, this note is
+  replaced by the note of that call (`Expr.answer`). -/
+  | caller
+  /-- The call reads through `db`: the innermost db variable of the version it
+  reads that is bound in the current function body, or, during evaluation,
+  the db that variable stood for. `Affine` checks that `db` has not been
+  consumed when the call happens. -/
+  | db (db : E)
+  deriving DecidableEq, Repr
+
+/-- Map the db. -/
+def Via.map (f : E → F) : Via E → Via F
+  | .pure => .pure
+  | .caller => .caller
+  | .db expr => .db (f expr)
 
 /-- Expressions, parametric in the annotation type `A`:
 * `Source := Expr Template` — what the programmer wrote;
 * `Elab := Expr SemTy` — the same program with every implicit type filled in
   (every annotation is `some`) and the notes on applications written;
-* `RuntimeExpr := Expr Empty` — after erasure (every annotation is `none`).
+* `ErasedExpr := Expr Empty` — after erasure (every annotation is `none`).
 
 `Expr` is a nested inductive (a match holds a `List` of branches, an
-application an `Option` db), so every recursive function on it comes with a
+application a `Via`), so every recursive function on it comes with a
 companion on branch lists, defined in the same `mutual` block. -/
 inductive Expr (A : Type) where
   /-- A literal: `()`, an integer or a character. -/
@@ -652,23 +786,25 @@ inductive Expr (A : Type) where
   /-- A term variable, by de Bruijn index: `var 0` is the innermost binder. -/
   | var (index : Nat)
   /-- `fun x => body`, with `param` the optional type annotation on `x`, and
-  `mode` how the function takes `x` (`own` written `x : !T`). In `body`, `x`
-  is `var 0`. -/
-  | lambda (param : Option A) (mode : Mode) (body : Expr A)
+  `mode` how the function takes `x`. In `body`, `x` is `var 0`.
+
+  In a source program, `mode` is what was written: `own` for `x : !T`, and
+  `borrow` when nothing was written. Nothing written means the function does
+  not own `x`: it borrows it, or, inside a function whose signature has a
+  mode variable `m`, it takes `x` at `m` (`TypingWith.lambda`). The
+  elaboration records which. -/
+  | lambda (param : Option A) (mode : SemMode) (body : Expr A)
   /-- Application `function argument`, with two notes that typing writes for
   `Affine`, which reads them off the elaborated program instead of
-  recomputing types (a source program has `false` and `none`):
-  * `lent`: the argument is only lent to the function, not given: it is a
-    db variable, and the function borrows it (mode `borrow`). The argument
-    is then a variable, or, during evaluation, the db it stood for.
-  * `via`: the call reads (its function's effect is a version), and
-    `some db` is the db it reads through, the innermost db variable of that
-    version bound in the current function body; `Affine` checks that `db`
-    has not been consumed when the call happens. `none` if the call reads
-    nothing, or reads through a db from outside the current function body
-    (then the read is an effect of the function, see `TypingWith`). The db
-    is a variable, or, during evaluation, the db it stood for. -/
-  | app (function argument : Expr A) (lent : Bool) (via : Option (Expr A))
+  recomputing types (a source program has `.own` and `.pure`):
+  * `passing`: how the argument is passed. `own`: given to the function
+    (also for every argument that is not affine). `borrow`: only lent: it is
+    a db variable, the function borrows it, and it stays usable after the
+    call. `rigid m`: the function takes it at the mode variable `m`, so it is
+    lent or given as `m` turns out to be. A lent or `rigid` argument is a
+    variable, or, during evaluation, the db it stood for.
+  * `via`: which db the call reads through, if it reads (see `Via`). -/
+  | app (function argument : Expr A) (passing : SemMode) (via : Via (Expr A))
   /-- `let x = rhs in body` (not recursive: `x` is `var 0` in `body` only).
   `none`: a monomorphic let. `some ann`: a let with an explicit scheme; its
   right-hand side is one rigid depth level per binder deeper. -/
@@ -687,11 +823,11 @@ inductive Expr (A : Type) where
   deriving Repr
 
 /-- A plain application, without notes: what source programs write. -/
-abbrev Expr.call (function argument : Expr A) : Expr A := .app function argument false none
+abbrev Expr.call (function argument : Expr A) : Expr A := .app function argument .own .pure
 
 /-- Structural induction on `Expr`, with a hypothesis for an application's
 `via` db and for every branch body of a `match` (the generated `Expr.rec`
-has separate motives for the nested `Option` and `List`). It is the default
+has separate motives for the nested `Via` and `List`). It is the default
 eliminator, so a plain `induction expr` uses it; `@[elab_as_elim]` lets it
 be applied directly as a term. -/
 @[elab_as_elim, induction_eliminator]
@@ -701,8 +837,8 @@ theorem Expr.induction {A : Type} {motive : Expr A → Prop}
     (ctor : ∀ ref, motive (.ctor ref))
     (var : ∀ index, motive (.var index))
     (lambda : ∀ param mode body, motive body → motive (.lambda param mode body))
-    (app : ∀ function argument lent via, motive function → motive argument →
-      (∀ db, via = some db → motive db) → motive (.app function argument lent via))
+    (app : ∀ function argument passing via, motive function → motive argument →
+      (∀ db, via = .db db → motive db) → motive (.app function argument passing via))
     (letIn : ∀ ann rhs body, motive rhs → motive body → motive (.letIn ann rhs body))
     (fix : ∀ self body, motive body → motive (.fix self body))
     («match» : ∀ scrutinee branches, motive scrutinee →
@@ -710,10 +846,11 @@ theorem Expr.induction {A : Type} {motive : Expr A → Prop}
     (versioned : ∀ value, motive (.versioned value))
     (expr : Expr A) : motive expr :=
   Expr.rec (motive_1 := motive)
-    (motive_2 := fun via => ∀ db, via = some db → motive db)
+    (motive_2 := fun via => ∀ db, via = .db db → motive db)
     (motive_3 := fun branches => ∀ branch ∈ branches, motive branch.2)
     (motive_4 := fun branch => motive branch.2)
     lit primOp ctor var lambda app letIn fix «match» versioned
+    (fun _ h => nomatch h)
     (fun _ h => nomatch h)
     (fun db hdb _ h => by cases h; exact hdb)
     (fun _ mem => nomatch mem)
@@ -728,8 +865,9 @@ theorem Expr.induction {A : Type} {motive : Expr A → Prop}
 abbrev Source := Expr Template
 /-- Elaborated programs: every annotation present and complete. -/
 abbrev Elab := Expr SemTy
-/-- Erased programs, what evaluation runs: no annotations at all. -/
-abbrev RuntimeExpr := Expr Empty
+/-- Erased programs: no annotations at all. (Evaluation runs elaborated
+programs, and ignores their annotations: see `Eval.Step`.) -/
+abbrev ErasedExpr := Expr Empty
 
 mutual
 /-- Decidable equality (`deriving` does not handle nested inductives). -/
@@ -752,7 +890,7 @@ def Expr.decEq [DecidableEq A] : (x y : Expr A) → Decidable (x = y)
       else isFalse (by intro e; cases e; exact hp rfl)
   | .app f a l v, .app f' a' l' v' =>
       if hl : l = l' then
-        match Expr.decEq f f', Expr.decEq a a', Expr.decEqOpt v v' with
+        match Expr.decEq f f', Expr.decEq a a', Expr.decEqVia v v' with
         | isTrue hf, isTrue ha, isTrue hv => isTrue (hf ▸ ha ▸ hl ▸ hv ▸ rfl)
         | isFalse hf, _, _ => isFalse (by intro e; cases e; exact hf rfl)
         | _, isFalse ha, _ => isFalse (by intro e; cases e; exact ha rfl)
@@ -804,14 +942,15 @@ def Expr.decEq [DecidableEq A] : (x y : Expr A) → Decidable (x = y)
   | .versioned .., .letIn .. | .versioned .., .fix .. | .versioned .., .match .. =>
       isFalse (by intro e; cases e)
 
-/-- Decidable equality of optional `via` dbs. -/
-def Expr.decEqOpt [DecidableEq A] : (x y : Option (Expr A)) → Decidable (x = y)
-  | none, none => isTrue rfl
-  | some d, some d' =>
+/-- Decidable equality of `via` notes. -/
+def Expr.decEqVia [DecidableEq A] : (x y : Via (Expr A)) → Decidable (x = y)
+  | .pure, .pure | .caller, .caller => isTrue rfl
+  | .db d, .db d' =>
       match Expr.decEq d d' with
       | isTrue hd => isTrue (hd ▸ rfl)
       | isFalse hd => isFalse (by intro e; cases e; exact hd rfl)
-  | none, some _ | some _, none => isFalse (by intro e; cases e)
+  | .pure, .caller | .pure, .db _ | .caller, .pure | .caller, .db _ | .db _, .pure
+  | .db _, .caller => isFalse (by intro e; cases e)
 
 /-- Decidable equality of branch lists. -/
 def Expr.decEqBranches [DecidableEq A] :
@@ -837,10 +976,12 @@ def Expr.mapAnn (f : A → B) : Expr A → Expr B
   | .ctor ref => .ctor ref
   | .var index => .var index
   | .lambda param mode body => .lambda (param.map f) mode (body.mapAnn f)
-  | .app function argument lent none =>
-      .app (function.mapAnn f) (argument.mapAnn f) lent none
-  | .app function argument lent (some db) =>
-      .app (function.mapAnn f) (argument.mapAnn f) lent (some (db.mapAnn f))
+  | .app function argument passing .pure =>
+      .app (function.mapAnn f) (argument.mapAnn f) passing .pure
+  | .app function argument passing .caller =>
+      .app (function.mapAnn f) (argument.mapAnn f) passing .caller
+  | .app function argument passing (.db db) =>
+      .app (function.mapAnn f) (argument.mapAnn f) passing (.db (db.mapAnn f))
   | .letIn ann rhs body => .letIn (ann.map (PolyAnn.map f)) (rhs.mapAnn f) (body.mapAnn f)
   | .fix self body => .fix (self.map f) (body.mapAnn f)
   | .match scrutinee branches => .match (scrutinee.mapAnn f) (Expr.mapAnnBranches f branches)
@@ -862,15 +1003,17 @@ def Expr.traverseAnn (f : A → Option B) : Expr A → Option (Expr B)
   | .lambda none mode body => do some (.lambda none mode (← body.traverseAnn f))
   | .lambda (some param) mode body => do
       some (.lambda (some (← f param)) mode (← body.traverseAnn f))
-  | .app function argument lent none => do
-      some (.app (← function.traverseAnn f) (← argument.traverseAnn f) lent none)
-  | .app function argument lent (some db) => do
-      some (.app (← function.traverseAnn f) (← argument.traverseAnn f) lent
-        (some (← db.traverseAnn f)))
+  | .app function argument passing .pure => do
+      some (.app (← function.traverseAnn f) (← argument.traverseAnn f) passing .pure)
+  | .app function argument passing .caller => do
+      some (.app (← function.traverseAnn f) (← argument.traverseAnn f) passing .caller)
+  | .app function argument passing (.db db) => do
+      some (.app (← function.traverseAnn f) (← argument.traverseAnn f) passing
+        (.db (← db.traverseAnn f)))
   | .letIn none rhs body => do
       some (.letIn none (← rhs.traverseAnn f) (← body.traverseAnn f))
   | .letIn (some ann) rhs body => do
-      some (.letIn (some ⟨ann.arity, ann.effects, ← f ann.body⟩) (← rhs.traverseAnn f)
+      some (.letIn (some ⟨ann.arity, ann.effects, ann.modes, ← f ann.body⟩) (← rhs.traverseAnn f)
         (← body.traverseAnn f))
   | .fix none body => do some (.fix none (← body.traverseAnn f))
   | .fix (some self) body => do some (.fix (some (← f self)) (← body.traverseAnn f))
@@ -892,8 +1035,9 @@ def Expr.anns : Expr A → List A
   | .lit _ | .primOp _ | .ctor _ | .var _ | .versioned _ => []
   | .lambda none _ body => body.anns
   | .lambda (some param) _ body => param :: body.anns
-  | .app function argument _ none => function.anns ++ argument.anns
-  | .app function argument _ (some db) => function.anns ++ argument.anns ++ db.anns
+  | .app function argument _ .pure | .app function argument _ .caller =>
+      function.anns ++ argument.anns
+  | .app function argument _ (.db db) => function.anns ++ argument.anns ++ db.anns
   | .letIn none rhs body => rhs.anns ++ body.anns
   | .letIn (some ann) rhs body => ann.body :: (rhs.anns ++ body.anns)
   | .fix none body => body.anns
@@ -908,24 +1052,25 @@ end
 
 mutual
 /-- Forget every annotation. A source program and its elaboration erase to the
-same runtime expression, up to the notes on applications, which erasure
+same expression, up to the notes on applications, which erasure
 keeps. -/
-def Expr.erase : Expr A → RuntimeExpr
+def Expr.erase : Expr A → ErasedExpr
   | .lit literal => .lit literal
   | .primOp op => .primOp op
   | .ctor ref => .ctor ref
   | .var index => .var index
   | .lambda _ mode body => .lambda none mode body.erase
-  | .app function argument lent none => .app function.erase argument.erase lent none
-  | .app function argument lent (some db) =>
-      .app function.erase argument.erase lent (some db.erase)
+  | .app function argument passing .pure => .app function.erase argument.erase passing .pure
+  | .app function argument passing .caller => .app function.erase argument.erase passing .caller
+  | .app function argument passing (.db db) =>
+      .app function.erase argument.erase passing (.db db.erase)
   | .letIn _ rhs body => .letIn none rhs.erase body.erase
   | .fix _ body => .fix none body.erase
   | .match scrutinee branches => .match scrutinee.erase (Expr.eraseBranches branches)
   | .versioned value => .versioned value
 
 /-- `Expr.erase` on every branch body. -/
-def Expr.eraseBranches : List (Pattern × Expr A) → List (Pattern × RuntimeExpr)
+def Expr.eraseBranches : List (Pattern × Expr A) → List (Pattern × ErasedExpr)
   | [] => []
   | (pattern, body) :: rest => (pattern, body.erase) :: Expr.eraseBranches rest
 end
@@ -938,11 +1083,13 @@ def Expr.shift (cutoff amount : Nat) : Expr A → Expr A
   | .ctor ref => .ctor ref
   | .var index => .var (if cutoff ≤ index then index + amount else index)
   | .lambda param mode body => .lambda param mode (body.shift (cutoff + 1) amount)
-  | .app function argument lent none =>
-      .app (function.shift cutoff amount) (argument.shift cutoff amount) lent none
-  | .app function argument lent (some db) =>
-      .app (function.shift cutoff amount) (argument.shift cutoff amount) lent
-        (some (db.shift cutoff amount))
+  | .app function argument passing .pure =>
+      .app (function.shift cutoff amount) (argument.shift cutoff amount) passing .pure
+  | .app function argument passing .caller =>
+      .app (function.shift cutoff amount) (argument.shift cutoff amount) passing .caller
+  | .app function argument passing (.db db) =>
+      .app (function.shift cutoff amount) (argument.shift cutoff amount) passing
+        (.db (db.shift cutoff amount))
   | .letIn ann rhs body => .letIn ann (rhs.shift cutoff amount) (body.shift (cutoff + 1) amount)
   | .fix self body => .fix self (body.shift (cutoff + 1) amount)
   | .match scrutinee branches =>
@@ -971,11 +1118,13 @@ def Expr.substAt : Expr A → Nat → Expr A → Expr A
       else .var (index - 1)
   | .lambda param mode body, depth, value =>
       .lambda param mode (body.substAt (depth + 1) value)
-  | .app function argument lent none, depth, value =>
-      .app (function.substAt depth value) (argument.substAt depth value) lent none
-  | .app function argument lent (some db), depth, value =>
-      .app (function.substAt depth value) (argument.substAt depth value) lent
-        (some (db.substAt depth value))
+  | .app function argument passing .pure, depth, value =>
+      .app (function.substAt depth value) (argument.substAt depth value) passing .pure
+  | .app function argument passing .caller, depth, value =>
+      .app (function.substAt depth value) (argument.substAt depth value) passing .caller
+  | .app function argument passing (.db db), depth, value =>
+      .app (function.substAt depth value) (argument.substAt depth value) passing
+        (.db (db.substAt depth value))
   | .letIn ann rhs body, depth, value =>
       .letIn ann (rhs.substAt depth value) (body.substAt (depth + 1) value)
   | .fix self body, depth, value => .fix self (body.substAt (depth + 1) value)
@@ -1011,8 +1160,8 @@ def Expr.spine : Expr A → Expr A × List (Expr A)
       (headArgs.1, headArgs.2 ++ [argument])
   | expr => (expr, [])
 
-/-- Apply `head` to `args` in order, without notes: `head a b c`. Inverse of
-`Expr.spine` on note-free spines. -/
+/-- Apply `head` to `args` in order, as source programs do (`Expr.call`):
+`head a b c`. Inverse of `Expr.spine` on such spines. -/
 def Expr.apps (head : Expr A) (args : List (Expr A)) : Expr A :=
   args.foldl .call head
 

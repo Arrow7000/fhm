@@ -874,7 +874,7 @@ def lowerChain : Nat → Scope → Span → Bool → List (Binding × Expr) → 
           else lambdas
         let rest' ← lowerChain fuel (scope.bind name letId) block topLevel rest body
         -- An error at the let itself concerns its signature: name its binders.
-        pure (.letIn (template.map (⟨binders.length, 0, ·⟩)) rhs'.1 rest'.1,
+        pure (.letIn (template.map (⟨binders.length, 0, 0, ·⟩)) rhs'.1 rest'.1,
           inner.origin binding.span [rhs'.2, rest'.2] { binder := some (letId, .rhs) })
     | .pattern pattern => do
         let free := rhs.freeVars
@@ -899,7 +899,7 @@ def lowerChain : Nat → Scope → Span → Bool → List (Binding × Expr) → 
         let vars := pattern.vars.length
         modify fun state => { state with names := state.names.mapIdx fun index info =>
           if named ≤ index ∧ index < named + vars then { info with binding := true } else info }
-        pure (.letIn (template.map (⟨binders.length, 0, ·⟩)) rhs'.1 tree.1,
+        pure (.letIn (template.map (⟨binders.length, 0, 0, ·⟩)) rhs'.1 tree.1,
           inner.origin binding.span [rhs'.2, tree.2] { binder := some (id, .rhs) })
 end
 
