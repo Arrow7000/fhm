@@ -317,6 +317,51 @@ def Eff.vars : Eff V → List V
 end
 
 mutual
+/-- The type metavariables (or holes) of a type, in order, with repetition. -/
+def Ty.typeVars : Ty V → List V
+  | .prim _ | .con _ | .bvar _ | .rigid _ => []
+  | .arrow domain _ effect codomain => domain.typeVars ++ effect.typeVars ++ codomain.typeVars
+  | .app function argument => function.typeVars ++ argument.typeVars
+  | .var v => [v]
+
+/-- The type metavariables of an effect (in the version it reads). -/
+def Eff.typeVars : Eff V → List V
+  | .pure | .bvar _ | .rigid _ | .var _ => []
+  | .reads version => version.typeVars
+end
+
+mutual
+/-- The effect metavariables (or holes) of a type, in order, with
+repetition. -/
+def Ty.effectVars : Ty V → List V
+  | .prim _ | .con _ | .bvar _ | .rigid _ | .var _ => []
+  | .arrow domain _ effect codomain =>
+      domain.effectVars ++ effect.effectVars ++ codomain.effectVars
+  | .app function argument => function.effectVars ++ argument.effectVars
+
+/-- The effect metavariables of an effect. -/
+def Eff.effectVars : Eff V → List V
+  | .pure | .bvar _ | .rigid _ => []
+  | .reads version => version.effectVars
+  | .var v => [v]
+end
+
+mutual
+/-- The mode metavariables (or holes) of a type, in order, with
+repetition. -/
+def Ty.modeVars : Ty V → List V
+  | .prim _ | .con _ | .bvar _ | .rigid _ | .var _ => []
+  | .arrow domain mode effect codomain =>
+      domain.modeVars ++ mode.vars ++ effect.modeVars ++ codomain.modeVars
+  | .app function argument => function.modeVars ++ argument.modeVars
+
+/-- The mode metavariables of an effect (in the version it reads). -/
+def Eff.modeVars : Eff V → List V
+  | .pure | .bvar _ | .rigid _ | .var _ => []
+  | .reads version => version.modeVars
+end
+
+mutual
 /-- The number of nodes (a mode counts as one). A termination measure for
 unification. -/
 def Ty.size : Ty V → Nat

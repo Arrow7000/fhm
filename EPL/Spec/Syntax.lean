@@ -47,37 +47,6 @@ def closeRigids (k n m : Nat) (effect : Eff V) : Eff V :=
 end Eff
 
 mutual
-/-- The flexible variables of a type that occur in type positions (including
-the versions named inside effects). -/
-def Ty.typeVars : Ty V → List V
-  | .prim _ | .con _ | .bvar _ | .rigid _ => []
-  | .arrow domain _ effect codomain =>
-      domain.typeVars ++ effect.typeVars ++ codomain.typeVars
-  | .app function argument => function.typeVars ++ argument.typeVars
-  | .var v => [v]
-
-/-- `Ty.typeVars` of an effect. -/
-def Eff.typeVars : Eff V → List V
-  | .pure | .bvar _ | .rigid _ | .var _ => []
-  | .reads version => version.typeVars
-end
-
-mutual
-/-- The flexible variables of a type that occur in effect positions. -/
-def Ty.effectVars : Ty V → List V
-  | .prim _ | .con _ | .bvar _ | .rigid _ | .var _ => []
-  | .arrow domain _ effect codomain =>
-      domain.effectVars ++ effect.effectVars ++ codomain.effectVars
-  | .app function argument => function.effectVars ++ argument.effectVars
-
-/-- `Ty.effectVars` of an effect. -/
-def Eff.effectVars : Eff V → List V
-  | .pure | .bvar _ | .rigid _ => []
-  | .reads version => version.effectVars
-  | .var v => [v]
-end
-
-mutual
 /-- Block scoping: the form of a type obtained by opening a scheme at depth
 `k`. Type rigid levels are below `k + n`; effect rigid levels are below `k`
 or inside the effect block `[k + n, k + n + m)`. No bound variables. -/

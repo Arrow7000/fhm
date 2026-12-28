@@ -76,33 +76,6 @@ def versionParams (sig : Signature) : VersionParams :=
 
 /-! ## Reading a signature off an inferred type -/
 
-mutual
-/-- The type metavariables of `ty`, in order. -/
-def typeVars : InfTy → List Nat
-  | .var id => [id]
-  | .arrow domain _ effect codomain => typeVars domain ++ typeVarsEff effect ++ typeVars codomain
-  | .app function argument => typeVars function ++ typeVars argument
-  | .prim _ | .con _ | .bvar _ | .rigid _ => []
-
-def typeVarsEff : InfEff → List Nat
-  | .reads version => typeVars version
-  | .pure | .bvar _ | .rigid _ | .var _ => []
-end
-
-/-- The effect metavariables of `ty`, in order. -/
-def effectVars : InfTy → List Nat
-  | .arrow domain _ effect codomain =>
-      effectVars domain ++ (match effect with | .var id => [id] | _ => []) ++ effectVars codomain
-  | .app function argument => effectVars function ++ effectVars argument
-  | .prim _ | .con _ | .bvar _ | .rigid _ | .var _ => []
-
-/-- The mode metavariables of `ty`, in order. -/
-def modeVars : InfTy → List Nat
-  | .arrow domain mode _ codomain =>
-      modeVars domain ++ (match mode with | .var id => [id] | _ => []) ++ modeVars codomain
-  | .app function argument => modeVars function ++ modeVars argument
-  | .prim _ | .con _ | .bvar _ | .rigid _ | .var _ => []
-
 /-- The types of a function's parameters. -/
 def parameters : InfTy → List InfTy
   | .arrow domain _ _ codomain => domain :: parameters codomain
@@ -171,12 +144,12 @@ def generalise (sig : Signature) (binders : OpenBinders) (shared : Bool) (ty : I
   let isVersion := (versionLeaves (versionParams sig) false ty).filterMap fun
     | .var id => some id
     | _ => none
-  let versions := ((typeVars ty).filter free.contains).dedup
+  let versions := (ty.typeVars.filter free.contains).dedup
   guard (versions.all isVersion.contains)
   let ofCallbacks := parameters ty
-  let newMode := (ofCallbacks.flatMap modeVars).any free.contains
-  let effects := ((effectVars ty).filter free.contains).dedup
-  let inCallback := ofCallbacks.flatMap effectVars
+  let newMode := (ofCallbacks.flatMap Ty.modeVars).any free.contains
+  let effects := (ty.effectVars.filter free.contains).dedup
+  let inCallback := ofCallbacks.flatMap Ty.effectVars
   let early := (ownEffects ty).dropLast.filterMap fun
     | .var id => some id
     | _ => none
