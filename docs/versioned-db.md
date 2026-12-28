@@ -491,8 +491,8 @@ let's right-hand side, then its body; a match's scrutinee, then one arm):
   level, so runtime depth grows by one per write.
 - `DbStore` (in `EPL/Runtime.lean`): current tag, fresh tag, rows per
   entity (column values; a read re-tags the links it returns).
-  `Step : Store → RuntimeExpr → Store → RuntimeExpr → Prop`; only
-  `persist` changes the store.
+  `Step : Store → Expr → Store → Expr → Prop`, run on the elaborated
+  program; only `persist` changes the store.
   - A `field` read steps only if the entity's tag is current, and
     otherwise is **stuck**. So does `fold`, for its db.
   - Calling a function replaces each `.caller` note in its body (outside
@@ -538,6 +538,23 @@ What this needed in the definitions (2026-12-15):
   lends a db value of version `v` (it was a db from outside the lambda when
   typed) must read `v` (`RuntimeTyping.lambda`). After a write, calling it
   needs a live db of `v`, and there is none.
+
+What stating the theorems exactly needed (2026-12-28):
+
+- **A recursive definition reads only inside functions** (`TypingWith.fix`).
+  `let f = let c = db.P.count in \x -> if x < 1 then c else f (x - 1)`
+  counted again at every recursive call, also after `db` was used up, and `f`'s
+  type `Int -> Int` didn't say that it reads: a stale read that every check
+  accepted. Now it is an error (`readInRecursion`).
+- **Matching is instantiating**: a type argument of a matched value is never
+  affine, so no db can be taken out of a `Maybe (Db v)`.
+- **A stored function's db moves with its version** (`Expr.retag`): a function
+  in a column that lends a db reads the version it was read at.
+- **The store's functions are checked too**: a well-formed store's values are
+  exhaustive and affine, and its links point to rows that exist.
+- **Completeness has an exception**: a program with a least typing is accepted,
+  unless inference finds a read or a signature ambiguous
+  (`InferErrorReason.IsAmbiguity`).
 - **`fix` is never at an affine type.** Unfolding puts a copy of the whole
   `fix` at each use of its binder.
 

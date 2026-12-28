@@ -1,127 +1,102 @@
-import EPL.Runtime
-import EPL.AffineCheck
+import EPL.Least
+import EPL.Programs
 
 /-!
 # EPL: the headline theorems
 
 **Statements only, for now.** Effects, ownership, affinity and the versioned
 store changed every definition the proofs in `EPL.Spec` are about; the
-proofs are being redone, and until they are, every theorem here is `sorry`.
+proofs are being redone, and until they are, most theorems here are `sorry`.
 The axiom guards at the end come back with the proofs.
 
-* `infer_sound`: inference returns an elaboration.
-* `infer_least`, `infer_eq_ok_iff`: inference accepts exactly the programs
-  with a *least* typing, and returns it. Least, not unique: an effect that
-  nothing constrains could be anything, and inference makes it `pure`
-  (effects erase, so any choice runs the same). `Expr.EffectLe` is the order:
-  the same program and types, with some effects lowered to `pure`.
+There are two kinds of program: closed ones (`infer`), and whole programs that
+get a db (`inferProgram`). For each:
+
+* `infer_eq_ok_iff`, `infer_eq_error_iff`: inference accepts exactly the
+  programs that have a least typing (`IsLeastTyping`), and returns it, except
+  that it may report that something is ambiguous (`IsAmbiguity`).
 * `infer_type_safety`: an accepted closed program whose matches are
-  exhaustive and whose use of dbs is `Affine` never gets stuck.
-* `program_no_stale_reads`: the same for a whole program, which gets its db
-  (`inferProgram`) and runs against a well-formed store: it never gets
-  stuck, so in particular it never reads through an entity of a version that
-  is no longer current (that read would be stuck).
-* `evaluate`: infer, check, and run, returning a typed value or a typed term
-  that can still step.
+  exhaustive never gets stuck.
+* `program_no_stale_reads`: the same for a whole program that also uses its db
+  affinely (`Affine`), against any well-formed store (`DbStore.WF`). A read
+  through an entity of a version that is no longer current would be stuck, so
+  it never happens.
+* `evaluate`, `evaluateProgram`: infer, check, and run, returning a typed value
+  or a typed term that can still step.
 -/
 
 namespace EPL
 
-/-! ## Lowering effects -/
-
-mutual
-/-- `left` is `right` with some of its effects lowered to `pure`. -/
-inductive Ty.EffectLe : SemTy → SemTy → Prop
-  | prim : Ty.EffectLe (.prim name) (.prim name)
-  | arrow :
-      Ty.EffectLe domain domain' →
-      Eff.EffectLe effect effect' →
-      Ty.EffectLe codomain codomain' →
-      Ty.EffectLe (.arrow domain mode effect codomain) (.arrow domain' mode effect' codomain')
-  | con : Ty.EffectLe (.con decl) (.con decl)
-  | app :
-      Ty.EffectLe function function' →
-      Ty.EffectLe argument argument' →
-      Ty.EffectLe (.app function argument) (.app function' argument')
-  | bvar : Ty.EffectLe (.bvar index) (.bvar index)
-  | rigid : Ty.EffectLe (.rigid level) (.rigid level)
-
-/-- `pure` is below every effect; any other effect only below itself. -/
-inductive Eff.EffectLe : SemEff → SemEff → Prop
-  | pure : Eff.EffectLe .pure effect
-  | refl : Eff.EffectLe effect effect
-end
-
-/-- `Ty.EffectLe` on optional annotations. -/
-def Ty.EffectLeOpt : Option SemTy → Option SemTy → Prop
-  | none, none => True
-  | some left, some right => left.EffectLe right
-  | _, _ => False
-
-mutual
-/-- `left` is `right` with some effects lowered to `pure`: the same program,
-with the same annotations except for effects, and the same notes, except that
-a call that `left` makes pure may read through a db in `right`. -/
-def Expr.EffectLe : Elab → Elab → Prop
-  | .lit literal, .lit literal' => literal = literal'
-  | .primOp op, .primOp op' => op = op'
-  | .ctor ref, .ctor ref' => ref = ref'
-  | .var index, .var index' => index = index'
-  | .versioned value, .versioned value' => value = value'
-  | .lambda param mode body, .lambda param' mode' body' =>
-      Ty.EffectLeOpt param param' ∧ mode = mode' ∧ Expr.EffectLe body body'
-  | .app function argument lent via, .app function' argument' lent' via' =>
-      Expr.EffectLe function function' ∧ Expr.EffectLe argument argument' ∧ lent = lent' ∧
-        (via = .pure ∨ via = via')
-  | .letIn ann rhs body, .letIn ann' rhs' body' =>
-      (match ann, ann' with
-        | none, none => True
-        | some ann, some ann' =>
-            ann.arity = ann'.arity ∧ ann.effects = ann'.effects ∧ ann.body.EffectLe ann'.body
-        | _, _ => False) ∧
-        Expr.EffectLe rhs rhs' ∧ Expr.EffectLe body body'
-  | .fix self body, .fix self' body' => Ty.EffectLeOpt self self' ∧ Expr.EffectLe body body'
-  | .match scrutinee branches, .match scrutinee' branches' =>
-      Expr.EffectLe scrutinee scrutinee' ∧ Expr.EffectLeBranches branches branches'
-  | _, _ => False
-
-/-- `Expr.EffectLe` on branch lists: the same patterns, bodies related. -/
-def Expr.EffectLeBranches : List (Pattern × Elab) → List (Pattern × Elab) → Prop
-  | [], [] => True
-  | (pattern, body) :: rest, (pattern', body') :: rest' =>
-      pattern = pattern' ∧ Expr.EffectLe body body' ∧ Expr.EffectLeBranches rest rest'
-  | _, _ => False
-end
-
 /-! ## Inference -/
+
+/-- **Soundness and completeness.** `infer` returns `result` exactly if it is
+the program's least typing and inference finds nothing ambiguous. -/
+theorem infer_eq_ok_iff {sig : Signature} {src : Source} {result : InferenceResult} :
+    infer sig src = .ok result ↔
+      IsLeastTyping sig 0 [] src result ∧
+        ∀ error, infer sig src = .error error → ¬ error.reason.IsAmbiguity := by
+  sorry
+
+/-- `infer` rejects exactly the programs that have no least typing, and those
+in which it finds something ambiguous. So any other error, such as a type
+mismatch, is never a false alarm. Which error it reports is not specified. -/
+theorem infer_eq_error_iff {sig : Signature} {src : Source} :
+    (∃ error, infer sig src = .error error) ↔
+      (¬ ∃ result, IsLeastTyping sig 0 [] src result) ∨
+        ∃ error, infer sig src = .error error ∧ error.reason.IsAmbiguity := by
+  constructor
+  · rintro ⟨error, rejected⟩
+    by_cases least : ∃ result, IsLeastTyping sig 0 [] src result
+    · obtain ⟨result, least⟩ := least
+      refine .inr (by_contra fun none => ?_)
+      have accepted := infer_eq_ok_iff.mpr ⟨least, fun error rejected ambiguous =>
+        none ⟨error, rejected, ambiguous⟩⟩
+      rw [rejected] at accepted
+      cases accepted
+    · exact .inl least
+  · rintro (none | ⟨error, rejected, -⟩)
+    · cases run : infer sig src with
+      | error error => exact ⟨error, rfl⟩
+      | ok result => exact (none ⟨result, (infer_eq_ok_iff.mp run).1⟩).elim
+    · exact ⟨error, rejected⟩
 
 /-- An accepted program elaborates, as the whole program (no db, depth 0,
 reading nothing). -/
 theorem infer_sound {sig : Signature} {src : Source} {result : InferenceResult}
     (accepted : infer sig src = .ok result) :
-    Elaborates sig 0 [] 0 .pure src result.elaboration result.ty := by
-  sorry
+    Elaborates sig 0 [] 0 .pure src result.elaboration result.ty :=
+  (infer_eq_ok_iff.mp accepted).1.1
 
 /-- An accepted program's elaboration and type are the least: every typing of
-the program is them, with some effects raised from `pure`. -/
+the program is them, with some effects and modes raised. -/
 theorem infer_least {sig : Signature} {src : Source} {result : InferenceResult}
     (accepted : infer sig src = .ok result)
     (typing : Typing sig 0 [] 0 .pure src elaboration ty) :
-    result.elaboration.EffectLe elaboration ∧ result.ty.EffectLe ty := by
+    result.elaboration.Le elaboration ∧ result.ty.Le ty :=
+  (infer_eq_ok_iff.mp accepted).1.2 elaboration ty typing
+
+/-- An accepted program is typed at the inferred elaboration and type. -/
+theorem infer_typing {sig : Signature} {src : Source} {result : InferenceResult}
+    (accepted : infer sig src = .ok result) :
+    Typing sig 0 [] 0 .pure src result.elaboration result.ty := by
   sorry
 
-/-- **Soundness and completeness.** `infer` accepts exactly the programs that
-elaborate with a least typing, and returns that typing. -/
-theorem infer_eq_ok_iff {sig : Signature} {src : Source} {result : InferenceResult} :
-    infer sig src = .ok result ↔
-      Elaborates sig 0 [] 0 .pure src result.elaboration result.ty ∧
-        ∀ elaboration ty, Typing sig 0 [] 0 .pure src elaboration ty →
-          result.elaboration.EffectLe elaboration ∧ result.ty.EffectLe ty := by
+/-- The inferred type is closed. -/
+theorem infer_ty_wf {sig : Signature} {src : Source} {result : InferenceResult}
+    (accepted : infer sig src = .ok result) : result.ty.WF 0 := by
+  sorry
+
+/-- `infer_eq_ok_iff` for a whole program: `src` with its db the variable 0, at
+version `rigid 0` (`programCtx`). -/
+theorem inferProgram_eq_ok_iff {sig : Signature} {src : Source} {result : InferenceResult} :
+    inferProgram sig src = .ok result ↔
+      IsLeastTyping sig 1 programCtx src result ∧
+        ∀ error, inferProgram sig src = .error error → ¬ error.reason.IsAmbiguity := by
   sorry
 
 /-! ## Checks -/
 
-/-- The affinity check decides the relation. -/
+/-- The affinity check accepts only what the relation allows. -/
 theorem checkAffine_sound {sig : Signature} {usages after : List Usage} {expr : Elab}
     (checked : checkAffine sig usages expr = .ok after) : Affine sig usages expr after := by
   sorry
@@ -133,51 +108,38 @@ theorem Expr.exhaustive_iff' {sig : Signature} {expr : Expr A} :
 
 /-! ## Accepted programs run safely -/
 
-/-- Where an accepted program starts: its elaboration, with an empty store. -/
-def InferenceResult.start (result : InferenceResult) : DbStore SemTy × Elab :=
-  (.empty, result.elaboration)
+/-- An accepted program's elaboration is typed as a running program. -/
+theorem infer_runtimeTyping {sig : Signature} {src : Source} {result : InferenceResult}
+    (accepted : infer sig src = .ok result) :
+    RuntimeTyping sig 0 [] 0 .pure result.elaboration result.ty := by
+  sorry
 
-/-- Every term an accepted program reaches is typed at its type, at some
-depth (each `persist` adds a version, so the depth grows). -/
+/-- Every term an accepted program reaches has its type. -/
 theorem infer_steps_typed {sig : Signature} {src : Source} {result : InferenceResult}
     (accepted : infer sig src = .ok result)
     (steps : Eval.Steps result.start (store, expr)) :
-    ∃ k, RuntimeTyping sig k [] 0 .pure expr result.ty := by
+    RuntimeTyping sig 0 [] 0 .pure expr result.ty := by
   sorry
 
-/-- **Type safety, and no stale reads.** An accepted program whose matches are
-exhaustive and whose use of dbs is affine never gets stuck. A read through an
-entity of a version that is not current would be stuck (`Eval.Step.field`),
-so every read sees current data. -/
+/-- **Type safety.** An accepted program whose matches are exhaustive never
+gets stuck. (It has no db, so it need not be `Affine`.) -/
 theorem infer_type_safety {sig : Signature} {src : Source} {result : InferenceResult}
     (accepted : infer sig src = .ok result) (exhaustive : Exhaustive sig src)
-    (affine : Affine sig [] result.elaboration after)
     (steps : Eval.Steps result.start (store, expr)) :
     Eval.Value expr ∨ ∃ store' next, Eval.Step store expr store' next := by
   sorry
 
 /-! ## Whole programs: no stale reads -/
 
-/-- A well-formed store for `sig`: every entity type's rows have its columns,
-each a value of the column's type at whatever version it is read
-(`Expr.retag`), and the rows of data types are empty. -/
-def DbStore.WF (sig : Signature) (store : DbStore SemTy) : Prop :=
-  ∀ (entity : DeclId) (rows : List (List Elab)), store.rows[entity]? = some rows →
-    rows = [] ∨
-      ∃ decl, sig.entity? entity = some decl ∧
-        ∀ row ∈ rows, row.length = decl.columns.length ∧
-          ∀ (index : Nat) (value : Elab) (column : SemTy),
-            row[index]? = some value → decl.columns[index]? = some column →
-              Eval.Value value ∧
-                ∀ k tag, tag < k →
-                  RuntimeTyping sig k [] 0 .pure (value.retag tag)
-                    (column.instantiate [.rigid tag] [] [])
-
-/-- Where a whole program starts: its elaboration, with its db the
-db at the store's current version. -/
-def InferenceResult.startProgram (result : InferenceResult) (store : DbStore SemTy) :
-    DbStore SemTy × Elab :=
-  (store, result.elaboration.subst1 (.versioned (.db store.current)))
+/-- Every term a whole program reaches has its type, at some depth: each
+`persist` adds a version, so the depth grows. -/
+theorem program_steps_typed {sig : Signature} {src : Source} {result : InferenceResult}
+    {store₀ store : DbStore SemTy} {expr : Elab}
+    (hasDb : sig.HasDb) (accepted : inferProgram sig src = .ok result)
+    (storeWF : store₀.WF sig) (initial : store₀.current = 0 ∧ store₀.fresh = 1)
+    (steps : Eval.Steps (result.startProgram store₀) (store, expr)) :
+    ∃ k, RuntimeTyping sig k [] 0 .pure expr result.ty := by
+  sorry
 
 /-- **No stale reads.** A whole program that is accepted, exhaustive and
 affine (its db owned), run against a well-formed store at version 0, never
@@ -186,12 +148,19 @@ stuck (`Eval.Step.field`), as would a query or a write through an old db; so
 every read sees current data. -/
 theorem program_no_stale_reads {sig : Signature} {src : Source} {result : InferenceResult}
     {store₀ store : DbStore SemTy} {expr : Elab} {after : List Usage}
-    (accepted : inferProgram sig src = .ok result) (exhaustive : Exhaustive sig src)
+    (hasDb : sig.HasDb) (accepted : inferProgram sig src = .ok result)
+    (exhaustive : Exhaustive sig src)
     (affine : Affine sig [.affine (.owned false)] result.elaboration after)
     (storeWF : store₀.WF sig) (initial : store₀.current = 0 ∧ store₀.fresh = 1)
     (steps : Eval.Steps (result.startProgram store₀) (store, expr)) :
     Eval.Value expr ∨ ∃ store' next, Eval.Step store expr store' next := by
   sorry
+
+/-- The empty store is well formed, so the two theorems above apply to a
+program that starts with no rows. -/
+theorem DbStore.wf_empty {sig : Signature} : (DbStore.empty : DbStore SemTy).WF sig := by
+  intro entity rows found
+  simp [DbStore.empty] at found
 
 /-! ## The evaluator -/
 
@@ -231,6 +200,10 @@ def Eval.Outcome.value? : Eval.Outcome sig start ty → Option Elab
   | .value _ result .. => some result
   | .running .. => none
 
+/-- The database when evaluation stopped. -/
+def Eval.Outcome.store : Eval.Outcome sig start ty → DbStore SemTy
+  | .value store .. | .running store .. => store
+
 /-- Why `evaluate` did not run a program. -/
 inductive EvalError where
   /-- Inference rejected the program. -/
@@ -239,7 +212,32 @@ inductive EvalError where
   | notExhaustive
   /-- The program is accepted, but uses a db where it is not live. -/
   | notAffine (error : AffineError)
+  /-- A whole program, but its signature does not declare `Db`, `AnyDb` and
+  `Draft` (`Signature.HasDb`). -/
+  | noDb
   deriving DecidableEq, Repr
+
+/-- Run `start` for at most `fuel` steps, given that whatever it reaches is
+typed and not stuck. -/
+def Eval.outcome {sig : Signature} (fuel : Nat) (start : DbStore SemTy × Elab) (ty : SemTy)
+    (typed : ∀ store expr, Eval.Steps start (store, expr) →
+      ∃ k, RuntimeTyping sig k [] 0 .pure expr ty)
+    (safe : ∀ store expr, Eval.Steps start (store, expr) →
+      Eval.Value expr ∨ ∃ store' next, Eval.Step store expr store' next) :
+    Eval.Outcome sig start ty :=
+  let final := Eval.run fuel start.1 start.2
+  have steps := Eval.run_steps' fuel start.1 start.2
+  match stepped : Eval.step? final.1 final.2 with
+  | some next =>
+      .running final.1 final.2 next steps (typed _ _ steps) (Eval.step?_sound' stepped)
+  | none =>
+      .value final.1 final.2 steps
+        (by
+          rcases safe _ _ steps with value | ⟨store', next, step⟩
+          · exact value
+          · rw [Eval.step?_complete' step] at stepped
+            exact Option.noConfusion stepped)
+        (typed _ _ steps)
 
 /-- Infer `src`, check that its matches are exhaustive and its use of dbs is
 affine, then run its elaboration for at most `fuel` steps. Programs that pass
@@ -250,25 +248,34 @@ def evaluate (sig : Signature) (src : Source) (fuel : Nat) :
   | .error error => .error (.rejected error)
   | .ok result =>
       if exhaustive : src.exhaustive sig = true then
-        match checked : checkAffine sig [] result.elaboration with
+        match checkAffine sig [] result.elaboration with
         | .error error => .error (.notAffine error)
         | .ok _ =>
-            let final := Eval.run fuel result.start.1 result.start.2
-            have steps := Eval.run_steps' fuel result.start.1 result.start.2
-            .ok ⟨result,
-              match stepped : Eval.step? final.1 final.2 with
-              | some next =>
-                  .running final.1 final.2 next steps (infer_steps_typed accepted steps)
-                    (Eval.step?_sound' stepped)
-              | none =>
-                  .value final.1 final.2 steps
-                    (by
-                      rcases infer_type_safety accepted (Expr.exhaustive_iff'.mp exhaustive)
-                        (checkAffine_sound checked) steps with value | ⟨store', next, step⟩
-                      · exact value
-                      · rw [Eval.step?_complete' step] at stepped
-                        exact Option.noConfusion stepped)
-                    (infer_steps_typed accepted steps)⟩
+            .ok ⟨result, Eval.outcome fuel result.start result.ty
+              (fun _ _ steps => ⟨0, infer_steps_typed accepted steps⟩)
+              (fun _ _ steps =>
+                infer_type_safety accepted (Expr.exhaustive_iff'.mp exhaustive) steps)⟩
       else .error .notExhaustive
+
+/-- `evaluate` for a whole program, which gets its db, starting with no rows. -/
+def evaluateProgram (sig : Signature) (src : Source) (fuel : Nat) :
+    Except EvalError
+      ((result : InferenceResult) × Eval.Outcome sig (result.startProgram .empty) result.ty) :=
+  if hasDb : sig.HasDb then
+    match accepted : inferProgram sig src with
+    | .error error => .error (.rejected error)
+    | .ok result =>
+        if exhaustive : src.exhaustive sig = true then
+          match checked : checkAffine sig [.affine (.owned false)] result.elaboration with
+          | .error error => .error (.notAffine error)
+          | .ok _ =>
+              .ok ⟨result, Eval.outcome fuel (result.startProgram .empty) result.ty
+                (fun _ _ steps =>
+                  program_steps_typed hasDb accepted DbStore.wf_empty ⟨rfl, rfl⟩ steps)
+                (fun _ _ steps => program_no_stale_reads hasDb accepted
+                  (Expr.exhaustive_iff'.mp exhaustive) (checkAffine_sound checked)
+                  DbStore.wf_empty ⟨rfl, rfl⟩ steps)⟩
+        else .error .notExhaustive
+  else .error .noDb
 
 end EPL

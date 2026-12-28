@@ -56,6 +56,8 @@ roots = [
   "EPL.Infer",
   "EPL.AffineCheck",
   "EPL.Show",
+  "EPL.Least",
+  "EPL.Programs",
   "EPL.Spec.Syntax",
   "EPL.Spec.Eval",
   "EPL.Spec.Exhaustive",

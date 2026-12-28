@@ -42,9 +42,12 @@ inductive Error where
   an entity type with that column. -/
   | noColumn (globals : Globals) (span : Span) (tyVars : List (String × Nat)) (ty : InfTy)
       (column : String)
-  /-- Evaluation stopped at a term that is not a value. The theorem that an
-  accepted program with a db never does (`program_no_stale_reads`) is not
-  proved yet, so this is checked. Not expected to happen. -/
+  /-- The lowered signature of a program with a db does not declare `Db`. Not
+  expected to happen. -/
+  | noDb
+  /-- Evaluation stopped at a term that is not a value. The theorem that this
+  never happens to a program with a db (`program_no_stale_reads`) is not proved
+  yet, so it is checked. Not expected to happen. -/
   | stuck
   deriving Repr
 
@@ -278,25 +281,23 @@ structure RunResult where
   /-- The database when evaluation stopped. -/
   store : DbStore SemTy
 
-/-- Check a program and run it for at most `fuel` steps. One without a db runs
-in the core's `evaluate`, which proves the result; one with a db starts with
-an empty store. -/
+/-- Check a program and run it for at most `fuel` steps, in the core's
+`evaluate`, or `evaluateProgram` for one with a db, which starts with no rows.
+Both prove what they return: a value, or a term that can still step. -/
 def run (source : String) (fuel : Nat := 100000) : Except Error RunResult := do
-  let (lowering, result, _) ← checkWithTypes source
+  let (lowering, _) ← checkWithTypes source
+  let located : EvalError → Error
+    | .rejected error => lowering.inferError error
+    | .notExhaustive => lowering.notExhaustive
+    | .notAffine error => lowering.affineError error
+    | .noDb => .noDb
   if lowering.hasDb then
-    unless lowering.term.exhaustive lowering.sig do throw .notExhaustiveUnlocated
-    let start := result.startProgram .empty
-    let (store, final) := Eval.run fuel start.1 start.2
-    let value := if Eval.isValue final then some final else none
-    if value.isNone && (Eval.step? store final).isNone then throw .stuck
-    pure { lowering, value, ty := result.ty, store }
+    let ⟨result, outcome⟩ ← (evaluateProgram lowering.sig lowering.term fuel).mapError located
+    if outcome.value?.any (!Eval.isValue ·) then throw .stuck
+    pure { lowering, value := outcome.value?, ty := result.ty, store := outcome.store }
   else
-    match evaluate lowering.sig lowering.term fuel with
-    | .error (.rejected error) => throw (lowering.inferError error)
-    | .error .notExhaustive => throw lowering.notExhaustive
-    | .error (.notAffine error) => throw (lowering.affineError error)
-    | .ok ⟨result, outcome⟩ =>
-        pure { lowering, value := outcome.value?, ty := result.ty, store := .empty }
+    let ⟨result, outcome⟩ ← (evaluate lowering.sig lowering.term fuel).mapError located
+    pure { lowering, value := outcome.value?, ty := result.ty, store := outcome.store }
 
 /-! ## Printing -/
 
@@ -896,7 +897,7 @@ def Error.span : Error → Option Span
   | .misplacedDoc span => some span
   | .notAffine span _ => some span
   | .noColumn _ span .. => some span
-  | .stuck => none
+  | .noDb | .stuck => none
 
 def _root_.EPL.AffineErrorReason.describe : AffineErrorReason → String
   | .consumedTwice => "this db has already been used up (given to a function that takes it)"
@@ -945,6 +946,7 @@ def Error.message : Error → String
   | .misplacedDoc _ => "a doc comment must come before a `let`, a `type`, an `entity`, a constructor or a column"
   | .noColumn globals _ tyVars ty column =>
       s!"a `{showInfTy globals tyVars ty}` has no column `{column}`"
+  | .noDb => "the program has a db, but its signature does not declare `Db`: this is a bug in EPL"
   | .stuck => "evaluation got stuck: this is a bug in EPL"
   | .notAffine _ reason => reason.describe
 
