@@ -127,7 +127,7 @@ structure InferPost (sig : Signature) (k : Nat) (ctx : Ctx Nat) (locals : Nat) (
   tySorted : result.ty.WellSorted result.store
   annsAllocated : ∀ ann ∈ result.elaboration.anns, ann.Allocated result.store
   annsSorted : ∀ ann ∈ result.elaboration.anns, ann.WellSorted result.store
-  callsInStore : ∀ call ∈ result.pending.calls, call.InStore result.store
+  callsInStore : ∀ call ∈ result.pending.calls, call.InStore sig result.store
   callsSettled : ∀ call ∈ result.pending.calls, call.Settled sig result.store
   typesInStore : ∀ pending ∈ result.pending.types, ∀ ty ∈ pending.types,
     ty.Allocated result.store ∧ ty.WellSorted result.store
