@@ -846,9 +846,9 @@ inductive Exhaustive {A : Type} (sig : Signature) : Expr A → Prop
 
   | lambda : Exhaustive sig body → Exhaustive sig (.lambda param mode body)
 
+  /-- The notes don't count: evaluation never looks at them. -/
   | app : Exhaustive sig function → Exhaustive sig argument →
-      (∀ db, via = .db db → Exhaustive sig db) →
-      Exhaustive sig (.app function argument lent via)
+      Exhaustive sig (.app function argument passing via)
 
   | letIn : Exhaustive sig rhs → Exhaustive sig body → Exhaustive sig (.letIn ann rhs body)
 
@@ -877,10 +877,7 @@ mutual
 def Expr.exhaustive (sig : Signature) : Expr A → Bool
   | .lit _ | .primOp _ | .ctor _ | .var _ | .versioned _ => true
   | .lambda _ _ body | .fix _ body => body.exhaustive sig
-  | .app function argument _ .pure | .app function argument _ .caller =>
-      function.exhaustive sig && argument.exhaustive sig
-  | .app function argument _ (.db db) =>
-      function.exhaustive sig && argument.exhaustive sig && db.exhaustive sig
+  | .app function argument _ _ => function.exhaustive sig && argument.exhaustive sig
   | .letIn _ rhs body => rhs.exhaustive sig && body.exhaustive sig
   | .match scrutinee branches =>
       scrutinee.exhaustive sig && Expr.exhaustiveBranches sig branches &&

@@ -240,7 +240,7 @@ theorem Elaborates.typing (elaborates : Elaborates sig k ctx locals eff src elab
 theorem Exhaustive.of_typing {src : Source} {elaboration : Elab}
     (typing : TypingWith sig Det k ctx locals eff src elaboration ty)
     (exhaustive : Exhaustive sig src) : Exhaustive sig elaboration :=
-  exhaustive.of_sameShape typing.sameShape typing.notesAreVars
+  exhaustive.of_sameShape typing.sameShape
 
 /-! ## From checking to owning -/
 

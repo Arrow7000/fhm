@@ -71,27 +71,14 @@ theorem Expr.exhaustive_iff {sig : Signature} {expr : Expr A} :
       simp only [Expr.exhaustive]
       exact ⟨fun bodyExhaustive => .lambda (ih.mp bodyExhaustive),
         fun exhaustive => by cases exhaustive with | lambda bodyExhaustive => exact ih.mpr bodyExhaustive⟩
-  | app function argument passing via functionIh argumentIh viaIh =>
-      cases via with
-      | db db =>
-          simp only [Expr.exhaustive, Bool.and_eq_true]
-          exact ⟨fun ⟨⟨functionExhaustive, argumentExhaustive⟩, dbExhaustive⟩ =>
-              .app (functionIh.mp functionExhaustive) (argumentIh.mp argumentExhaustive)
-                (by intro db' h; cases h; exact viaIh db rfl |>.mp dbExhaustive),
-            fun exhaustive => by
-              cases exhaustive with
-              | app functionExhaustive argumentExhaustive viaExhaustive =>
-                  exact ⟨⟨functionIh.mpr functionExhaustive, argumentIh.mpr argumentExhaustive⟩,
-                    (viaIh db rfl).mpr (viaExhaustive db rfl)⟩⟩
-      | _ =>
-          simp only [Expr.exhaustive, Bool.and_eq_true]
-          exact ⟨fun ⟨functionExhaustive, argumentExhaustive⟩ =>
-              .app (functionIh.mp functionExhaustive) (argumentIh.mp argumentExhaustive)
-                (by intro db h; cases h),
-            fun exhaustive => by
-              cases exhaustive with
-              | app functionExhaustive argumentExhaustive _ =>
-                  exact ⟨functionIh.mpr functionExhaustive, argumentIh.mpr argumentExhaustive⟩⟩
+  | app function argument passing via functionIh argumentIh _ =>
+      simp only [Expr.exhaustive, Bool.and_eq_true]
+      exact ⟨fun ⟨functionExhaustive, argumentExhaustive⟩ =>
+          .app (functionIh.mp functionExhaustive) (argumentIh.mp argumentExhaustive),
+        fun exhaustive => by
+          cases exhaustive with
+          | app functionExhaustive argumentExhaustive =>
+              exact ⟨functionIh.mpr functionExhaustive, argumentIh.mpr argumentExhaustive⟩⟩
   | letIn ann rhs body rhsIh bodyIh =>
       simp only [Expr.exhaustive, Bool.and_eq_true]
       exact ⟨fun ⟨rhsExhaustive, bodyExhaustive⟩ =>
@@ -134,15 +121,8 @@ theorem Exhaustive.erase {sig : Signature} {expr : Expr A} (exhaustive : Exhaust
   | ctor => exact .ctor
   | var => exact .var
   | lambda _ ih => exact .lambda ih
-  | app functionExh argumentExh viaExh functionIh argumentIh viaIh =>
-      rename_i function argument via passing
-      cases via with
-      | db db =>
-          simp only [Expr.erase]
-          exact .app functionIh argumentIh (by intro db' h; cases h; exact viaIh db rfl)
-      | _ =>
-          simp only [Expr.erase]
-          exact .app functionIh argumentIh (by intro db h; cases h)
+  | @app _ _ passing via _ _ functionIh argumentIh =>
+      cases via <;> (simp only [Expr.erase]; exact .app functionIh argumentIh)
   | letIn _ _ rhsIh bodyIh => exact .letIn rhsIh bodyIh
   | fix _ ih => exact .fix ih
   | «match» _ branchesExhaustive covers scrutineeIh branchIhs =>
@@ -167,20 +147,12 @@ theorem Exhaustive.of_erase {sig : Signature} {expr : Expr A}
       simp only [Expr.erase] at exhaustive
       cases exhaustive with
       | lambda bodyExhaustive => exact .lambda (ih bodyExhaustive)
-  | app function argument passing via functionIh argumentIh viaIh =>
-      cases via with
-      | db db =>
-          simp only [Expr.erase] at exhaustive
-          cases exhaustive with
-          | app functionExhaustive argumentExhaustive viaExhaustive =>
-              exact .app (functionIh functionExhaustive) (argumentIh argumentExhaustive)
-                (by intro db' h; cases h; exact viaIh db rfl (viaExhaustive _ rfl))
-      | _ =>
-          simp only [Expr.erase] at exhaustive
-          cases exhaustive with
-          | app functionExhaustive argumentExhaustive _ =>
-              exact .app (functionIh functionExhaustive) (argumentIh argumentExhaustive)
-                (by intro db h; cases h)
+  | app function argument passing via functionIh argumentIh _ =>
+      cases via <;>
+        (simp only [Expr.erase] at exhaustive
+         cases exhaustive with
+         | app functionExhaustive argumentExhaustive =>
+             exact .app (functionIh functionExhaustive) (argumentIh argumentExhaustive))
   | letIn _ _ _ rhsIh bodyIh =>
       simp only [Expr.erase] at exhaustive
       cases exhaustive with
@@ -286,11 +258,10 @@ private theorem Expr.notesAreVars_of_mem {branches : List (Pattern × Expr A)}
       · exact vars.1
       · exact ih vars.2 next nextMem
 
-/-- Exhaustiveness only depends on the shape, given that the dbs in the other
-expression's notes are variables. -/
+/-- Exhaustiveness only depends on the shape. -/
 theorem Exhaustive.of_sameShape {sig : Signature} {expr : Expr A} {expr' : Expr B}
-    (same : expr.sameShape expr') (exhaustive : Exhaustive sig expr)
-    (viaClosed : expr'.NotesAreVars) : Exhaustive sig expr' := by
+    (same : expr.sameShape expr') (exhaustive : Exhaustive sig expr) :
+    Exhaustive sig expr' := by
   induction exhaustive generalizing expr' with
   | lit => cases expr' <;> simp [Expr.sameShape] at same; exact .lit
   | primOp => cases expr' <;> simp [Expr.sameShape] at same; exact .primOp
@@ -299,37 +270,23 @@ theorem Exhaustive.of_sameShape {sig : Signature} {expr : Expr A} {expr' : Expr 
   | versioned => cases expr' <;> simp [Expr.sameShape] at same; exact .versioned
   | lambda _ ih =>
       cases expr' <;> simp only [Expr.sameShape] at same
-      simp only [Expr.NotesAreVars] at viaClosed
-      exact .lambda (ih same viaClosed)
-  | app _ _ _ functionIh argumentIh _ =>
+      exact .lambda (ih same)
+  | app _ _ functionIh argumentIh =>
       cases expr' <;> simp only [Expr.sameShape] at same
-      rename_i function' argument' passing' via'
-      cases via' with
-      | db db =>
-          simp only [Expr.NotesAreVars] at viaClosed
-          obtain ⟨functionVars, argumentVars, index, rfl⟩ := viaClosed
-          exact .app (functionIh same.1 functionVars) (argumentIh same.2 argumentVars)
-            (by intro db' h; cases h; exact .var)
-      | _ =>
-          simp only [Expr.NotesAreVars] at viaClosed
-          exact .app (functionIh same.1 viaClosed.1) (argumentIh same.2 viaClosed.2)
-            (by intro db h; cases h)
+      exact .app (functionIh same.1) (argumentIh same.2)
   | letIn _ _ rhsIh bodyIh =>
       cases expr' <;> simp only [Expr.sameShape] at same
-      simp only [Expr.NotesAreVars] at viaClosed
-      exact .letIn (rhsIh same.1 viaClosed.1) (bodyIh same.2 viaClosed.2)
+      exact .letIn (rhsIh same.1) (bodyIh same.2)
   | fix _ ih =>
       cases expr' <;> simp only [Expr.sameShape] at same
-      simp only [Expr.NotesAreVars] at viaClosed
-      exact .fix (ih same viaClosed)
+      exact .fix (ih same)
   | «match» _ _ covers scrutineeIh branchIhs =>
       cases expr' <;> simp only [Expr.sameShape] at same
-      simp only [Expr.NotesAreVars] at viaClosed
       obtain ⟨patterns, bodies⟩ := Expr.sameShapeBranches_spec same.2
-      refine .match (scrutineeIh same.1 viaClosed.1) ?_ ?_
+      refine .match (scrutineeIh same.1) ?_ ?_
       · intro branch' branchMem
         obtain ⟨branch, mem, sameBody⟩ := bodies branch' branchMem
-        exact branchIhs branch mem sameBody (Expr.notesAreVars_of_mem viaClosed.2 _ branchMem)
+        exact branchIhs branch mem sameBody
       · have ctors := congrArg (List.map Pattern.ctor) patterns
         simp only [List.map_map, Function.comp_def] at ctors
         rwa [← ctors]
@@ -343,16 +300,8 @@ theorem Exhaustive.shift {sig : Signature} {expr : Expr A} (exhaustive : Exhaust
   | ctor => exact .ctor
   | var => exact .var
   | lambda _ ih => exact .lambda (ih (cutoff + 1))
-  | app functionExh argumentExh viaExh functionIh argumentIh viaIh =>
-      rename_i function argument via passing
-      cases via with
-      | db db =>
-          simp only [Expr.shift]
-          exact .app (functionIh cutoff) (argumentIh cutoff)
-            (by intro db' h; cases h; exact viaIh db rfl cutoff)
-      | _ =>
-          simp only [Expr.shift]
-          exact .app (functionIh cutoff) (argumentIh cutoff) (by intro db h; cases h)
+  | @app _ _ passing via _ _ functionIh argumentIh =>
+      cases via <;> (simp only [Expr.shift]; exact .app (functionIh cutoff) (argumentIh cutoff))
   | letIn _ _ rhsIh bodyIh => exact .letIn (rhsIh cutoff) (bodyIh (cutoff + 1))
   | fix _ ih => exact .fix (ih (cutoff + 1))
   | «match» _ branchesExhaustive covers scrutineeIh branchIhs =>
@@ -379,16 +328,8 @@ theorem Exhaustive.substAt {sig : Signature} {expr value : Expr A}
       · exact valueExhaustive.shift 0 depth
       · exact .var
   | lambda _ ih => exact .lambda (ih (depth + 1))
-  | app functionExh argumentExh viaExh functionIh argumentIh viaIh =>
-      rename_i function argument via passing
-      cases via with
-      | db db =>
-          simp only [Expr.substAt]
-          exact .app (functionIh depth) (argumentIh depth)
-            (by intro db' h; cases h; exact viaIh db rfl depth)
-      | _ =>
-          simp only [Expr.substAt]
-          exact .app (functionIh depth) (argumentIh depth) (by intro db h; cases h)
+  | @app _ _ passing via _ _ functionIh argumentIh =>
+      cases via <;> (simp only [Expr.substAt]; exact .app (functionIh depth) (argumentIh depth))
   | letIn _ _ rhsIh bodyIh => exact .letIn (rhsIh depth) (bodyIh (depth + 1))
   | fix _ ih => exact .fix (ih (depth + 1))
   | «match» _ branchesExhaustive covers scrutineeIh branchIhs =>
@@ -422,7 +363,7 @@ private theorem Exhaustive.spine {sig : Signature} {expr : Expr A} (exhaustive :
   | versioned => exact ⟨.versioned, by simp [Expr.spine]⟩
   | lambda bodyExhaustive ih =>
       exact ⟨.lambda bodyExhaustive, by simp [Expr.spine]⟩
-  | app functionExhaustive argumentExhaustive _ functionIh argumentIh _ =>
+  | app functionExhaustive argumentExhaustive functionIh argumentIh =>
       simp only [Expr.spine]
       refine ⟨functionIh.1, ?_⟩
       intro field fieldMem
@@ -449,10 +390,9 @@ private theorem Exhaustive.eval {sig : Signature} {op : PrimOp} {left right : Pr
     | subst result; exact .lit
     | subst result; exact .ctor
 
-/-! ## The `via` db and retagging
+/-! ## Retagging
 
-An application's `via` db is part of the expression, so exhaustiveness covers
-it. `Expr.retag` only changes the version tags of entity and db values, which
+`Expr.retag` only changes the version tags of entity and db values, which
 exhaustiveness does not see. -/
 
 /-- `Expr.retag` on a branch list, as a map. -/
@@ -475,16 +415,8 @@ private theorem Expr.retag_exhaustive {sig : Signature} {expr : Expr A}
   | ctor => simp only [Expr.retag]; exact .ctor
   | var => simp only [Expr.retag]; exact .var
   | lambda _ ih => simp only [Expr.retag]; exact .lambda (ih tag)
-  | app functionExh argumentExh viaExh functionIh argumentIh viaIh =>
-      rename_i function argument via passing
-      cases via with
-      | db db =>
-          simp only [Expr.retag]
-          exact .app (functionIh tag) (argumentIh tag)
-            (by intro db' h; cases h; exact viaIh db rfl tag)
-      | _ =>
-          simp only [Expr.retag]
-          exact .app (functionIh tag) (argumentIh tag) (by intro db h; cases h)
+  | @app _ _ passing via _ _ functionIh argumentIh =>
+      cases via <;> (simp only [Expr.retag]; exact .app (functionIh tag) (argumentIh tag))
   | letIn _ _ rhsIh bodyIh =>
       simp only [Expr.retag]
       exact .letIn (rhsIh tag) (bodyIh tag)
@@ -521,8 +453,7 @@ private theorem Exhaustive.foldRows {sig : Signature} {entity : DeclId} {tag : V
   | zero => simpa [Eval.foldRows] using initExhaustive
   | succ n ih =>
       rw [foldRows_succ]
-      exact .app (.app functionExhaustive .versioned (by intro db h; cases h)) ih
-        (by intro db h; cases h)
+      exact .app (.app functionExhaustive .versioned) ih
 
 /-- Every value held by the store is exhaustive. A field read returns one. -/
 def DbStore.Exhaustive (sig : Signature) (store : DbStore A) : Prop :=
@@ -545,7 +476,7 @@ theorem Exhaustive.step {sig : Signature} {store store' : DbStore A} {expr next 
   | beta value =>
       intro stored exhaustive
       cases exhaustive with
-      | app lambdaExhaustive argumentExhaustive _ =>
+      | app lambdaExhaustive argumentExhaustive =>
           cases lambdaExhaustive with
           | lambda bodyExhaustive =>
               simpa only [Expr.subst1] using
@@ -553,47 +484,47 @@ theorem Exhaustive.step {sig : Signature} {store store' : DbStore A} {expr next 
   | appFunction step ih =>
       intro stored exhaustive
       cases exhaustive with
-      | app functionExhaustive argumentExhaustive viaExhaustive =>
-          exact .app (ih stored functionExhaustive) argumentExhaustive viaExhaustive
+      | app functionExhaustive argumentExhaustive =>
+          exact .app (ih stored functionExhaustive) argumentExhaustive
   | appArgument value step ih =>
       intro stored exhaustive
       cases exhaustive with
-      | app functionExhaustive argumentExhaustive viaExhaustive =>
-          exact .app functionExhaustive (ih stored argumentExhaustive) viaExhaustive
+      | app functionExhaustive argumentExhaustive =>
+          exact .app functionExhaustive (ih stored argumentExhaustive)
   | primOp eval =>
       intro stored exhaustive
       cases exhaustive with
-      | app outerExhaustive _ _ =>
+      | app outerExhaustive _ =>
           cases outerExhaustive with
-          | app operatorExhaustive _ _ =>
+          | app operatorExhaustive _ =>
               cases operatorExhaustive with
               | primOp => exact Exhaustive.eval eval
   | field htag hcolumn =>
       intro stored exhaustive
       cases exhaustive with
-      | app operatorExhaustive argumentExhaustive _ =>
+      | app operatorExhaustive argumentExhaustive =>
           cases operatorExhaustive with
           | primOp =>
               exact Expr.retag_exhaustive (stored _ _ _ _ hcolumn) _
   | id =>
       intro stored exhaustive
       cases exhaustive with
-      | app operatorExhaustive argumentExhaustive _ =>
+      | app operatorExhaustive argumentExhaustive =>
           cases operatorExhaustive with
           | primOp => exact .lit
   | fold htag hinit hfunction =>
       intro stored exhaustive
       cases exhaustive with
-      | app outerExhaustive functionExhaustive _ =>
+      | app outerExhaustive functionExhaustive =>
           cases outerExhaustive with
-          | app middleExhaustive initExhaustive _ =>
+          | app middleExhaustive initExhaustive =>
               cases middleExhaustive with
-              | app operatorExhaustive _ _ =>
+              | app operatorExhaustive _ =>
                   cases operatorExhaustive with
                   | primOp => exact Exhaustive.foldRows functionExhaustive initExhaustive
   | persist htag hvalue hpersist =>
       intro stored exhaustive
-      exact .app .ctor .versioned (by intro db h; cases h)
+      exact .app .ctor .versioned
   | matchScrutinee step ih =>
       intro stored exhaustive
       cases exhaustive with
@@ -849,7 +780,7 @@ private theorem DbStore.exhaustive_applyDraft {sig : Signature} {store : DbStore
     simp only [Option.some.injEq] at hfound
     subst hfound
     cases hexhaustive with
-    | app _ valueExhaustive _ =>
+    | app _ valueExhaustive =>
         exact DbStore.exhaustive_set hstored valueExhaustive
   · intro st entity column entity' row tag passing via value passing₁ via₁ hcond hstored hexhaustive
       result hfound
@@ -859,9 +790,9 @@ private theorem DbStore.exhaustive_applyDraft {sig : Signature} {store : DbStore
   · intro st first passing via second passing₁ via₁ ihFirst ihSecond hstored hexhaustive result hfound
     simp only [DbStore.applyDraft] at hfound
     cases hexhaustive with
-    | app innerExhaustive secondExhaustive _ =>
+    | app innerExhaustive secondExhaustive =>
         cases innerExhaustive with
-        | app _ firstExhaustive _ =>
+        | app _ firstExhaustive =>
             cases hfirst : st.applyDraft first with
             | none => simp [hfirst] at hfound
             | some middle =>
@@ -912,11 +843,11 @@ theorem DbStore.exhaustive_step {sig : Signature} {store store' : DbStore A}
   | appFunction step ih =>
       intro stored exhaustive
       cases exhaustive with
-      | app functionExhaustive _ _ => exact ih stored functionExhaustive
+      | app functionExhaustive _ => exact ih stored functionExhaustive
   | appArgument value step ih =>
       intro stored exhaustive
       cases exhaustive with
-      | app _ argumentExhaustive _ => exact ih stored argumentExhaustive
+      | app _ argumentExhaustive => exact ih stored argumentExhaustive
   | primOp eval =>
       intro stored exhaustive
       exact stored
@@ -932,9 +863,9 @@ theorem DbStore.exhaustive_step {sig : Signature} {store store' : DbStore A}
   | persist htag hvalue hpersist =>
       intro stored exhaustive
       cases exhaustive with
-      | app outerExhaustive _ _ =>
+      | app outerExhaustive _ =>
           cases outerExhaustive with
-          | app _ draftExhaustive _ =>
+          | app _ draftExhaustive =>
               exact DbStore.exhaustive_persist stored draftExhaustive hpersist
   | matchScrutinee step ih =>
       intro stored exhaustive
