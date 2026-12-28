@@ -94,7 +94,7 @@ open EPL.Surface
   "1 : Int"
 -- Affine any box.
 #guard runToString
-  "entity Person { name : List Char, age : Int }\ntype Res a = MkRes AnyDb a\nlet add !db = MkRes (persist (Person { name = \"x\", age = 1 }) db) 5\nlet MkRes (MkAnyDb d) n = add db0\n(d.Person.count, n)" ==
+  "entity Person { name : List Char, age : Int }\ntype Res a = MkRes a AnyDb\nlet add !db = MkRes 5 (persist (Person { name = \"x\", age = 1 }) db)\nlet MkRes n (MkAnyDb d) = add db0\n(d.Person.count, n)" ==
   "(1, 5) : (Int, Int)"
 -- Two versions annotated.
 #guard runToString
@@ -159,6 +159,20 @@ open EPL.Surface
 #guard runToString
   "entity Person { name : List Char, age : Int }\nlet d = Person { name = \"Ann\", age = 40 }\nlet a = persist d db0\nlet b = persist d db0\n1" ==
   "4:19: this db has already been used up (given to a function that takes it)"
+
+/-! ## A db field comes last
+
+Otherwise `let f = MkRes (persist p db0)` would be a function that holds a db,
+and `f 1` and `f 2` would both hold it. -/
+
+#guard runToString
+  "entity P { n : Int }\ntype Res a = MkRes AnyDb a\n1" ==
+  "2:20: this field holds a db, so it must be the last field of `MkRes`: otherwise `MkRes` with \
+    only this field would be a function that holds a db, and functions may be called twice"
+-- One used through two names is used twice.
+#guard runToString
+  "entity P { n : Int }\ntype Res a = MkRes a AnyDb\nlet r = MkRes 1 (persist (P { n = 1 }) db0)\nlet MkRes _ (MkAnyDb a) = r\nlet MkRes _ (MkAnyDb b) = r\nb.P.count" ==
+  "5:27: this db has already been used up (given to a function that takes it)"
 
 /-! ## Recursive definitions read only inside functions
 
@@ -268,6 +282,11 @@ def twice (defs before after : String) : String :=
 #guard runToString
   "entity P { f : Int -> Int }\n1" ==
   "1:16: column `f` cannot hold a function"
+-- A function inside a data type, however deep.
+#guard runToString
+  "type Box = MkBox (Int -> Int)\ntype L a = N | C a (L a)\nentity P { ok : L Int, f : L Box }\n1" ==
+  "3:28: column `f` cannot be stored: values of its type can hold a function, a draft or a \
+    value of a hidden type"
 -- Unknown col.
 #guard runToString
   "entity Person { name : List Char, age : Int }\n\\p -> p.foo" ==

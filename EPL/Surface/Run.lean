@@ -792,6 +792,12 @@ def LowerErrorReason.describe : LowerErrorReason → String
   | .reservedColumn => "every row has an `id` already, which cannot be declared or changed"
   | .affineColumn column => s!"column `{column}` cannot hold a db"
   | .functionColumn column => s!"column `{column}` cannot hold a function"
+  | .unstorableColumn column =>
+      s!"column `{column}` cannot be stored: values of its type can hold a function, a draft or a \
+        value of a hidden type"
+  | .dbFieldNotLast ctor =>
+      s!"this field holds a db, so it must be the last field of `{ctor}`: otherwise `{ctor}` with \
+        only this field would be a function that holds a db, and functions may be called twice"
   | .unknownQuery name =>
       s!"unknown query `{name}`: there are `fold`, `all`, `count`, `filter` and `map`"
   | .holeInDeclaration => "data declarations cannot have type holes"

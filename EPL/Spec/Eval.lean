@@ -453,7 +453,7 @@ private theorem reduceMatch_eq_some {scrutinee : Expr A}
 /-- Contracting an application of two values is a step. -/
 private theorem reduceApp_sound {store store' : DbStore A} {via : Via (Expr A)}
     {passing : SemMode} {f a next : Expr A}
-    (found : reduceApp store via f a = some (store', next))
+    (found : reduceApp store f a = some (store', next))
     (hf : Value f) (ha : Value a) : Step store (.app f a passing via) store' next := by
   simp only [reduceApp] at found
   split at found

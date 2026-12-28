@@ -495,10 +495,7 @@ let's right-hand side, then its body; a match's scrutinee, then one arm):
   program; only `persist` changes the store.
   - A `field` read steps only if the entity's tag is current, and
     otherwise is **stuck**. So does `fold`, for its db.
-  - Calling a function replaces each `.caller` note in its body (outside
-    nested lambdas) with the call's own note (`Expr.answer`): the reads that
-    the body left to its caller now go through the caller's db, as a Koka
-    handler answers the operations of the code it runs.
+  - The notes on applications don't matter here: they are for checking.
   - A draft builder applied to values is a value (the draft); `persist`
     with the current db applies it, moves `current` to a fresh tag and
     returns `MkAnyDb (db fresh)`.
@@ -513,31 +510,30 @@ let's right-hand side, then its body; a match's scrutinee, then one arm):
 (`inferProgram`, its db `var 0 : !Db v0`) that is accepted, exhaustive and
 `Affine`, run against a well-formed store at version 0, never gets stuck.
 
-1. **Start.** Elaborates → `RuntimeTyping` of the elaboration, and
-   substituting the db value `db 0` for `var 0` keeps it typed.
-2. **Preservation.** Each step keeps the term typed, at a depth that grows by
-   one per `persist` (the fresh version is a new rigid level). New cases:
-   `fold`, `persist`, field reads (the store is well formed), and beta
-   answering the body's reads (`Expr.answer`).
-3. **Progress**, which needs one invariant beyond typing, **runtime
-   affinity**: `Affine` extended to db *values*. The db at the current
-   version may be consumed once, and lent or read through only before that;
-   a db at an old version occurs only inside closures, and only lent. With
-   it, every read, query or write that is about to happen goes through the
-   current db: a read `p.age` at the top of the term has effect `v`, the
-   program body reads nothing, so the call is noted `via db`, and runtime
-   affinity makes that db the current one.
+One invariant carries it, `Owned` (`EPL/Spec/Owned.lean`): the typing of a
+running program together with what it holds. It threads two things through the
+program in evaluation order: how each variable may still be used (`Usage`, as
+in `Affine`), and whether the current db has been used up (`DbState`).
 
-What this needed in the definitions (2026-12-15):
+1. **Start.** Elaborates and `Affine` → `Owned`, and putting the db value for
+   `var 0` keeps it.
+2. **Preservation.** Each step keeps the term `Owned`, at a depth that grows by
+   one per `persist` (the fresh version is a new rigid level).
+3. **Progress.** A read that is about to happen needs a live db of its
+   version, and only the current one can be live. So the entity read is at the
+   current version, and the read isn't stuck.
 
-- **Evaluation runs the elaborated program** (`Eval.Step` over any
-  `Expr A`, ignoring annotations). Runtime affinity has to know which binders
-  are affine, which only the annotations say; `RuntimeTyping` requires that
-  they say it correctly.
-- **A closure holding an old db cannot be called.** A lambda whose body
-  lends a db value of version `v` (it was a db from outside the lambda when
-  typed) must read `v` (`RuntimeTyping.lambda`). After a write, calling it
-  needs a live db of `v`, and there is none.
+What makes this work:
+
+- **A closure holding an old db cannot be called.** A function that lends a db
+  from outside it reads that db's version, so its type says so. Calling it
+  needs a live db of that version; after a write there is none.
+- **Actual modes, not recorded ones.** In `apply f db = f db`, whether `db` is
+  used up depends on `f`. `Owned` reads that off the type `f` has in this
+  call, while `Affine` (which checks `apply` once, for every use) treats it
+  as both.
+- **Unfinished operators do nothing.** `fold db` waits for its other arguments,
+  so it may outlive `db` as long as it is not finished.
 
 What stating the theorems exactly needed (2026-12-28):
 
@@ -550,8 +546,11 @@ What stating the theorems exactly needed (2026-12-28):
   affine, so no db can be taken out of a `Maybe (Db v)`.
 - **A stored function's db moves with its version** (`Expr.retag`): a function
   in a column that lends a db reads the version it was read at.
-- **The store's functions are checked too**: a well-formed store's values are
-  exhaustive and affine, and its links point to rows that exist.
+- **A db field comes last** in its constructor. With `type Res a = MkRes AnyDb
+  a`, `let f = MkRes (persist d db0)` was a function that held a db, and `f 1`
+  and `f 2` both got it.
+- **A program starts from plain data**: a well-formed store's values hold no
+  functions, and its links point to rows that exist (`DbStore.WF`).
 - **Completeness has an exception**: a program with a least typing is accepted,
   unless inference finds a read or a signature ambiguous
   (`InferErrorReason.IsAmbiguity`).

@@ -1,6 +1,5 @@
 import EPL.Infer
 import EPL.Runtime
-import EPL.AffineCheck
 
 /-!
 # Programs as they start
@@ -27,21 +26,23 @@ def Expr.entityRowsBranches : List (Pattern × Expr A) → List (DeclId × RowId
   | (_, body) :: rest => body.entityRows ++ Expr.entityRowsBranches rest
 end
 
-/-- `value` can be stored in a column of type `column` (its version `bvar 0`):
+/-- Plain data: literals, entities, and constructors applied to data. No
+functions, dbs or drafts. -/
+inductive Expr.IsData : Expr A → Prop
+  | lit : IsData (.lit literal)
+  | entity : IsData (.versioned (.entity entity row tag))
+  | ctor : IsData (.ctor ref)
+  | app : IsData function → IsData argument → IsData (.app function argument passing via)
 
-* it is a value, with exhaustive matches and affine use of dbs in the
-  functions it holds, and it holds no db;
-* its links are to rows that exist;
-* it has the column's type at whatever version it is read
-  (`Expr.retag`). -/
+/-- `value` can be stored in a column of type `column` (its version `bvar 0`)
+when a program starts: it is plain data, its links are to rows that exist, and
+it has the column's type at whatever version it is read (`Expr.retag`). -/
 structure DbStore.ColumnValue (sig : Signature) (store : DbStore SemTy) (column : SemTy)
     (value : Elab) : Prop where
-  isValue : Eval.Value value
-  exhaustive : Exhaustive sig value
-  affine : Affine sig [] value []
+  isData : value.IsData
   links : ∀ entity row, (entity, row) ∈ value.entityRows → row < store.count entity
   typed : ∀ k tag, tag < k →
-    RuntimeTyping sig k [] 0 .pure (value.retag tag) (column.instantiate [.rigid tag] [] [])
+    RuntimeTyping sig k [] .pure (value.retag tag) (column.instantiate [.rigid tag] [] [])
 
 /-- A well-formed store for `sig`: rows only of entity types that `sig`
 declares, each with a value for each of its columns

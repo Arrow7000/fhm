@@ -794,13 +794,11 @@ inductive Via (E : Type) where
   | pure
   /-- The call reads, and the current function body has no db of that version
   of its own: whoever calls the function supplies one. The read is then part
-  of the function's effect. When the function is called, this note is
-  replaced by the note of that call (`Expr.answer`). -/
+  of the function's effect. -/
   | caller
   /-- The call reads through `db`: the innermost db variable of the version it
-  reads that is bound in the current function body, or, during evaluation,
-  the db that variable stood for. `Affine` checks that `db` has not been
-  consumed when the call happens. -/
+  reads that is bound in the current function body. `Affine` checks that `db`
+  has not been consumed when the call happens. -/
   | db (db : E)
   deriving DecidableEq, Repr
 

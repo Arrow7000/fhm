@@ -110,56 +110,6 @@ def Expr.retagBranches (tag : VersionTag) :
   | (pattern, body) :: rest => (pattern, body.retag tag) :: Expr.retagBranches tag rest
 end
 
-/-- The note, moved under `amount` more binders. -/
-def Via.shift (amount : Nat) : Via (Expr A) → Via (Expr A)
-  | .pure => .pure
-  | .caller => .caller
-  | .db expr => .db (expr.shift 0 amount)
-
-mutual
-/-- `Expr.answer via body`: the body of a function that is being called, where
-the call itself has the note `via`. Every read that the body leaves to its
-caller (a call noted `Via.caller`) gets the call's own note:
-
-* if the call reads through a db, so do those reads;
-* if the call leaves its read to *its* caller, so do they;
-* if the call is pure, they turned out to read nothing (the function's effect
-  was a variable that this use made `pure`).
-
-Other notes stay as they are, and so do the bodies of nested lambdas: their
-calls run later, and whoever calls the lambda answers them. -/
-def Expr.answer : Via (Expr A) → Expr A → Expr A
-  | via, .app function argument lent .caller =>
-      .app (function.answer via) (argument.answer via) lent via
-  | via, .app function argument lent .pure =>
-      .app (function.answer via) (argument.answer via) lent .pure
-  | via, .app function argument lent (.db db) =>
-      .app (function.answer via) (argument.answer via) lent (.db db)
-  | via, .letIn ann rhs body => .letIn ann (rhs.answer via) (body.answer (via.shift 1))
-  | via, .fix self body => .fix self (body.answer (via.shift 1))
-  | via, .match scrutinee branches =>
-      .match (scrutinee.answer via) (Expr.answerBranches via branches)
-  | _, .lit literal => .lit literal
-  | _, .primOp op => .primOp op
-  | _, .ctor ref => .ctor ref
-  | _, .var index => .var index
-  | _, .lambda param mode body => .lambda param mode body
-  | _, .versioned value => .versioned value
-
-/-- `Expr.answer` on every branch body, under its pattern's binders. -/
-def Expr.answerBranches : Via (Expr A) → List (Pattern × Expr A) → List (Pattern × Expr A)
-  | _, [] => []
-  | via, (pattern, body) :: rest =>
-      (pattern, body.answer (via.shift pattern.binders)) :: Expr.answerBranches via rest
-end
-
-/-- What calling `fun x => body` on `argument` runs, where the call has the
-note `via`: the body with its reads answered, then the argument for `x`. In
-that order, so that only the body's own calls are answered, not those inside
-the argument. -/
-def Expr.call1 (body argument : Expr A) (via : Via (Expr A)) : Expr A :=
-  (body.answer (via.shift 1)).subst1 argument
-
 namespace Eval
 
 /-- `True` or `False`, following the `Bool` convention of `PrimOp.scheme`. -/
@@ -227,27 +177,23 @@ inductive Value : Expr A → Prop
 
 /-- Fold `function` over the entities `entity 0, ..., entity (count - 1)` at
 version `tag`, starting from `init`: `function e_(n-1) (... (function e_0
-init))`. The callback's calls read version `tag`, through the db at it. -/
+init))`. -/
 def foldRows (entity : DeclId) (tag : VersionTag) (count : Nat) (function init : Expr A) :
     Expr A :=
-  let via := .db (.versioned (.db tag))
   (List.range count).foldl
-    (fun acc row => .app (.app function (.versioned (.entity entity row tag)) .own via) acc
-      .own via)
-    init
+    (fun acc row => .call (.call function (.versioned (.entity entity row tag))) acc) init
 
 /-- One step of strict, left-to-right evaluation, with the store before and
 after. Only `persist` changes the store. The notes on applications (see
-`Expr.app`) do not decide which steps are possible; a step only carries them
-along, so that the proofs can follow which db each read goes through. -/
+`Expr.app`), like the annotations, are for checking programs; evaluation does
+not look at them. -/
 inductive Step : DbStore A → Expr A → DbStore A → Expr A → Prop
 
-  /-- Apply a function to a value. The reads that the body leaves to its
-  caller get this call's note (`Expr.answer`). -/
+  /-- Apply a function to a value. -/
   | beta :
       Value argument →
       Step store (.app (.lambda param mode body) argument lent via) store
-        (body.call1 argument via)
+        (body.subst1 argument)
 
   /-- Evaluate the function first. -/
   | appFunction :
@@ -351,9 +297,9 @@ def isValue : Expr A → Bool
   | _ => false
 
 /-- Contract an application of a value to a value, if it is a redex. -/
-def reduceApp (store : DbStore A) (via : Via (Expr A)) :
+def reduceApp (store : DbStore A) :
     Expr A → Expr A → Option (DbStore A × Expr A)
-  | .lambda _ _ body, argument => some (store, body.call1 argument via)
+  | .lambda _ _ body, argument => some (store, body.subst1 argument)
   | .app (.primOp op) (.lit left) _ _, .lit right => (op.eval left right).map (store, ·)
   | .primOp (.db (.field entity column)), .versioned (.entity entity' row tag) =>
       if entity = entity' ∧ tag = store.current then
@@ -389,7 +335,7 @@ def step? (store : DbStore A) : Expr A → Option (DbStore A × Expr A)
           if isValue function then
             match step? store argument with
             | some (store', argument') => some (store', .app function argument' lent via)
-            | none => if isValue argument then reduceApp store via function argument else none
+            | none => if isValue argument then reduceApp store function argument else none
           else none
   | .match scrutinee branches =>
       match step? store scrutinee with

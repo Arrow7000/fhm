@@ -60,6 +60,7 @@ roots = [
   "EPL.Programs",
   "EPL.Spec.Syntax",
   "EPL.Spec.Eval",
+  "EPL.Spec.Affine",
   "EPL.Spec.Exhaustive",
   "EPL.Spec.Runtime",
   "EPL.Spec.Declarative",

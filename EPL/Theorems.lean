@@ -1,5 +1,7 @@
 import EPL.Least
 import EPL.Programs
+import EPL.Spec.Eval
+import EPL.Spec.Affine
 
 /-!
 # EPL: the headline theorems
@@ -16,9 +18,9 @@ get a db (`inferProgram`). For each:
   programs that have a least typing (`IsLeastTyping`), and returns it, except
   that it may report that something is ambiguous (`IsAmbiguity`).
 * `infer_type_safety`: an accepted closed program whose matches are
-  exhaustive never gets stuck.
-* `program_no_stale_reads`: the same for a whole program that also uses its db
-  affinely (`Affine`), against any well-formed store (`DbStore.WF`). A read
+  exhaustive and whose use of dbs is `Affine` never gets stuck.
+* `program_no_stale_reads`: the same for a whole program, which owns its db,
+  against any well-formed store (`DbStore.WF`). A read
   through an entity of a version that is no longer current would be stuck, so
   it never happens.
 * `evaluate`, `evaluateProgram`: infer, check, and run, returning a typed value
@@ -96,11 +98,6 @@ theorem inferProgram_eq_ok_iff {sig : Signature} {src : Source} {result : Infere
 
 /-! ## Checks -/
 
-/-- The affinity check accepts only what the relation allows. -/
-theorem checkAffine_sound {sig : Signature} {usages after : List Usage} {expr : Elab}
-    (checked : checkAffine sig usages expr = .ok after) : Affine sig usages expr after := by
-  sorry
-
 /-- The exhaustiveness check decides the relation. -/
 theorem Expr.exhaustive_iff' {sig : Signature} {expr : Expr A} :
     expr.exhaustive sig = true ↔ Exhaustive sig expr := by
@@ -111,20 +108,21 @@ theorem Expr.exhaustive_iff' {sig : Signature} {expr : Expr A} :
 /-- An accepted program's elaboration is typed as a running program. -/
 theorem infer_runtimeTyping {sig : Signature} {src : Source} {result : InferenceResult}
     (accepted : infer sig src = .ok result) :
-    RuntimeTyping sig 0 [] 0 .pure result.elaboration result.ty := by
+    RuntimeTyping sig 0 [] .pure result.elaboration result.ty := by
   sorry
 
 /-- Every term an accepted program reaches has its type. -/
 theorem infer_steps_typed {sig : Signature} {src : Source} {result : InferenceResult}
-    (accepted : infer sig src = .ok result)
+    (accepted : infer sig src = .ok result) (affine : Affine sig [] result.elaboration after)
     (steps : Eval.Steps result.start (store, expr)) :
-    RuntimeTyping sig 0 [] 0 .pure expr result.ty := by
+    RuntimeTyping sig 0 [] .pure expr result.ty := by
   sorry
 
-/-- **Type safety.** An accepted program whose matches are exhaustive never
-gets stuck. (It has no db, so it need not be `Affine`.) -/
+/-- **Type safety.** An accepted program whose matches are exhaustive and whose
+use of dbs is affine never gets stuck. -/
 theorem infer_type_safety {sig : Signature} {src : Source} {result : InferenceResult}
     (accepted : infer sig src = .ok result) (exhaustive : Exhaustive sig src)
+    (affine : Affine sig [] result.elaboration after)
     (steps : Eval.Steps result.start (store, expr)) :
     Eval.Value expr ∨ ∃ store' next, Eval.Step store expr store' next := by
   sorry
@@ -134,11 +132,12 @@ theorem infer_type_safety {sig : Signature} {src : Source} {result : InferenceRe
 /-- Every term a whole program reaches has its type, at some depth: each
 `persist` adds a version, so the depth grows. -/
 theorem program_steps_typed {sig : Signature} {src : Source} {result : InferenceResult}
-    {store₀ store : DbStore SemTy} {expr : Elab}
+    {store₀ store : DbStore SemTy} {expr : Elab} {after : List Usage}
     (hasDb : sig.HasDb) (accepted : inferProgram sig src = .ok result)
+    (affine : Affine sig [.affine (.owned false)] result.elaboration after)
     (storeWF : store₀.WF sig) (initial : store₀.current = 0 ∧ store₀.fresh = 1)
     (steps : Eval.Steps (result.startProgram store₀) (store, expr)) :
-    ∃ k, RuntimeTyping sig k [] 0 .pure expr result.ty := by
+    ∃ k, RuntimeTyping sig k [] .pure expr result.ty := by
   sorry
 
 /-- **No stale reads.** A whole program that is accepted, exhaustive and
@@ -162,23 +161,6 @@ theorem DbStore.wf_empty {sig : Signature} : (DbStore.empty : DbStore SemTy).WF 
   intro entity rows found
   simp [DbStore.empty] at found
 
-/-! ## The evaluator -/
-
-/-- `Eval.run` takes steps. -/
-theorem Eval.run_steps' (fuel : Nat) (store : DbStore SemTy) (expr : Elab) :
-    Eval.Steps (store, expr) (Eval.run fuel store expr) := by
-  sorry
-
-/-- `Eval.step?` finds only steps. -/
-theorem Eval.step?_sound' {store : DbStore SemTy} {expr : Elab} {next : DbStore SemTy × Elab}
-    (found : Eval.step? store expr = some next) : Eval.Step store expr next.1 next.2 := by
-  sorry
-
-/-- `Eval.step?` finds every step. -/
-theorem Eval.step?_complete' {store store' : DbStore SemTy} {expr next : Elab}
-    (step : Eval.Step store expr store' next) : Eval.step? store expr = some (store', next) := by
-  sorry
-
 /-! ## A proof-carrying pipeline -/
 
 /-- The result of running a program of type `ty` from `start` with bounded
@@ -188,11 +170,11 @@ inductive Eval.Outcome (sig : Signature) (start : DbStore SemTy × Elab) (ty : S
   | value (store : DbStore SemTy) (result : Elab)
       (steps : Eval.Steps start (store, result))
       (isValue : Eval.Value result)
-      (typed : ∃ k, RuntimeTyping sig k [] 0 .pure result ty)
+      (typed : ∃ k, RuntimeTyping sig k [] .pure result ty)
   /-- Fuel ran out at a typed term that can still step. -/
   | running (store : DbStore SemTy) (current : Elab) (next : DbStore SemTy × Elab)
       (steps : Eval.Steps start (store, current))
-      (typed : ∃ k, RuntimeTyping sig k [] 0 .pure current ty)
+      (typed : ∃ k, RuntimeTyping sig k [] .pure current ty)
       (step : Eval.Step store current next.1 next.2)
 
 /-- The final value, or `none` if fuel ran out. -/
@@ -221,21 +203,21 @@ inductive EvalError where
 typed and not stuck. -/
 def Eval.outcome {sig : Signature} (fuel : Nat) (start : DbStore SemTy × Elab) (ty : SemTy)
     (typed : ∀ store expr, Eval.Steps start (store, expr) →
-      ∃ k, RuntimeTyping sig k [] 0 .pure expr ty)
+      ∃ k, RuntimeTyping sig k [] .pure expr ty)
     (safe : ∀ store expr, Eval.Steps start (store, expr) →
       Eval.Value expr ∨ ∃ store' next, Eval.Step store expr store' next) :
     Eval.Outcome sig start ty :=
   let final := Eval.run fuel start.1 start.2
-  have steps := Eval.run_steps' fuel start.1 start.2
+  have steps := Eval.run_steps fuel start.1 start.2
   match stepped : Eval.step? final.1 final.2 with
   | some next =>
-      .running final.1 final.2 next steps (typed _ _ steps) (Eval.step?_sound' stepped)
+      .running final.1 final.2 next steps (typed _ _ steps) (Eval.step?_sound stepped)
   | none =>
       .value final.1 final.2 steps
         (by
           rcases safe _ _ steps with value | ⟨store', next, step⟩
           · exact value
-          · rw [Eval.step?_complete' step] at stepped
+          · rw [Eval.step?_complete step] at stepped
             exact Option.noConfusion stepped)
         (typed _ _ steps)
 
@@ -248,13 +230,14 @@ def evaluate (sig : Signature) (src : Source) (fuel : Nat) :
   | .error error => .error (.rejected error)
   | .ok result =>
       if exhaustive : src.exhaustive sig = true then
-        match checkAffine sig [] result.elaboration with
+        match checked : checkAffine sig [] result.elaboration with
         | .error error => .error (.notAffine error)
         | .ok _ =>
             .ok ⟨result, Eval.outcome fuel result.start result.ty
-              (fun _ _ steps => ⟨0, infer_steps_typed accepted steps⟩)
+              (fun _ _ steps => ⟨0, infer_steps_typed accepted (checkAffine_sound checked) steps⟩)
               (fun _ _ steps =>
-                infer_type_safety accepted (Expr.exhaustive_iff'.mp exhaustive) steps)⟩
+                infer_type_safety accepted (Expr.exhaustive_iff'.mp exhaustive)
+                  (checkAffine_sound checked) steps)⟩
       else .error .notExhaustive
 
 /-- `evaluate` for a whole program, which gets its db, starting with no rows. -/
@@ -271,7 +254,7 @@ def evaluateProgram (sig : Signature) (src : Source) (fuel : Nat) :
           | .ok _ =>
               .ok ⟨result, Eval.outcome fuel (result.startProgram .empty) result.ty
                 (fun _ _ steps =>
-                  program_steps_typed hasDb accepted DbStore.wf_empty ⟨rfl, rfl⟩ steps)
+                  program_steps_typed hasDb accepted (checkAffine_sound checked) DbStore.wf_empty ⟨rfl, rfl⟩ steps)
                 (fun _ _ steps => program_no_stale_reads hasDb accepted
                   (Expr.exhaustive_iff'.mp exhaustive) (checkAffine_sound checked)
                   DbStore.wf_empty ⟨rfl, rfl⟩ steps)⟩

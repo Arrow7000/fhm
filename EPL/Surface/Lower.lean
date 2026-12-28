@@ -173,6 +173,14 @@ inductive LowerErrorReason where
   | affineColumn (column : String)
   /-- A column of a function type. -/
   | functionColumn (column : String)
+  /-- The column's type is a data type whose values are not plain data
+  (`Ty.Storable`): it has, however deep, a field with a function or a draft, or
+  a constructor with type variables of its own. -/
+  | unstorableColumn (column : String)
+  /-- A field of constructor `ctor` that holds a db is not its last field: given
+  that field alone, the constructor would be a function that holds a db, and
+  functions may be called twice. -/
+  | dbFieldNotLast (ctor : String)
   /-- `db.Entity.name`, where `name` is not a query. -/
   | unknownQuery (name : String)
   /-- `_` or `?a` in a data declaration. -/
@@ -421,6 +429,8 @@ def lowerDecls (decls : List DataDecl) (entities : List EntityDecl) :
       -- and borrows its argument unless it says otherwise.
       let how : TyLowering (Except LowerError) Empty :=
         { var, hole := noHole, effect := fun _ => pure .pure, mode := .borrow }
+      if let some field := ctor.fields.dropLast.find? globals.isAffine then
+        throw ⟨field.span, .dbFieldNotLast ctor.name⟩
       pure (⟨ctor.existentials.length, ← ctor.fields.mapM (lowerTyWith globals how false)⟩ :
         EPL.CtorDecl)
     pure (.data ⟨decl.params.length, ctors, affine.contains decl.name⟩ : EPL.Decl)
@@ -436,7 +446,12 @@ def lowerDecls (decls : List DataDecl) (entities : List EntityDecl) :
       if ty.anyArrow (fun _ _ _ _ => true) false then throw ⟨ty.span, .functionColumn column⟩
     pure (.entity ⟨← entity.columns.mapM fun (_, _, ty) => lowerTyWith globals how false ty⟩ :
       EPL.Decl)
-  pure (globals, sig ++ tables)
+  let sig := sig ++ tables
+  for (entity, table) in entities.zip tables do
+    if let .entity table := table then
+      for ((column, _, ty), core) in entity.columns.zip table.columns do
+        unless core.Storable sig do throw ⟨ty.span, .unstorableColumn column⟩
+  pure (globals, sig)
 
 /-! ## Scopes -/
 

@@ -451,8 +451,8 @@ def helperCall : Source :=
 #guard showAfter 7 helperCall =
   "(fun (p0 : Person v1) => p0.age⟨via caller⟩ + 1) Person#1@v0⟨via db@v0⟩"
 
--- Just after: the body's read has the call's note; `+` is still pure.
-#guard showAfter 8 helperCall = "Person#1@v0.age⟨via db@v0⟩ + 1"
+-- Just after. Notes are for checking: evaluation leaves them as they are.
+#guard showAfter 8 helperCall = "Person#1@v0.age⟨via caller⟩ + 1"
 
 #guard showAfter 100 helperCall = "13"
 
