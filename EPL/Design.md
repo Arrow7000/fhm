@@ -216,7 +216,8 @@ which error it reports is unconstrained.
 | `inferAt_spec` | a successful run is sound and principal; a failed one found something ambiguous, or the program has no typing at all |
 | `decideCalls_spec` | deciding calls loses no typing |
 | `MStore.unify_sound`, `MStore.unify_complete` | the result's models are exactly the input's models that equate the two types (also for effects and modes) |
-| `checkAffine_sound`, `Expr.exhaustive_iff` | the checks decide (or, for `Affine`, imply) the relations |
+| `checkAffine_iff`, `Expr.exhaustive_iff` | the checks decide the relations |
+| `infer_run_erase`, `program_run_erase` | what inference fills in does not affect what a program computes |
 | `TypingWith.owned` | an affine elaboration is `Owned` |
 | `Config.step`, `Config.progress` | every step keeps a safe configuration, and a safe configuration is a value or can step |
 | `Eval.step?_sound`, `Eval.step?_complete`, `Eval.Step.deterministic` | the executable evaluator is the step relation |
@@ -255,7 +256,7 @@ exist.
 | `Spec/Syntax.lean` | laws of `Ty.subst` and its instances |
 | `Spec/Types.lean` | applied types, affinity and modes under substitution, instances of schemes, declarations |
 | `Spec/Eval.lean` | the evaluator agrees with the step relation |
-| `Spec/Affine.lean` | the affinity check is sound |
+| `Spec/Affine.lean` | the affinity check decides `Affine` |
 | `Spec/Exhaustive.lean` | the exhaustiveness check, and preservation of exhaustiveness |
 | `Spec/Owned.lean`, `Spec/OwnedSubst.lean` | the invariant `Owned`; moving values, substitution and calls |
 | `Spec/Declarative.lean` | regularity; an affine elaboration is `Owned` |
@@ -267,6 +268,7 @@ exist.
 | `Spec/InferSpec.lean` | the `InferPre`/`InferPost`/`InferSpec` contract |
 | `Spec/InferLet.lean`, `Spec/Infer.lean` | the explicit-let case, and `inferAt_spec` |
 | `Spec/Least.lean`, `Spec/Resolve.lean` | the order on typings; the end of inference |
+| `Spec/Erase.lean` | types, modes and notes do not affect evaluation |
 | `Theorems.lean` | the headline theorems, `evaluate` and `evaluateProgram` |
 | `Tests.lean`, `DbTests.lean` | executable checks |
 

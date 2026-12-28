@@ -681,8 +681,8 @@ def Determined (sig : Signature) : LetCondition := fun k ctx locals eff ann rhs 
       Typing sig (k + other.depth) ctx locals eff rhs otherElab (other.skolemize k) →
         other = scheme
 
-/-- Typing in which every implicit type the elaboration records is
-determined. Inference accepts exactly the programs with a unique elaboration.
+/-- Typing in which the holes of every polymorphic signature are determined.
+Inference returns the least such typing (`IsLeastTyping`, `infer_eq_ok_iff`).
 Not every typable program elaborates: in
 `let f : forall a. _ -> a -> a = fun z y => y in f True True`
 the `_` could be `a` or `Bool`. -/

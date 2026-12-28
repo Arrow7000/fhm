@@ -497,11 +497,10 @@ The design is in [docs/versioned-db.md](./docs/versioned-db.md).
 - [ ] **A draft that links to rows it inserts itself.**
 - [ ] **Variadic `persist`.**
 - [ ] **Whether columns get names** in the core.
-- [ ] **Erasure theorem:** forgetting the types of an elaborated program doesn't
-      change what it computes.
-- [ ] **`checkAffine` is complete.** Only soundness is proved
-      (`checkAffine_sound`): what it accepts is `Affine`. That it accepts
-      everything `Affine` allows is not.
+- [ ] **When inference may say "ambiguous".** `infer_eq_ok_iff` excuses every
+      program that inference itself calls ambiguous (`IsAmbiguity`), so an
+      inference that called everything ambiguous would satisfy it too. The
+      cases need a condition that does not mention inference.
 - [ ] **Getting at a row just inserted.** `persist` returns only the db, so the
       new row has to be found with a query.
 - [ ] **`==`** on rows of one version and on plain data. There is only `<`.
