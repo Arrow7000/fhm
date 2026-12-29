@@ -116,4 +116,28 @@ def InferErrorReason.IsAmbiguity : InferErrorReason → Prop
   | .ambiguousRead | .ambiguousSignature .. | .undeterminedOwned _ => True
   | _ => False
 
+/-- The signature declares no affine type, so in particular no `Db`. -/
+def Signature.NoAffine (sig : Signature) : Prop := ∀ id, sig.isAffine id = false
+
+mutual
+/-- Every signature that has binders is written out: `forall a. a -> Int`
+rather than `forall a. _ -> Int`. Other annotations (of parameters, of a
+`fix`, and of lets without binders) may have holes. -/
+def Expr.signaturesComplete : Source → Bool
+  | .lit _ | .primOp _ | .ctor _ | .var _ | .versioned _ => true
+  | .lambda _ _ body | .fix _ body => body.signaturesComplete
+  | .app function argument _ _ => function.signaturesComplete && argument.signaturesComplete
+  | .letIn none rhs body => rhs.signaturesComplete && body.signaturesComplete
+  | .letIn (some ann) rhs body =>
+      (decide (ann.arity + ann.effects + ann.modes = 0) || ann.body.vars.isEmpty) &&
+        rhs.signaturesComplete && body.signaturesComplete
+  | .match scrutinee branches =>
+      scrutinee.signaturesComplete && Expr.signaturesCompleteBranches branches
+
+/-- `Expr.signaturesComplete` of all branch bodies. -/
+def Expr.signaturesCompleteBranches : List (Pattern × Source) → Bool
+  | [] => true
+  | (_, body) :: rest => body.signaturesComplete && Expr.signaturesCompleteBranches rest
+end
+
 end EPL

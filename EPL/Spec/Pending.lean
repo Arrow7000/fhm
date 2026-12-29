@@ -396,6 +396,8 @@ structure PendingCall.InStore (sig : Signature) (store : MStore) (call : Pending
   eff : call.eff.Allocated store ∧ call.eff.WellSorted store
   /-- Only a variable can be lent, and only in a signature that declares `Db`. -/
   lendable : call.lendable = true → sig.HasDb ∧ call.argumentVar.isSome
+  /-- Only a signature that declares `Db` has locals to read through. -/
+  localsDb : ∀ ty, some ty ∈ call.locals → sig.HasDb
 
 /-- What has been decided about the call is right under every model of the
 store. -/
@@ -774,11 +776,12 @@ private theorem PendingCall.InStore.goodEffect {store : MStore} {call : PendingC
 
 private theorem PendingCall.InStore.later {store later : MStore} {call : PendingCall}
     (inStore : call.InStore sig store) (solves : store.Solves later) : call.InStore sig later := by
-  obtain ⟨⟨ma, ms, mk⟩, ⟨ea, es, ek⟩, argumentTy, locals, eff, lendable⟩ := inStore
+  obtain ⟨⟨ma, ms, mk⟩, ⟨ea, es, ek⟩, argumentTy, locals, eff, lendable, localsDb⟩ := inStore
   have mode := GoodMode.later ⟨ma, ms⟩ solves
   have effect := GoodEff.later ⟨ea, es⟩ solves
   exact ⟨⟨mode.1, mode.2, mk⟩, ⟨effect.1, effect.2, ek⟩, GoodTy.later argumentTy solves,
-    fun ty mem => GoodTy.later (locals ty mem) solves, GoodEff.later eff solves, lendable⟩
+    fun ty mem => GoodTy.later (locals ty mem) solves, GoodEff.later eff solves, lendable,
+    localsDb⟩
 
 private theorem PendingCall.Settled.later {sig : Signature} {store later : MStore}
     {call : PendingCall} (settled : call.Settled sig store) (solves : store.Solves later) :
@@ -805,7 +808,7 @@ private theorem PendingCall.SameCall.inStore {store : MStore} {before after : Pe
   unfold PendingCall.SameCall at same
   rw [← same]
   exact ⟨inStore.mode, inStore.effect, inStore.argumentTy, inStore.locals, inStore.eff,
-    inStore.lendable⟩
+    inStore.lendable, inStore.localsDb⟩
 
 /-- The mode of a call has no bound variable under a model. -/
 private theorem PendingCall.InStore.mode_realize {store later : MStore} {call : PendingCall}
@@ -1484,6 +1487,143 @@ theorem decideCalls_spec {sig : Signature} {calls : List PendingCall} {store : M
   unfold decideCalls
   revert spec
   cases decideRounds sig (undecidedCount calls + 1) calls store <;> exact id
+
+/-- Nothing more can be decided about the call in this store. -/
+structure PendingCall.Stuck (sig : Signature) (store : MStore) (call : PendingCall) : Prop where
+  argument : call.argumentDecided = false → call.decideArgument sig store = .ok none
+  via : call.via = none → call.decideVia store = .ok none
+
+private theorem undecidedCount_cons (call : PendingCall) (rest : List PendingCall) :
+    undecidedCount (call :: rest) = undecidedCount [call] + undecidedCount rest := by
+  simp [undecidedCount]
+
+/-- Deciding a call never undoes a decision, and if it decides nothing, the
+call is stuck. -/
+private theorem decide_stuck {sig : Signature} {call call' : PendingCall} {store later : MStore}
+    (run : call.decide sig store = .ok (call', later)) :
+    undecidedCount [call'] ≤ undecidedCount [call] ∧
+      (undecidedCount [call'] = undecidedCount [call] →
+        call' = call ∧ later = store ∧ call.Stuck sig store) := by
+  unfold PendingCall.decide at run
+  cases hd : call.argumentDecided with
+  | true =>
+      simp only [hd, if_true, pure_bind] at run
+      cases hv : call.via with
+      | some via =>
+          simp only [hv, Option.isSome_some, if_true] at run
+          cases run
+          exact ⟨le_refl _, fun _ => ⟨rfl, rfl, by simp [hd], by simp [hv]⟩⟩
+      | none =>
+          simp only [hv, Option.isSome_none, Bool.false_eq_true, if_false] at run
+          cases h : call.decideVia store with
+          | error e => rw [h] at run; cases run
+          | ok result =>
+              rw [h] at run
+              cases result with
+              | none =>
+                  cases run
+                  exact ⟨le_refl _, fun _ => ⟨rfl, rfl, by simp [hd], fun _ => h⟩⟩
+              | some result =>
+                  cases run
+                  simp [undecidedCount, hd, hv]
+  | false =>
+      simp only [hd, Bool.false_eq_true, if_false] at run
+      cases ha : call.decideArgument sig store with
+      | error e => rw [ha] at run; cases run
+      | ok argument =>
+          rw [ha] at run
+          cases argument with
+          | none =>
+              simp only [pure_bind, Bind.bind, Except.bind, pure, Except.pure] at run
+              cases hv : call.via with
+              | some via =>
+                  simp only [hv, Option.isSome_some, if_true] at run
+                  cases run
+                  exact ⟨le_refl _, fun _ => ⟨rfl, rfl, fun _ => ha, by simp [hv]⟩⟩
+              | none =>
+                  simp only [hv, Option.isSome_none, Bool.false_eq_true, if_false] at run
+                  cases h : call.decideVia store with
+                  | error e => rw [h] at run; cases run
+                  | ok result =>
+                      rw [h] at run
+                      cases result with
+                      | none =>
+                          cases run
+                          exact ⟨le_refl _, fun _ => ⟨rfl, rfl, fun _ => ha, fun _ => h⟩⟩
+                      | some result =>
+                          cases run
+                          simp [undecidedCount, hd, hv]
+          | some middle =>
+              simp only [pure_bind, Bind.bind, Except.bind, pure, Except.pure] at run
+              cases hv : call.via with
+              | some via =>
+                  simp only [hv, Option.isSome_some, if_true] at run
+                  cases run
+                  simp [undecidedCount, hd, hv]
+              | none =>
+                  simp only [hv, Option.isSome_none, Bool.false_eq_true, if_false] at run
+                  split at run
+                  · cases run
+                  · split at run <;> cases run <;> simp [undecidedCount, hd, hv]
+
+private theorem decideRound_stuck {sig : Signature} {calls calls' : List PendingCall}
+    {store later : MStore} (run : decideRound sig calls store = .ok (calls', later)) :
+    undecidedCount calls' ≤ undecidedCount calls ∧
+      (undecidedCount calls' = undecidedCount calls →
+        calls' = calls ∧ later = store ∧ ∀ call ∈ calls, call.Stuck sig store) := by
+  induction calls generalizing calls' store with
+  | nil => cases run; exact ⟨le_refl _, fun _ => ⟨rfl, rfl, by simp⟩⟩
+  | cons call rest ih =>
+      simp only [decideRound] at run
+      cases one : call.decide sig store with
+      | error e => rw [one] at run; cases run
+      | ok result =>
+          obtain ⟨call', middle⟩ := result
+          rw [one] at run
+          change (decideRound sig rest middle >>= fun x => pure (call' :: x.1, x.2)) = _ at run
+          cases two : decideRound sig rest middle with
+          | error e => rw [two] at run; cases run
+          | ok result =>
+              obtain ⟨rest', last⟩ := result
+              rw [two] at run
+              cases run
+              obtain ⟨le, same⟩ := decide_stuck one
+              obtain ⟨le', same'⟩ := ih two
+              rw [undecidedCount_cons call', undecidedCount_cons call]
+              refine ⟨Nat.add_le_add le le', fun equal => ?_⟩
+              dsimp only at equal
+              obtain ⟨rfl, rfl, stuck⟩ := same (by omega)
+              obtain ⟨rfl, rfl, stucks⟩ := same' (by omega)
+              exact ⟨rfl, rfl, List.forall_mem_cons.mpr ⟨stuck, stucks⟩⟩
+
+/-- Deciding goes on until every call is decided or stuck. -/
+theorem decideCalls_stuck {sig : Signature} {calls calls' : List PendingCall}
+    {store later : MStore} (run : decideCalls sig calls store = .ok (calls', later)) :
+    ∀ call ∈ calls', call.Stuck sig later := by
+  have rounds : ∀ fuel calls store, undecidedCount calls < fuel →
+      decideRounds sig fuel calls store = .ok (calls', later) →
+      ∀ call ∈ calls', call.Stuck sig later := by
+    intro fuel
+    induction fuel with
+    | zero => intro _ _ lt; exact absurd lt (Nat.not_lt_zero _)
+    | succ fuel ih =>
+        intro calls store lt run
+        simp only [decideRounds] at run
+        cases round : decideRound sig calls store with
+        | error e => rw [round] at run; cases run
+        | ok result =>
+            obtain ⟨decided, middle⟩ := result
+            rw [round] at run
+            change (if undecidedCount decided = undecidedCount calls then pure (decided, middle)
+              else decideRounds sig fuel decided middle) = _ at run
+            obtain ⟨le, same⟩ := decideRound_stuck round
+            split at run
+            · rename_i equal
+              obtain ⟨rfl, rfl, stuck⟩ := same equal
+              cases run
+              exact stuck
+            · exact ih decided middle (by omega) run
+  exact rounds _ _ _ (Nat.lt_succ_self _) run
 
 /-- Applying the kind rule for modes to lambdas loses nothing. -/
 theorem applyKindRule_spec {sig : Signature} {lambdas : List PendingLambda} {store : MStore}

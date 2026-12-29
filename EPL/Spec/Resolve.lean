@@ -1103,9 +1103,24 @@ private theorem modesProblem_none {sig : Signature} {u : Valuation} :
         modesProblem_none argument fine.2 ⟨types.2, modes.2⟩⟩
   | .prim _, _, _ | .con _, _, _ | .bvar _, _, _ | .rigid _, _, _ => trivial
 
+/-- Without affine types, no type is affine. -/
+private theorem Signature.NoAffine.ty {sig : Signature} (none' : sig.NoAffine) (ty : SemTy) :
+    ¬ ty.Affine sig := by
+  unfold Ty.Affine
+  cases ty.head? with
+  | none => simp
+  | some id => simp [none' id]
+
+/-- A signature that declares `Db` has an affine type. -/
+private theorem Signature.NoAffine.noDb {sig : Signature} (none' : sig.NoAffine) :
+    ¬ sig.HasDb := by
+  intro hasDb
+  have := none' 1
+  simp [Signature.isAffine, hasDb.1, dbDecl] at this
+
 private theorem modeProblem_some {sig : Signature} {domain : InfTy} {mode : InfMode}
     {reason : InferErrorReason} (bad : modeProblem sig domain mode = some reason)
-    (notAmbiguous : ¬ reason.IsAmbiguity) (u : Valuation) :
+    (clear : reason.IsAmbiguity → sig.NoAffine) (u : Valuation) :
     ¬ ((mode.realize u).IsBorrow ∨ (domain.realize u).Affine sig) := by
   cases mode with
   | borrow | var => simp [modeProblem] at bad
@@ -1119,26 +1134,28 @@ private theorem modeProblem_some {sig : Signature} {domain : InfTy} {mode : InfM
         · cases (affine_of_affinity u _ h).mp affine
       · simp only [Option.some.injEq] at bad
         subst bad
-        exact absurd trivial notAmbiguous
+        rintro (b | affine)
+        · exact b
+        · exact (clear trivial).ty _ affine
 
 private theorem modesProblem_some {sig : Signature} {reason : InferErrorReason}
-    (notAmbiguous : ¬ reason.IsAmbiguity) (u : Valuation) :
+    (clear : reason.IsAmbiguity → sig.NoAffine) (u : Valuation) :
     (ty : InfTy) → InfTy.modesProblem sig ty = some reason → ¬ (ty.realize u).ModesOk sig
   | .arrow domain mode effect codomain, bad => by
       simp only [InfTy.modesProblem, orElse_some] at bad
       intro ok
       change (_ ∧ _ ∧ _) at ok
       rcases bad with bad | ⟨-, bad | ⟨-, bad⟩⟩
-      · exact modeProblem_some bad notAmbiguous u ok.1
-      · exact modesProblem_some notAmbiguous u domain bad ok.2.1
-      · exact modesProblem_some notAmbiguous u codomain bad ok.2.2
+      · exact modeProblem_some bad clear u ok.1
+      · exact modesProblem_some clear u domain bad ok.2.1
+      · exact modesProblem_some clear u codomain bad ok.2.2
   | .app function argument, bad => by
       simp only [InfTy.modesProblem, orElse_some] at bad
       intro ok
       change (_ ∧ _) at ok
       rcases bad with bad | ⟨-, bad⟩
-      · exact modesProblem_some notAmbiguous u function bad ok.1
-      · exact modesProblem_some notAmbiguous u argument bad ok.2
+      · exact modesProblem_some clear u function bad ok.1
+      · exact modesProblem_some clear u argument bad ok.2
   | .var _, bad | .prim _, bad | .con _, bad | .bvar _, bad | .rigid _, bad => by
       simp [InfTy.modesProblem] at bad
 
@@ -1173,7 +1190,7 @@ private theorem types_ok {sig : Signature} {store : MStore} (safe : store.Safe) 
 
 private theorem types_bad {sig : Signature} {store : MStore} {u : Valuation}
     (models : store.Models u) {pending : PendingTypes} {reason : InferErrorReason}
-    (bad : pending.problem sig store = some reason) (notAmbiguous : ¬ reason.IsAmbiguity) :
+    (bad : pending.problem sig store = some reason) (clear : reason.IsAmbiguity → sig.NoAffine) :
     ¬ pending.Ok sig u := by
   intro ok
   simp only [PendingTypes.problem, orElse_some] at bad
@@ -1189,7 +1206,7 @@ private theorem types_bad {sig : Signature} {store : MStore} {u : Valuation}
     simp [h] at kind
   · obtain ⟨ty, mem, bad⟩ := List.exists_of_findSome?_eq_some bad
     obtain ⟨original, originalMem, rfl⟩ := List.mem_map.mp mem
-    refine modesProblem_some notAmbiguous u _ bad ?_
+    refine modesProblem_some clear u _ bad ?_
     rw [models.realize_apply]
     exact (ok original originalMem).1
 
@@ -1262,7 +1279,7 @@ private theorem lambda_ok {sig : Signature} {store : MStore} (safe : store.Safe)
 
 private theorem lambda_bad {sig : Signature} {store : MStore} {u : Valuation}
     (models : store.Models u) {lambda : PendingLambda} {reason : InferErrorReason}
-    (bad : lambda.problem sig store = some reason) (notAmbiguous : ¬ reason.IsAmbiguity) :
+    (bad : lambda.problem sig store = some reason) (clear : reason.IsAmbiguity → sig.NoAffine) :
     ¬ lambda.Ok sig u := by
   rintro ⟨mode, affine, modes⟩
   rw [← models.realize_applyMode lambda.mode] at mode affine
@@ -1276,8 +1293,8 @@ private theorem lambda_bad {sig : Signature} {store : MStore} {u : Valuation}
     rcases mode with h | ⟨-, level, h⟩ <;> cases h
   simp only [orElse_some] at bad
   rcases bad with bad | ⟨-, bad⟩
-  · exact modeProblem_some bad notAmbiguous u affine
-  · exact modesProblem_some notAmbiguous u _ bad modes
+  · exact modeProblem_some bad clear u affine
+  · exact modesProblem_some clear u _ bad modes
 
 /-! ### Calls -/
 
@@ -1900,6 +1917,7 @@ private structure Decided (sig : Signature) (k : Nat) (ctx : Ctx Empty) (src : S
   solves : result.store.Solves store
   same : List.Forall₂ PendingCall.SameCall result.pending.calls calls
   settled : ∀ call ∈ calls, call.Settled sig store
+  stuck : ∀ call ∈ calls, call.Stuck sig store
   inStore : ∀ call ∈ calls, call.InStore sig store
   models : ∀ valuation notes, result.store.Models valuation →
     CallsOk sig valuation result.pending.calls notes → store.Models valuation
@@ -1933,7 +1951,7 @@ private theorem call_solves {sig : Signature} {store later : MStore}
     decided.InStore sig later := by
   unfold PendingCall.SameCall at same
   rw [← same]
-  obtain ⟨mode, effect, argumentTy, locals, eff, lendable⟩ := inStore
+  obtain ⟨mode, effect, argumentTy, locals, eff, lendable, localsDb⟩ := inStore
   exact
     { mode := ⟨fun v h => solves.length ▸ mode.1 v h,
         fun v h => (solves.sorts v).trans (mode.2.1 v h), mode.2.2⟩
@@ -1943,7 +1961,8 @@ private theorem call_solves {sig : Signature} {store later : MStore}
       locals := fun ty h =>
         ⟨allocated_solves solves (locals ty h).1, sorted_solves solves (locals ty h).2⟩
       eff := ⟨fun v h => solves.length ▸ eff.1 v h, effSorted_solves solves eff.2⟩
-      lendable := lendable }
+      lendable := lendable
+      localsDb := localsDb }
 
 private theorem decided_of {sig : Signature} {k : Nat} {ctx : Ctx Empty} {src : Source}
     {result : Inferred} {calls : List PendingCall} {store : MStore} (ctxWF : ctx.WF k)
@@ -1954,7 +1973,8 @@ private theorem decided_of {sig : Signature} {k : Nat} {ctx : Ctx Empty} {src : 
   have spec := decideCalls_spec post.safe post.callsInStore post.callsSettled
   rw [decide] at spec
   obtain ⟨solves, same, settled, models⟩ := spec
-  refine ⟨post, inferAt_tame _ _ _ _ _ _ _ run, solves, same, settled, ?_, models⟩
+  refine ⟨post, inferAt_tame _ _ _ _ _ _ _ run, solves, same, settled,
+    decideCalls_stuck decide, ?_, models⟩
   intro call mem
   have : ∀ {before after : List PendingCall},
       List.Forall₂ PendingCall.SameCall before after → ∀ c ∈ after,
@@ -2291,9 +2311,84 @@ theorem inferIn_ok {sig : Signature} {ctx : Ctx Empty} {src : Source} {result : 
     | var v => exact (lowLe v (solves.length ▸ mode.1 v (by rw [h]; simp [Mode.vars]))).2.2
     | _ => exact .refl
 
+/-- Without affine types, a call that is still open has no right notes. -/
+private theorem call_bad {sig : Signature} {store : MStore} {u : Valuation}
+    (models : store.Models u) {call : PendingCall} (inStore : call.InStore sig store)
+    (stuck : call.Stuck sig store) (none' : sig.NoAffine) {reason : InferErrorReason}
+    (bad : call.open? sig store = some reason) : ¬ ∃ note, (call.realize u).Ok sig note := by
+  rintro ⟨⟨passing, via⟩, passes, -⟩
+  dsimp only at passes
+  have borrows : (store.applyMode call.mode).realize u = .borrow := by
+    rw [models.realize_applyMode]
+    cases passes with
+    | free _ borrow => exact borrow
+    | given affine => exact absurd affine (none'.ty _)
+    | lent _ _ borrow => exact borrow
+    | «at» lendable => exact absurd (inStore.lendable lendable).1 none'.noDb
+  unfold PendingCall.open? at bad
+  simp only [orElse_some] at bad
+  rcases bad with bad | ⟨-, bad⟩
+  · split at bad
+    · cases bad
+    split at bad
+    · cases bad
+    · cases bad
+    · rename_i undecided _ _ notBorrow notVar
+      have := stuck.argument (by simpa using undecided)
+      unfold PendingCall.decideArgument at this
+      dsimp only at this
+      split at this
+      · rename_i unknown
+        cases h : store.applyMode call.mode with
+        | borrow => exact notBorrow unknown h
+        | var v => exact notVar v unknown h
+        | _ => rw [h] at borrows; cases borrows
+      · cases h : store.unifyMode call.mode .borrow with
+        | error e => rw [h] at this; cases this
+        | ok result => rw [h] at this; cases this
+      · rename_i known
+        exact none'.ty _ ((affine_of_affinity u _ known).mpr rfl)
+  · split at bad
+    · cases bad
+    rename_i undecided
+    have undecided : call.via = none := by simpa using undecided
+    have through := stuck.via undecided
+    -- No local could be a db, so which db it reads through is decided.
+    have noLocal : ∀ ty ∈ call.locals, ty = none := by
+      intro ty mem
+      cases ty with
+      | none => rfl
+      | some ty => exact absurd (inStore.localsDb ty mem) none'.noDb
+    have catcher : ∀ version (locals : List (Option InfTy)) index,
+        (∀ ty ∈ locals, ty = none) → findCatcher store version locals index = .none := by
+      intro version locals
+      induction locals with
+      | nil => intro _ _; rfl
+      | cons ty rest ih =>
+          intro index all
+          obtain rfl := all ty List.mem_cons_self
+          exact ih _ fun ty mem => all ty (List.mem_cons_of_mem _ mem)
+    unfold PendingCall.decideVia at through
+    split at bad
+    · cases bad
+    · cases bad
+    · rename_i notPure notVar
+      split at through
+      · rename_i h; exact notPure h
+      · rw [catcher _ _ _ noLocal] at through
+        dsimp only at through
+        cases h : call.ambient store (.reads _) with
+        | error e => rw [h] at through; cases through
+        | ok result => rw [h] at through; cases through
+      · rename_i h; exact notVar _ h
+      · cases h : call.ambient store _ with
+        | error e => rw [h] at through; cases through
+        | ok result => rw [h] at through; cases through
+
 theorem inferIn_error {sig : Signature} {ctx : Ctx Empty} {src : Source} {error : InferError}
     (ctxWF : ctx.WF k) (ctxOk : ctx.ModesOk sig)
-    (run : inferIn sig k ctx src = .error error) (notAmbiguous : ¬ error.reason.IsAmbiguity) :
+    (run : inferIn sig k ctx src = .error error)
+    (clear : error.reason.IsAmbiguity → sig.NoAffine ∧ src.signaturesComplete = true) :
     ¬ ∃ result, IsLeastTyping sig k ctx src result := by
   rintro ⟨least, elaborates, isLeast⟩
   have typing := Elaborates.typing elaborates
@@ -2301,7 +2396,7 @@ theorem inferIn_error {sig : Signature} {ctx : Ctx Empty} {src : Source} {error 
   obtain ⟨inner, innerRun, rfl⟩ := mapError_error run
   replace run := innerRun
   clear innerRun
-  rw [inRecursion_ambiguity] at notAmbiguous
+  rw [inRecursion_ambiguity] at clear
   cases inferRun : inferAt sig k (ctx.map Scheme.lift) ctx.length .pure src [] with
   | error e =>
       rw [inferRun] at run
@@ -2309,7 +2404,7 @@ theorem inferIn_error {sig : Signature} {ctx : Ctx Empty} {src : Source} {error 
       have spec := inferAt_spec (sig := sig) (src := src) (inferPre_start ctxWF)
       simp only [InferSpec, inferRun] at spec
       rcases spec with ambiguous | none'
-      · exact notAmbiguous ambiguous
+      · exact absurd (clear ambiguous.1).2 (by simp [ambiguous.2])
       obtain ⟨start, startModels⟩ := MStore.has_model MStore.safe_nil
       exact none' start startModels (by rw [Ctx.realize_map_lift]; exact ctxOk) least.elaboration
         least.ty (by rw [Ctx.realize_map_lift]; exact typing)
@@ -2338,19 +2433,35 @@ theorem inferIn_error {sig : Signature} {ctx : Ctx Empty} {src : Source} {error 
   | error e =>
       rw [openRun] at run
       cases run
-      obtain ⟨call, -, bad⟩ := firstProblem_error openRun
-      apply notAmbiguous
-      unfold PendingCall.open? at bad
-      simp only [orElse_some] at bad
-      rcases bad with bad | ⟨-, bad⟩
-      · split at bad
-        · cases bad
-        split at bad <;> simp only [Option.some.injEq, reduceCtorEq] at bad <;>
-          rw [← bad] <;> trivial
-      · split at bad
-        · cases bad
-        split at bad <;> simp only [Option.some.injEq, reduceCtorEq] at bad <;>
-          rw [← bad] <;> trivial
+      obtain ⟨call, mem, bad⟩ := firstProblem_error openRun
+      have ambiguous : inner.reason.IsAmbiguity := by
+        unfold PendingCall.open? at bad
+        simp only [orElse_some] at bad
+        rcases bad with bad | ⟨-, bad⟩
+        · split at bad
+          · cases bad
+          split at bad <;> simp only [Option.some.injEq, reduceCtorEq] at bad <;>
+            rw [← bad] <;> trivial
+        · split at bad
+          · cases bad
+          split at bad <;> simp only [Option.some.injEq, reduceCtorEq] at bad <;>
+            rw [← bad] <;> trivial
+      refine call_bad models (decided.inStore call mem) (decided.stuck call mem)
+        (clear ambiguous).1 bad ?_
+      have : ∀ {before after : List PendingCall} {notes : List Note},
+          List.Forall₂ PendingCall.SameCall before after → CallsOk sig w before notes →
+          ∀ c ∈ after, ∃ note, (c.realize w).Ok sig note := by
+        intro before after notes same
+        induction same generalizing notes with
+        | nil => simp
+        | cons head _ ih =>
+            intro h c mem
+            cases h with
+            | cons first rest =>
+                rcases List.mem_cons.mp mem with rfl | mem
+                · exact ⟨_, SameCall.realize head w ▸ first⟩
+                · exact ih rest c mem
+      exact this decided.same ok.calls call mem
   | ok _ =>
   rw [openRun] at run
   dsimp only at run
@@ -2359,7 +2470,7 @@ theorem inferIn_error {sig : Signature} {ctx : Ctx Empty} {src : Source} {error 
       rw [typesRun] at run
       cases run
       obtain ⟨pending, mem, bad⟩ := firstProblem_error typesRun
-      exact types_bad models bad notAmbiguous (ok.types pending mem)
+      exact types_bad models bad (fun h => (clear h).1) (ok.types pending mem)
   | ok _ =>
   rw [typesRun] at run
   dsimp only at run
@@ -2368,7 +2479,7 @@ theorem inferIn_error {sig : Signature} {ctx : Ctx Empty} {src : Source} {error 
       rw [lambdasRun] at run
       cases run
       obtain ⟨lambda, mem, bad⟩ := firstProblem_error lambdasRun
-      exact lambda_bad models bad notAmbiguous (ok.lambdas lambda mem)
+      exact lambda_bad models bad (fun h => (clear h).1) (ok.lambdas lambda mem)
   | ok _ =>
   rw [lambdasRun] at run
   dsimp only at run
@@ -2416,14 +2527,14 @@ theorem inferIn_error {sig : Signature} {ctx : Ctx Empty} {src : Source} {error 
   | error e =>
       rw [argumentRun] at run
       cases run
-      obtain ⟨call, -, bad⟩ := firstProblem_error argumentRun
-      apply notAmbiguous
+      obtain ⟨call, mem, bad⟩ := firstProblem_error argumentRun
       unfold PendingCall.openArgument? at bad
       dsimp only at bad
       split at bad
-      · simp only [Option.some.injEq] at bad
-        rw [← bad]
-        trivial
+      · rename_i open'
+        simp only [Option.some.injEq] at bad
+        have noAffine := (clear (by rw [← bad]; trivial)).1
+        exact noAffine.noDb ((decided.inStore call mem).lendable open'.1).1
       · cases bad
   | ok _ =>
       rw [argumentRun] at run

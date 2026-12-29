@@ -12,6 +12,9 @@ get a db (`inferProgram`). For each:
 * `infer_eq_ok_iff`, `infer_eq_error_iff`: inference accepts exactly the
   programs that have a least typing (`IsLeastTyping`), and returns it, except
   that it may report that something is ambiguous (`IsAmbiguity`).
+* `infer_eq_ok_iff_of_noAffine`: without dbs, and with every signature that has
+  binders written out in full, nothing is ever ambiguous, so there is no
+  exception.
 * `infer_type_safety`: an accepted closed program whose matches are
   exhaustive and whose use of dbs is `Affine` never gets stuck.
 * `program_no_stale_reads`: the same for a whole program, which owns its db,
@@ -74,7 +77,8 @@ private theorem inferIn_eq_ok_iff {sig : Signature} {k : Nat} {ctx : Ctx Empty} 
       · intro equal
         cases equal
       · rintro ⟨least, clear⟩
-        exact (inferIn_error ctxWF ctxOk run (clear error rfl) ⟨result, least⟩).elim
+        exact (inferIn_error ctxWF ctxOk run (fun h => absurd h (clear error rfl))
+          ⟨result, least⟩).elim
 
 /-- **Soundness and completeness.** `infer` returns `result` exactly if it is
 the program's least typing and inference finds nothing ambiguous. -/
@@ -106,6 +110,22 @@ theorem infer_eq_error_iff {sig : Signature} {src : Source} :
       | error error => exact ⟨error, rfl⟩
       | ok result => exact (none ⟨result, (infer_eq_ok_iff.mp run).1⟩).elim
     · exact ⟨error, rejected⟩
+
+/-- **Without dbs, nothing is ambiguous.** In a signature without affine types,
+`infer` accepts exactly the programs that have a least typing, as long as
+signatures with binders are written out in full
+(`Expr.signaturesComplete`). -/
+theorem infer_eq_ok_iff_of_noAffine {sig : Signature} {src : Source} {result : InferenceResult}
+    (noAffine : sig.NoAffine) (complete : src.signaturesComplete = true) :
+    infer sig src = .ok result ↔ IsLeastTyping sig 0 [] src result := by
+  refine ⟨fun accepted => (infer_eq_ok_iff.mp accepted).1, fun least => ?_⟩
+  have none' := fun error (rejected : inferIn sig 0 [] src = .error error) =>
+    inferIn_error Ctx.wf_nil Ctx.modesOk_nil rejected (fun _ => ⟨noAffine, complete⟩)
+      ⟨result, least⟩
+  refine infer_eq_ok_iff.mpr ⟨least, fun error rejected => ?_⟩
+  cases run : inferIn sig 0 [] src with
+  | error error => exact (none' error run).elim
+  | ok found => simp [infer, inferWithTypes, run, Except.map] at rejected
 
 /-- An accepted program elaborates, as the whole program (no db, depth 0,
 reading nothing). -/
@@ -340,6 +360,9 @@ three standard axioms. -/
 
 /-- info: 'EPL.infer_eq_ok_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms infer_eq_ok_iff
+
+/-- info: 'EPL.infer_eq_ok_iff_of_noAffine' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms infer_eq_ok_iff_of_noAffine
 
 /-- info: 'EPL.infer_eq_error_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms infer_eq_error_iff

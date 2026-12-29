@@ -61,10 +61,10 @@ private theorem Keeps.mode {store later : MStore} (keeps : Keeps store later) {m
 
 private theorem Keeps.call {sig : Signature} {store later : MStore} (keeps : Keeps store later)
     {call : PendingCall} (good : call.InStore sig store) : call.InStore sig later := by
-  obtain ⟨⟨ma, ms, mk⟩, ⟨ea, es, ek⟩, argumentTy, locals, eff, lendable⟩ := good
+  obtain ⟨⟨ma, ms, mk⟩, ⟨ea, es, ek⟩, argumentTy, locals, eff, lendable, localsDb⟩ := good
   exact ⟨⟨(keeps.mode ⟨ma, ms⟩).1, (keeps.mode ⟨ma, ms⟩).2, mk⟩,
     ⟨(keeps.eff ⟨ea, es⟩).1, (keeps.eff ⟨ea, es⟩).2, ek⟩, keeps.ty argumentTy,
-    fun ty mem => keeps.ty (locals ty mem), keeps.eff eff, lendable⟩
+    fun ty mem => keeps.ty (locals ty mem), keeps.eff eff, lendable, localsDb⟩
 
 private theorem Keeps.lambda {store later : MStore} (keeps : Keeps store later)
     {lambda : PendingLambda} (good : lambda.InStore store) : lambda.InStore later :=
@@ -83,7 +83,8 @@ private theorem sameCall_inStore {sig : Signature} {store : MStore} {before afte
     (same : before.SameCall after) (good : before.InStore sig store) :
     after.InStore sig store := by
   rw [← same]
-  exact ⟨good.mode, good.effect, good.argumentTy, good.locals, good.eff, good.lendable⟩
+  exact ⟨good.mode, good.effect, good.argumentTy, good.locals, good.eff, good.lendable,
+                good.localsDb⟩
 
 private theorem sameCall_realize {before after : PendingCall} (same : before.SameCall after)
     (valuation : Valuation) : before.realize valuation = after.realize valuation := by
@@ -936,6 +937,21 @@ end RhsChecked
 
 /-! ## The case -/
 
+/-- An annotation written out in full stays so. -/
+private theorem written_vars {store later : MStore} {level : Nat} {template : Template}
+    (written : template.vars = []) : (later.apply (store.allocate level template).1).vars = [] := by
+  have closed : ∀ {A B : Type} (f : A → Ty B) (g : A → Eff B) (h : A → Mode B) (ty : Ty A),
+      ty.vars = [] → (ty.bind f g h).vars = [] := by
+    intro A B f g h ty none
+    apply List.eq_nil_iff_forall_not_mem.mpr
+    intro w mem
+    have absurd' : ∀ v, v ∉ ty.vars := by simp [none]
+    rcases Ty.mem_vars_bind.mp mem with ⟨v, inside, -⟩ | ⟨v, inside, -⟩ | ⟨v, inside, -⟩
+    · exact absurd' v ((sub_vars ty).1 v inside)
+    · exact absurd' v ((sub_vars ty).2.1 v inside)
+    · exact absurd' v ((sub_vars ty).2.2 v inside)
+  exact closed _ _ _ _ (closed _ _ _ _ written)
+
 /-- The explicit-let case of `inferAt_spec`, given the specification of the
 right-hand side and of the body. -/
 theorem inferAt_letPoly_spec {sig : Signature} {ann : PolyAnn Template} {rhs body : Source}
@@ -1001,7 +1017,7 @@ theorem inferAt_letPoly_spec {sig : Signature} {ann : PolyAnn Template} {rhs bod
     unfold InferSpec
     rw [run]
     rcases rhsRun with ambiguous | none
-    · exact .inl ambiguous
+    · exact .inl ⟨ambiguous.1, by simp [Expr.signaturesComplete, ambiguous.2]⟩
     refine .inr fun valuation models ctxOk elaboration ty typing => ?_
     obtain ⟨scheme, rhsElab, bodyElab, completes, skolemWF, rhsTyping, -, -⟩ :=
       typed valuation elaboration ty typing
@@ -1070,12 +1086,15 @@ theorem inferAt_letPoly_spec {sig : Signature} {ann : PolyAnn Template} {rhs bod
         have checked := rhsChecked pre annWF rhsPost unifies decides
         simp only [MStore.unifyAt, unifies, decides, mapError_ok, Bind.bind, Except.bind, pure,
           Except.pure] at unfold
+        have written := written_vars (store := store) (level := innerDepth k ann)
+          (template := ann.body)
+          (later := PendingLambda.applyKindRule sig decided.2 rhsResult.pending.lambdas)
         generalize PendingLambda.applyKindRule sig decided.2 rhsResult.pending.lambdas = later
-          at checked unfold
+          at checked unfold written
         generalize ({ rhsResult.pending with calls := decided.1 } : Pending) = pending
           at checked unfold
         generalize later.apply (store.allocate (innerDepth k ann) ann.body).1 = completed
-          at checked unfold
+          at checked unfold written
         have levelIff : completed.vars.all (later.levelOf · ≤ k) = true ↔
             completed.LevelBounded later k := by
           rw [List.all_eq_true]
@@ -1088,7 +1107,22 @@ theorem inferAt_letPoly_spec {sig : Signature} {ann : PolyAnn Template} {rhs bod
             rw [unfold, if_pos (mt levelIff.mp outer)]
           unfold InferSpec
           rw [run]
-          exact .inl trivial
+          refine .inl ⟨trivial, ?_⟩
+          -- An annotation without binders is at the outer level, and one without
+          -- holes has no metavariables.
+          have binders : ann.arity + ann.effects + ann.modes ≠ 0 := by
+            intro none
+            apply outer
+            have levels := checked.completedLevels
+            rwa [show innerDepth k ann = k by unfold innerDepth; omega] at levels
+          have holes : ann.body.vars ≠ [] := by
+            intro none
+            apply outer
+            intro id mem
+            rw [written none] at mem
+            cases mem
+          simp only [Expr.signaturesComplete, decide_eq_false binders,
+            List.isEmpty_eq_false_iff.mpr holes, Bool.false_or, Bool.false_and]
         rw [if_neg (not_not.mpr (levelIff.mpr outer))] at unfold
         -- A typing of the whole let is a model in which the bound scheme is
         -- its completion.
@@ -1173,7 +1207,7 @@ theorem inferAt_letPoly_spec {sig : Signature} {ann : PolyAnn Template} {rhs bod
           unfold InferSpec
           rw [run]
           rcases bodyRun with ambiguous | none
-          · exact .inl ambiguous
+          · exact .inl ⟨ambiguous.1, by simp [Expr.signaturesComplete, ambiguous.2]⟩
           refine .inr fun valuation models ctxOk elaboration ty typing => ?_
           obtain ⟨scheme, _, bodyElab, extended, _, completes, laterModels, agree, -, -, -,
             schemeEq, bodyTyping, -⟩ := solved valuation models ctxOk elaboration ty typing
@@ -1239,9 +1273,11 @@ theorem inferAt_letPoly_spec {sig : Signature} {ann : PolyAnn Template} {rhs bod
             rw [List.forall_mem_append, List.forall_mem_map, List.forall_mem_map]
             refine ⟨fun call mem => ?_, fun call mem => ?_⟩
             · have good := keepsBody.call (checked.calls call mem)
-              exact ⟨good.mode, good.effect, good.argumentTy, good.locals, good.eff, good.lendable⟩
+              exact ⟨good.mode, good.effect, good.argumentTy, good.locals, good.eff, good.lendable,
+                good.localsDb⟩
             · have good := bodyPost.callsInStore call mem
-              exact ⟨good.mode, good.effect, good.argumentTy, good.locals, good.eff, good.lendable⟩
+              exact ⟨good.mode, good.effect, good.argumentTy, good.locals, good.eff, good.lendable,
+                good.localsDb⟩
           · show ∀ call ∈ pending.calls.map (PendingCall.under .letRhs) ++
               bodyResult.pending.calls.map (PendingCall.under .letBody), call.Settled sig bodyResult.store
             rw [List.forall_mem_append, List.forall_mem_map, List.forall_mem_map]

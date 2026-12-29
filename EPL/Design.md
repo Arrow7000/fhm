@@ -208,6 +208,7 @@ which error it reports is unconstrained.
 | Theorem | Statement |
 |---|---|
 | `infer_eq_ok_iff`, `inferProgram_eq_ok_iff` | inference returns a result exactly when it is the program's least typing and nothing was found ambiguous |
+| `infer_eq_ok_iff_of_noAffine` | without affine types (so without dbs), and with every signature that has binders written out, nothing is ambiguous: inference accepts exactly the programs with a least typing |
 | `infer_eq_error_iff` | inference rejects exactly the programs without a least typing, and those in which it finds something ambiguous (`IsAmbiguity`) |
 | `infer_type_safety` | an accepted, exhaustive, affine closed program never gets stuck |
 | `program_no_stale_reads` | the same for a program with a db, against any well-formed store: every read sees current data |

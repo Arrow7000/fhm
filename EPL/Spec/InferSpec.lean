@@ -158,13 +158,13 @@ structure InferPost (sig : Signature) (k : Nat) (ctx : Ctx Nat) (locals : Nat) (
         result.realize extended notes = elaboration ∧ result.ty.realize extended = ty
 
 /-- The specification of one run: it either succeeds with `InferPost`, or it
-fails, and then something is ambiguous or the program has no typing under any
-model of the input store. -/
+fails, and then a signature with holes is ambiguous or the program has no
+typing under any model of the input store. -/
 def InferSpec (sig : Signature) (k : Nat) (ctx : Ctx Nat) (locals : Nat) (eff : InfEff)
     (src : Source) (store : MStore) : Prop :=
   match inferAt sig k ctx locals eff src store with
   | .ok result => InferPost sig k ctx locals eff src store result
-  | .error error => error.reason.IsAmbiguity ∨
+  | .error error => (error.reason.IsAmbiguity ∧ src.signaturesComplete = false) ∨
       ∀ valuation, store.Models valuation → (ctx.realize valuation).ModesOk sig →
         ∀ elaboration ty,
           ¬ Typing sig k (ctx.realize valuation) locals (eff.realize valuation) src elaboration ty

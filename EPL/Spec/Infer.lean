@@ -465,7 +465,7 @@ private theorem PendingGood.relabel {sig : Signature} {store : MStore} {p : Pend
   · intro c h
     obtain ⟨old, mem, rfl⟩ := List.mem_map.mp h
     obtain ⟨i, s⟩ := good.calls old mem
-    exact ⟨⟨i.mode, i.effect, i.argumentTy, i.locals, i.eff, i.lendable⟩,
+    exact ⟨⟨i.mode, i.effect, i.argumentTy, i.locals, i.eff, i.lendable, i.localsDb⟩,
       ⟨s.argument, s.via⟩⟩
   · intro t h
     obtain ⟨old, mem, rfl⟩ := List.mem_map.mp h
@@ -481,7 +481,7 @@ private theorem PendingGood.later {sig : Signature} {store store' : MStore} {p :
   refine ⟨?_, fun t h ty m => ty_later later (good.types t h ty m), ?_⟩
   · intro c h
     obtain ⟨i, s⟩ := good.calls c h
-    refine ⟨⟨?_, ?_, ?_, ?_, ?_, i.lendable⟩, ⟨?_, ?_⟩⟩
+    refine ⟨⟨?_, ?_, ?_, ?_, ?_, i.lendable, i.localsDb⟩, ⟨?_, ?_⟩⟩
     · obtain ⟨a, s', w⟩ := i.mode
       have := mode_later later ⟨a, s'⟩
       exact ⟨this.1, this.2, w⟩
@@ -731,7 +731,7 @@ private theorem InferPost.pendingG {sig : Signature} {src : Source} {result : In
 /-- What a failed run guarantees. -/
 private def Fails (sig : Signature) (k : Nat) (ctx : Ctx Nat) (locals : Nat) (eff : InfEff)
     (src : Source) (store : MStore) (error : InferError) : Prop :=
-  error.reason.IsAmbiguity ∨
+  (error.reason.IsAmbiguity ∧ src.signaturesComplete = false) ∨
     ∀ valuation, store.Models valuation → (ctx.realize valuation).ModesOk sig →
       ∀ elaboration ty,
         ¬ Typing sig k (ctx.realize valuation) locals (eff.realize valuation) src elaboration ty
@@ -1187,7 +1187,7 @@ private theorem lambda_spec {sig : Signature} {param : Option Template} {written
       rw [run, bodyRun]; rfl
     refine spec_error run' ?_
     rcases fails with amb | none
-    · exact .inl amb
+    · exact .inl ⟨amb.1, by simp [Expr.signaturesComplete, Expr.signaturesCompleteBranches, amb.2]⟩
     refine .inr fun v models ok e t typing => ?_
     cases typing with
     | lambda semWF semOk effWF _ _ _ matched bodyTyping =>
@@ -1357,7 +1357,7 @@ private theorem fix_spec {sig : Signature} {self : Option Template} {body : Sour
       rw [run, bodyRun]; rfl
     refine spec_error run' ?_
     rcases fails with amb | none
-    · exact .inl amb
+    · exact .inl ⟨amb.1, by simp [Expr.signaturesComplete, Expr.signaturesCompleteBranches, amb.2]⟩
     refine .inr fun v models ok e t typing => ?_
     cases typing with
     | fix semWF semOk _ matched bodyTyping =>
@@ -1479,7 +1479,7 @@ private theorem letNone_spec {sig : Signature} {rhs body : Source}
       rw [run, rhsRun]; rfl
     refine spec_error run' ?_
     rcases fails with amb | none
-    · exact .inl amb
+    · exact .inl ⟨amb.1, by simp [Expr.signaturesComplete, Expr.signaturesCompleteBranches, amb.2]⟩
     refine .inr fun v models ok e t typing => ?_
     cases typing with
     | letMono rhsTyping _ => exact none v models ok _ _ rhsTyping
@@ -1513,7 +1513,7 @@ private theorem letNone_spec {sig : Signature} {rhs body : Source}
       rw [bodyRun]; rfl
     refine spec_error run' ?_
     rcases fails with amb | none
-    · exact .inl amb
+    · exact .inl ⟨amb.1, by simp [Expr.signaturesComplete, Expr.signaturesCompleteBranches, amb.2]⟩
     refine .inr fun v models ok e t typing => ?_
     cases typing with
     | letMono rhsTyping bodyTyping =>
@@ -1699,6 +1699,14 @@ private theorem localTys_realize (sig : Signature) (ctx : Ctx Nat) (locals : Nat
   simp only [Function.comp, depth]
   split <;> rfl
 
+private theorem localTys_hasDb {sig : Signature} {ctx : Ctx Nat} {locals : Nat} {ty : InfTy}
+    (h : some ty ∈ localTys sig ctx locals) : sig.HasDb := by
+  unfold localTys at h
+  obtain ⟨scheme, -, eq⟩ := List.mem_map.mp h
+  split at eq
+  · rename_i both; exact both.1
+  · cases eq
+
 private theorem localTys_good {sig : Signature} {store : MStore}
     (pre : InferPre k ctx locals eff store) {ty : InfTy}
     (h : some ty ∈ localTys sig ctx locals) :
@@ -1742,7 +1750,7 @@ private theorem app_spec {sig : Signature} {function argument : Source}
       rw [run, fRun]; rfl
     refine spec_error run' ?_
     rcases fails with amb | none
-    · exact .inl amb
+    · exact .inl ⟨amb.1, by simp [Expr.signaturesComplete, Expr.signaturesCompleteBranches, amb.2]⟩
     refine .inr fun v models ok e t typing => ?_
     obtain ⟨_, _, _, _, _, _, functionTyping, _⟩ :=
       (typing_app_iff (pre.ctx_wf models) ok
@@ -1787,7 +1795,7 @@ private theorem app_spec {sig : Signature} {function argument : Source}
       rw [aRun]; rfl
     refine spec_error run' ?_
     rcases fails with amb | none
-    · exact .inl amb
+    · exact .inl ⟨amb.1, by simp [Expr.signaturesComplete, Expr.signaturesCompleteBranches, amb.2]⟩
     refine .inr fun v models ok e t typing => ?_
     obtain ⟨_, _, _, _, _, _, v1, _, _, aTyping, _, _, models1, _, _, _, _, ctxEq, effEq⟩ :=
       first v models ok e t typing
@@ -1907,7 +1915,8 @@ private theorem app_spec {sig : Signature} {function argument : Source}
     obtain rfl := List.mem_singleton.mp h
     refine ⟨⟨⟨modeG4.allocated, modeG4.sorted, _, modeG4.wf⟩,
       ⟨latentG4.allocated, latentG4.sorted, _, latentG4.wf⟩,
-      ⟨aG4.allocated, aG4.sorted⟩, fun ty m => ?_, ⟨effG4.allocated, effG4.sorted⟩, ?_⟩,
+      ⟨aG4.allocated, aG4.sorted⟩, fun ty m => ?_, ⟨effG4.allocated, effG4.sorted⟩, ?_,
+        fun ty m => localTys_hasDb m⟩,
       ⟨fun d => (by cases d), fun via d => (by cases d)⟩⟩
     · exact localTys_good (pre.later later) m
     · intro lendable
@@ -2153,7 +2162,8 @@ private def BranchesSpec (sig : Signature) (k : Nat) (ctx : Ctx Nat) (locals : N
   match inferBranches sig k ctx locals eff decl args resultTy branches store with
   | .ok result => BranchesPost sig k ctx locals eff decl args resultTy branches store
       result.1.1.1 result.1.1.2 result.2
-  | .error error => error.reason.IsAmbiguity ∨
+  | .error error =>
+      (error.reason.IsAmbiguity ∧ Expr.signaturesCompleteBranches branches = false) ∨
       ∀ v, store.Models v → (ctx.realize v).ModesOk sig → ArgsOk sig args v →
         ∀ branchesElab, ¬ List.Forall₂ (BranchTyped sig (fun _ _ _ _ _ _ _ => True) k
           (ctx.realize v) locals (eff.realize v) decl (args.map (·.realize v))
@@ -2304,7 +2314,7 @@ private theorem branches_spec {sig : Signature} {decl : DataDecl} {args : List I
         unfold BranchesSpec
         rw [run']
         rcases fails with amb | none
-        · exact .inl amb
+        · exact .inl ⟨amb.1, by simp [Expr.signaturesComplete, Expr.signaturesCompleteBranches, amb.2]⟩
         refine .inr fun v models ok argsOk branchesElab typed => ?_
         cases typed with
         | cons headTyped _ =>
@@ -2404,7 +2414,7 @@ private theorem branches_spec {sig : Signature} {decl : DataDecl} {args : List I
           unfold BranchesSpec
           rw [run']
           rcases restSpec with amb | none
-          · exact .inl amb
+          · exact .inl ⟨amb.1, by simp [Expr.signaturesComplete, Expr.signaturesCompleteBranches, amb.2]⟩
           refine .inr fun v models ok argsOk branchesElab typed => ?_
           cases typed with
           | cons headTyped restTyped =>
@@ -2701,7 +2711,7 @@ private theorem match_spec {sig : Signature} {scrutinee : Source}
       rw [run, sRun]; rfl
     refine spec_error run' ?_
     rcases fails with amb | none
-    · exact .inl amb
+    · exact .inl ⟨amb.1, by simp [Expr.signaturesComplete, Expr.signaturesCompleteBranches, amb.2]⟩
     refine .inr fun v models ok e t typing => ?_
     obtain ⟨_, _, _, scrutTyping, _⟩ := invert v models ok e t typing
     exact none v models ok _ _ scrutTyping
@@ -2860,7 +2870,7 @@ private theorem match_spec {sig : Signature} {scrutinee : Source}
         rw [run, branchRun]; rfl
       refine spec_error run' ?_
       rcases branchSpec with amb | none
-      · exact .inl amb
+      · exact .inl ⟨amb.1, by simp [Expr.signaturesComplete, Expr.signaturesCompleteBranches, amb.2]⟩
       refine .inr fun v models ok e t typing => ?_
       obtain ⟨v', _, _, _, models', _, _, _, argsOk, ok', _, typed, _⟩ :=
         chain v models ok e t typing
