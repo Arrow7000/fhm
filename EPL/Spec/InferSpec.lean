@@ -1,5 +1,5 @@
 import EPL.Least
-import EPL.Spec.Pending
+import EPL.Spec.Ambiguous
 import EPL.Spec.Store
 
 /-!
@@ -10,10 +10,12 @@ import EPL.Spec.Store
 * *sound*: under every model of the resulting store that makes the pending
   calls right, the program elaborates as inferred;
 * *principal*: every typing of the program, under any model of the initial
-  store, is such a model.
+  store, is such a model;
+* *loose*: every model of the resulting store, whatever it makes of the pending
+  calls, is a loose typing of the program (`LooseTyping`).
 
-A run that fails either found something ambiguous, or the program has no
-typing at all. The proof is `inferAt_spec` (`EPL.Spec.Infer`).
+If a run fails, the program has no typing, or a signature in it is not
+`Settled` (`InferFails`). The proof is `inferAt_spec` (`EPL.Spec.Infer`).
 -/
 
 namespace EPL
@@ -114,6 +116,14 @@ def Inferred.realize (result : Inferred) (valuation : Valuation) (notes : List N
   (result.elaboration.realize valuation).fill notes
     (result.pending.lambdas.map (·.mode.realize valuation))
 
+/-- What is pending under a valuation, as the checks of a loose typing, with
+`notes` on the calls. -/
+def Pending.checks (pending : Pending) (valuation : Valuation) (notes : List Note) : Checks :=
+  ⟨(pending.calls.map (·.realize valuation)).zip notes,
+    pending.types.map fun types => (types.kind, types.types.map (·.realize valuation)),
+    pending.lambdas.map fun lambda =>
+      (lambda.written, lambda.mode.realize valuation, lambda.paramTy.realize valuation)⟩
+
 /-- What a successful run at depth `k` guarantees. -/
 structure InferPost (sig : Signature) (k : Nat) (ctx : Ctx Nat) (locals : Nat) (eff : InfEff)
     (src : Source) (store : MStore) (result : Inferred) : Prop where
@@ -148,6 +158,13 @@ structure InferPost (sig : Signature) (k : Nat) (ctx : Ctx Nat) (locals : Nat) (
       ∀ notes, (ctx.realize valuation).ModesOk sig → result.pending.Ok sig valuation notes →
         Elaborates sig k (ctx.realize valuation) locals (eff.realize valuation) src
           (result.realize valuation notes) (result.ty.realize valuation)
+  /-- Under every model of the result, whatever becomes of the pending calls, the
+  program is loosely typed as inferred. -/
+  loose : ∀ valuation, result.store.Models valuation → ∀ notes,
+    notes.length = result.pending.calls.length →
+      LooseTyping sig k (ctx.realize valuation) locals (eff.realize valuation) src
+        (result.realize valuation notes) (result.pending.checks valuation notes)
+        (result.ty.realize valuation)
   /-- Every typing, under any model of the input, is a realization of the
   result, with the pending calls right. -/
   principal : ∀ valuation, store.Models valuation → (ctx.realize valuation).ModesOk sig →
@@ -157,16 +174,44 @@ structure InferPost (sig : Signature) (k : Nat) (ctx : Ctx Nat) (locals : Nat) (
         result.pending.Ok sig extended notes ∧
         result.realize extended notes = elaboration ∧ result.ty.realize extended = ty
 
+/-- What a run that fails with `error` guarantees: the program has no typing at
+all. If the error is an ambiguity, that is only so if every signature with
+binders is written out, or if only typings count in which the holes of every
+signature are `Settled`. (`Det` says which typings count: `TypingWith sig Det`.) -/
+def InferFails (sig : Signature) (k : Nat) (ctx : Ctx Nat) (locals : Nat) (eff : InfEff)
+    (src : Source) (store : MStore) (error : InferError) : Prop :=
+  ∀ Det : LetCondition,
+    (error.reason.IsAmbiguity → src.signaturesComplete = true ∨
+      ∀ k ctx locals eff ann rhs scheme,
+        Det k ctx locals eff ann rhs scheme → Settled sig k ctx locals eff ann rhs scheme) →
+    ∀ valuation, store.Models valuation → (ctx.realize valuation).ModesOk sig →
+      ∀ elaboration ty,
+        ¬ TypingWith sig Det k (ctx.realize valuation) locals (eff.realize valuation) src
+          elaboration ty
+
+/-- A run that fails because there is no typing at all. -/
+theorem InferFails.of_none {sig : Signature} {k : Nat} {ctx : Ctx Nat} {locals : Nat}
+    {eff : InfEff} {src : Source} {store : MStore} {error : InferError}
+    (none' : ∀ valuation, store.Models valuation → (ctx.realize valuation).ModesOk sig →
+      ∀ elaboration ty,
+        ¬ Typing sig k (ctx.realize valuation) locals (eff.realize valuation) src elaboration ty) :
+    InferFails sig k ctx locals eff src store error :=
+  fun _ _ v models ok e t typing =>
+    none' v models ok e t (TypingWith.mono (fun _ _ _ _ _ _ _ _ => trivial) typing)
+
+/-- Every typing is an ordinary one. -/
+theorem TypingWith.plain {sig : Signature} {Det : LetCondition} {src : Source}
+    {elaboration : Elab} {ty : SemTy} {ctx : Ctx Empty} {eff : SemEff}
+    (typing : TypingWith sig Det k ctx locals eff src elaboration ty) :
+    Typing sig k ctx locals eff src elaboration ty :=
+  TypingWith.mono (fun _ _ _ _ _ _ _ _ => trivial) typing
+
 /-- The specification of one run: it either succeeds with `InferPost`, or it
-fails, and then a signature with holes is ambiguous or the program has no
-typing under any model of the input store. -/
+fails with `InferFails`. -/
 def InferSpec (sig : Signature) (k : Nat) (ctx : Ctx Nat) (locals : Nat) (eff : InfEff)
     (src : Source) (store : MStore) : Prop :=
   match inferAt sig k ctx locals eff src store with
   | .ok result => InferPost sig k ctx locals eff src store result
-  | .error error => (error.reason.IsAmbiguity ∧ src.signaturesComplete = false) ∨
-      ∀ valuation, store.Models valuation → (ctx.realize valuation).ModesOk sig →
-        ∀ elaboration ty,
-          ¬ Typing sig k (ctx.realize valuation) locals (eff.realize valuation) src elaboration ty
+  | .error error => InferFails sig k ctx locals eff src store error
 
 end EPL

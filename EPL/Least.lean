@@ -111,7 +111,11 @@ errors that a program with a least typing can get, when that typing only
 shows by trying out the possibilities, which inference does not do. For
 example, with `db : !Db v` a parameter and `p : Person _` another, in a
 function whose signature says that it reads nothing, `p.age` can only read
-through `db`, so `_` must be `v`; inference asks for `v` to be written. -/
+through `db`, so `_` must be `v`; inference asks for `v` to be written.
+
+`Ambiguous` and `Settled` (`EPL.Spec.Ambiguous`) say, without mentioning
+inference, when something is ambiguous, and `infer_complete` that inference
+reports one of these errors only then. -/
 def InferErrorReason.IsAmbiguity : InferErrorReason → Prop
   | .ambiguousRead | .ambiguousSignature .. | .undeterminedOwned _ => True
   | _ => False

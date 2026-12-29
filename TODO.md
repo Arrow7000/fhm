@@ -497,10 +497,11 @@ The design is in [docs/versioned-db.md](./docs/versioned-db.md).
 - [ ] **A draft that links to rows it inserts itself.**
 - [ ] **Variadic `persist`.**
 - [ ] **Whether columns get names** in the core.
-- [ ] **When inference may say "ambiguous".** `infer_eq_ok_iff` excuses every
-      program that inference itself calls ambiguous (`IsAmbiguity`), so an
-      inference that called everything ambiguous would satisfy it too. The
-      cases need a condition that does not mention inference.
+- [ ] **Whether inference accepts more than `infer_complete` promises.** The
+      theorem says that a reported ambiguity is a real one (`Settled`,
+      `Ambiguous`). The converse, that an accepted program is never one of
+      these, is false for a `_` that stands for a function type whose mode only
+      the kind rule fixes, and unproved otherwise.
 - [ ] **Getting at a row just inserted.** `persist` returns only the db, so the
       new row has to be found with a query.
 - [ ] **`==`** on rows of one version and on plain data. There is only `<`.

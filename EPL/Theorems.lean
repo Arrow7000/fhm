@@ -15,6 +15,9 @@ get a db (`inferProgram`). For each:
 * `infer_eq_ok_iff_of_noAffine`: without dbs, and with every signature that has
   binders written out in full, nothing is ever ambiguous, so there is no
   exception.
+* `infer_complete`, `inferProgram_complete`: in general, when inference reports
+  an ambiguity, the types really leave something open. `Settled` and
+  `Ambiguous` say what that means without mentioning inference.
 * `infer_type_safety`: an accepted closed program whose matches are
   exhaustive and whose use of dbs is `Affine` never gets stuck.
 * `program_no_stale_reads`: the same for a whole program, which owns its db,
@@ -77,8 +80,7 @@ private theorem inferIn_eq_ok_iff {sig : Signature} {k : Nat} {ctx : Ctx Empty} 
       · intro equal
         cases equal
       · rintro ⟨least, clear⟩
-        exact (inferIn_error ctxWF ctxOk run (fun h => absurd h (clear error rfl))
-          ⟨result, least⟩).elim
+        exact (inferIn_error ctxWF ctxOk run least fun h => absurd h (clear error rfl)).elim
 
 /-- **Soundness and completeness.** `infer` returns `result` exactly if it is
 the program's least typing and inference finds nothing ambiguous. -/
@@ -111,21 +113,41 @@ theorem infer_eq_error_iff {sig : Signature} {src : Source} :
       | ok result => exact (none ⟨result, (infer_eq_ok_iff.mp run).1⟩).elim
     · exact ⟨error, rejected⟩
 
+/-- A program with a least typing is accepted, if no error could be an
+ambiguity. -/
+private theorem inferIn_complete {sig : Signature} {k : Nat} {ctx : Ctx Empty} {src : Source}
+    {result : InferenceResult} (ctxWF : ctx.WF k) (ctxOk : ctx.ModesOk sig)
+    (least : IsLeastTyping sig k ctx src result)
+    (clear : (sig.NoAffine ∧ src.signaturesComplete = true) ∨
+      (TypingWith sig (Settled sig) k ctx ctx.length .pure src result.elaboration result.ty ∧
+        ¬ Ambiguous sig k ctx src result)) :
+    (inferIn sig k ctx src).map Prod.fst = .ok result := by
+  cases run : inferIn sig k ctx src with
+  | error error => exact (inferIn_error ctxWF ctxOk run least fun _ => clear).elim
+  | ok found =>
+      obtain ⟨found, types⟩ := found
+      rw [least.unique (inferIn_ok ctxWF ctxOk run)]
+      rfl
+
 /-- **Without dbs, nothing is ambiguous.** In a signature without affine types,
 `infer` accepts exactly the programs that have a least typing, as long as
 signatures with binders are written out in full
 (`Expr.signaturesComplete`). -/
 theorem infer_eq_ok_iff_of_noAffine {sig : Signature} {src : Source} {result : InferenceResult}
     (noAffine : sig.NoAffine) (complete : src.signaturesComplete = true) :
-    infer sig src = .ok result ↔ IsLeastTyping sig 0 [] src result := by
-  refine ⟨fun accepted => (infer_eq_ok_iff.mp accepted).1, fun least => ?_⟩
-  have none' := fun error (rejected : inferIn sig 0 [] src = .error error) =>
-    inferIn_error Ctx.wf_nil Ctx.modesOk_nil rejected (fun _ => ⟨noAffine, complete⟩)
-      ⟨result, least⟩
-  refine infer_eq_ok_iff.mpr ⟨least, fun error rejected => ?_⟩
-  cases run : inferIn sig 0 [] src with
-  | error error => exact (none' error run).elim
-  | ok found => simp [infer, inferWithTypes, run, Except.map] at rejected
+    infer sig src = .ok result ↔ IsLeastTyping sig 0 [] src result :=
+  ⟨fun accepted => (infer_eq_ok_iff.mp accepted).1, fun least =>
+    inferIn_complete Ctx.wf_nil Ctx.modesOk_nil least (.inl ⟨noAffine, complete⟩)⟩
+
+/-- **An ambiguity is a real one.** `infer` accepts every program that has a
+least typing, if the holes of its signatures are settled by their definitions
+(`Settled`) and it is not `Ambiguous`. Neither mentions inference. So when it
+says that something is ambiguous, the types really leave it open. -/
+theorem infer_complete {sig : Signature} {src : Source} {result : InferenceResult}
+    (least : IsLeastTyping sig 0 [] src result)
+    (settled : TypingWith sig (Settled sig) 0 [] 0 .pure src result.elaboration result.ty)
+    (unambiguous : ¬ Ambiguous sig 0 [] src result) : infer sig src = .ok result :=
+  inferIn_complete Ctx.wf_nil Ctx.modesOk_nil least (.inr ⟨settled, unambiguous⟩)
 
 /-- An accepted program elaborates, as the whole program (no db, depth 0,
 reading nothing). -/
@@ -160,6 +182,14 @@ theorem inferProgram_eq_ok_iff {sig : Signature} {src : Source} {result : Infere
       IsLeastTyping sig 1 programCtx src result ∧
         ∀ error, inferProgram sig src = .error error → ¬ error.reason.IsAmbiguity :=
   inferIn_eq_ok_iff programCtx_wf programCtx_modesOk
+
+/-- `infer_complete` for a whole program. -/
+theorem inferProgram_complete {sig : Signature} {src : Source} {result : InferenceResult}
+    (least : IsLeastTyping sig 1 programCtx src result)
+    (settled : TypingWith sig (Settled sig) 1 programCtx 1 .pure src result.elaboration result.ty)
+    (unambiguous : ¬ Ambiguous sig 1 programCtx src result) :
+    inferProgram sig src = .ok result :=
+  inferIn_complete programCtx_wf programCtx_modesOk least (.inr ⟨settled, unambiguous⟩)
 
 /-! ## Accepted programs run safely -/
 
@@ -363,6 +393,12 @@ three standard axioms. -/
 
 /-- info: 'EPL.infer_eq_ok_iff_of_noAffine' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms infer_eq_ok_iff_of_noAffine
+
+/-- info: 'EPL.infer_complete' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms infer_complete
+
+/-- info: 'EPL.inferProgram_complete' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms inferProgram_complete
 
 /-- info: 'EPL.infer_eq_error_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms infer_eq_error_iff

@@ -1859,6 +1859,17 @@ private theorem agree_of_lookup {store : MStore} {first second : Valuation}
             secondModels.equationMode id solved lookupSome,
             realize_solution_eqMode safe firstModels secondModels hget hsol hlevel agree]
 
+/-- Two models that agree on the unsolved metavariables at or below `level`
+agree on all of them there. -/
+theorem MStore.Models.agree_of_unsolved {store : MStore} {first second : Valuation} {level : Nat}
+    (safe : store.Safe) (firstModels : store.Models first) (secondModels : store.Models second)
+    (agree : ∀ m, m < store.length → store.lookup m = none → store.lookupEff m = none →
+      store.lookupMode m = none → store.levelOf m ≤ level → first m = second m) :
+    ∀ id < store.length, store.levelOf id ≤ level → first id = second id := by
+  intro id lt bound
+  obtain ⟨entry, found⟩ := MStore.getElem?_of_lt lt
+  exact agree_of_lookup safe firstModels secondModels found bound agree
+
 /-- Anchored metavariables are determined by the older ones: models that
 agree before `start` agree on every metavariable at or below `level`. -/
 theorem MStore.Anchored.agree {store : MStore} {first second : Valuation} (safe : store.Safe)

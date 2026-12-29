@@ -1156,6 +1156,22 @@ theorem Ctx.realize_congr {ctx : Ctx Nat} {first second : Valuation} {frontier :
   simpa [Scheme.realize, Scheme.bind, Ty.realize] using
     Ty.realize_congr (ty := body) (allocated ⟨arity, effects, modes, body⟩ hscheme) agree
 
+/-- Valuations that agree on a context's metavariables realize it alike. -/
+theorem Ctx.realize_congr_vars {ctx : Ctx Nat} {first second : Valuation}
+    (agree : ∀ scheme ∈ ctx, ∀ id ∈ scheme.body.vars, first id = second id) :
+    ctx.realize first = ctx.realize second := by
+  unfold Ctx.realize
+  apply List.map_congr_left
+  intro scheme mem
+  have all := Ty.allVars_of_forall_vars (P := fun id => first id = second id)
+    (ty := scheme.body) (agree scheme mem)
+  have same : scheme.body.realize first = scheme.body.realize second :=
+    Ty.bind_congr
+      (fun id hid => congrArg SSolution.tyOf (all.1 id hid))
+      (fun id hid => congrArg SSolution.effOf (all.2.1 id hid))
+      (fun id hid => congrArg SSolution.modeOf (all.2.2 id hid))
+  simpa [Scheme.realize, Scheme.bind, Ty.realize] using same
+
 /-- Valuations that agree on the metavariables at or below `level` realize a
 context whose metavariables are all at or below `level` alike. -/
 theorem Ctx.realize_congr_levels {ctx : Ctx Nat} {store : MStore} {first second : Valuation}

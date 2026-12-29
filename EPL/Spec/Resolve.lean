@@ -1,4 +1,5 @@
 import EPL.Spec.Infer
+import EPL.Spec.Contested
 import EPL.Spec.Least
 
 /-!
@@ -7,8 +8,8 @@ import EPL.Spec.Least
 `inferIn` runs `inferAt`, decides the calls that are left, checks what had to
 wait until the types were solved, and gives what nothing constrains its
 default: `pure` and `borrow`. This file proves that the result is the
-program's least typing (`inferIn_ok`), and that a rejection which is not about
-something ambiguous is right: there is no least typing (`inferIn_error`).
+program's least typing (`inferIn_ok`), and that a rejection is right: there is
+no least typing, or something really is ambiguous (`inferIn_error`).
 
 **Proof outline.** Let `store` be the store once the calls are decided. The
 *default valuation* gives unsolved type metavariables `Int`, effects `pure`
@@ -23,207 +24,6 @@ of its metavariables gives a second typing, and no typing is below both.
 -/
 
 namespace EPL
-
-/-! ## Variables of resolved types -/
-
-mutual
-private theorem Ty.wellSorted_subst {store : MStore} {σ : Ty.Subst Nat Nat}
-    (var : ∀ v, store.sortOf v = some .type → (σ.var v).WellSorted store)
-    (effVar : ∀ v, store.sortOf v = some .effect → (σ.effVar v).WellSorted store)
-    (modeVar : ∀ v, store.sortOf v = some .mode → (σ.modeVar v).WellSorted store)
-    (bvar : ∀ i, (σ.bvar i).WellSorted store) (rigid : ∀ i, (σ.rigid i).WellSorted store)
-    (effBvar : ∀ i, (σ.effBvar i).WellSorted store)
-    (effRigid : ∀ i, (σ.effRigid i).WellSorted store)
-    (modeBvar : ∀ i, (σ.modeBvar i).WellSorted store)
-    (modeRigid : ∀ i, (σ.modeRigid i).WellSorted store)
-    (ty : InfTy) (sorted : ty.WellSorted store) : (ty.subst σ).WellSorted store := by
-  cases ty with
-  | prim _ | con _ => simp [Ty.subst, Ty.WellSorted, Ty.typeVars, Ty.effectVars, Ty.modeVars]
-  | bvar i => exact bvar i
-  | rigid i => exact rigid i
-  | var v => exact var v (sorted.1 v (by simp [Ty.typeVars]))
-  | arrow domain mode effect codomain =>
-      simp only [Ty.WellSorted, Ty.typeVars, Ty.effectVars, Ty.modeVars, List.forall_mem_append]
-        at sorted
-      obtain ⟨⟨⟨t1, t2⟩, t3⟩, ⟨⟨e1, e2⟩, e3⟩, ⟨⟨m1, m2⟩, m3⟩, m4⟩ := sorted
-      have d := Ty.wellSorted_subst var effVar modeVar bvar rigid effBvar effRigid modeBvar
-        modeRigid domain ⟨t1, e1, m1⟩
-      have c := Ty.wellSorted_subst var effVar modeVar bvar rigid effBvar effRigid modeBvar
-        modeRigid codomain ⟨t3, e3, m4⟩
-      have e := Eff.wellSorted_subst var effVar modeVar bvar rigid effBvar effRigid modeBvar
-        modeRigid effect ⟨t2, e2, m3⟩
-      have m : (mode.subst σ).WellSorted store := by
-        cases mode with
-        | borrow | own => simp [Mode.subst, Mode.WellSorted, Mode.vars]
-        | bvar i => exact modeBvar i
-        | rigid i => exact modeRigid i
-        | var v => exact modeVar v (m2 v (by simp [Mode.vars]))
-      simp only [Ty.subst, Ty.WellSorted, Ty.typeVars, Ty.effectVars, Ty.modeVars,
-        List.forall_mem_append]
-      exact ⟨⟨⟨d.1, e.1⟩, c.1⟩, ⟨⟨d.2.1, e.2.1⟩, c.2.1⟩, ⟨⟨d.2.2, m⟩, e.2.2⟩, c.2.2⟩
-  | app function argument =>
-      simp only [Ty.WellSorted, Ty.typeVars, Ty.effectVars, Ty.modeVars, List.forall_mem_append]
-        at sorted
-      obtain ⟨⟨t1, t2⟩, ⟨e1, e2⟩, m1, m2⟩ := sorted
-      have f := Ty.wellSorted_subst var effVar modeVar bvar rigid effBvar effRigid modeBvar
-        modeRigid function ⟨t1, e1, m1⟩
-      have a := Ty.wellSorted_subst var effVar modeVar bvar rigid effBvar effRigid modeBvar
-        modeRigid argument ⟨t2, e2, m2⟩
-      simp only [Ty.subst, Ty.WellSorted, Ty.typeVars, Ty.effectVars, Ty.modeVars,
-        List.forall_mem_append]
-      exact ⟨⟨f.1, a.1⟩, ⟨f.2.1, a.2.1⟩, f.2.2, a.2.2⟩
-
-private theorem Eff.wellSorted_subst {store : MStore} {σ : Ty.Subst Nat Nat}
-    (var : ∀ v, store.sortOf v = some .type → (σ.var v).WellSorted store)
-    (effVar : ∀ v, store.sortOf v = some .effect → (σ.effVar v).WellSorted store)
-    (modeVar : ∀ v, store.sortOf v = some .mode → (σ.modeVar v).WellSorted store)
-    (bvar : ∀ i, (σ.bvar i).WellSorted store) (rigid : ∀ i, (σ.rigid i).WellSorted store)
-    (effBvar : ∀ i, (σ.effBvar i).WellSorted store)
-    (effRigid : ∀ i, (σ.effRigid i).WellSorted store)
-    (modeBvar : ∀ i, (σ.modeBvar i).WellSorted store)
-    (modeRigid : ∀ i, (σ.modeRigid i).WellSorted store)
-    (effect : InfEff) (sorted : effect.WellSorted store) : (effect.subst σ).WellSorted store := by
-  cases effect with
-  | pure => simp [Eff.subst, Eff.WellSorted, Eff.typeVars, Eff.effectVars, Eff.modeVars]
-  | bvar i => exact effBvar i
-  | rigid i => exact effRigid i
-  | var v => exact effVar v (sorted.2.1 v (by simp [Eff.effectVars]))
-  | reads version =>
-      exact Ty.wellSorted_subst var effVar modeVar bvar rigid effBvar effRigid modeBvar
-        modeRigid version sorted
-end
-
-private theorem MStore.apply_wellSorted {store : MStore} {ty : InfTy} (safe : store.Safe)
-    (sorted : ty.WellSorted store) : (store.apply ty).WellSorted store := by
-  have none' : ∀ i : Nat, (Ty.bvar i : InfTy).WellSorted store ∧
-      (Ty.rigid i : InfTy).WellSorted store := by
-    intro i; simp [Ty.WellSorted, Ty.typeVars, Ty.effectVars, Ty.modeVars]
-  refine Ty.wellSorted_subst ?_ ?_ ?_ (fun i => (none' i).1) (fun i => (none' i).2) ?_ ?_ ?_ ?_
-    ty sorted
-  · intro v hv
-    show ((store.lookup v).getD (.var v)).WellSorted store
-    cases h : store.lookup v with
-    | none => simpa [Ty.WellSorted, Ty.typeVars, Ty.effectVars, Ty.modeVars] using hv
-    | some sol =>
-        unfold MStore.lookup at h
-        cases hg : store[v]? with
-        | none => simp [hg] at h
-        | some entry =>
-            cases hs : entry.solution with
-            | none => simp [hg, hs] at h
-            | some x =>
-                cases x <;> simp [hg, hs] at h
-                subst h
-                exact safe.solutionsSorted v entry _ hg hs
-  · intro v hv
-    show ((store.lookupEff v).getD (.var v)).WellSorted store
-    cases h : store.lookupEff v with
-    | none => simpa [Eff.WellSorted, Eff.typeVars, Eff.effectVars, Eff.modeVars] using hv
-    | some sol =>
-        unfold MStore.lookupEff at h
-        cases hg : store[v]? with
-        | none => simp [hg] at h
-        | some entry =>
-            cases hs : entry.solution with
-            | none => simp [hg, hs] at h
-            | some x =>
-                cases x <;> simp [hg, hs] at h
-                subst h
-                exact safe.solutionsSorted v entry _ hg hs
-  · intro v hv
-    show ((store.lookupMode v).getD (.var v)).WellSorted store
-    cases h : store.lookupMode v with
-    | none => simpa [Mode.WellSorted, Mode.vars] using hv
-    | some sol =>
-        unfold MStore.lookupMode at h
-        cases hg : store[v]? with
-        | none => simp [hg] at h
-        | some entry =>
-            cases hs : entry.solution with
-            | none => simp [hg, hs] at h
-            | some x =>
-                cases x <;> simp [hg, hs] at h
-                subst h
-                exact safe.solutionsSorted v entry _ hg hs
-  all_goals intro i; simp [MStore.subst, Ty.Subst.ofVars, Eff.WellSorted, Mode.WellSorted,
-    Eff.typeVars, Eff.effectVars, Eff.modeVars, Mode.vars]
-
-/-! ## Unsolved metavariables -/
-
-/-- `?v` is an unsolved metavariable of sort `sort`. -/
-private def MStore.Open (store : MStore) (sort : MSort) (v : Nat) : Prop :=
-  (store[v]?).map (fun entry => (entry.sort, entry.solution)) = some (sort, none)
-
-private instance (store : MStore) (sort : MSort) (v : Nat) : Decidable (store.Open sort v) :=
-  inferInstanceAs (Decidable (_ = _))
-
-private theorem MStore.Open.entry {store : MStore} {sort : MSort} {v : Nat}
-    (isOpen : store.Open sort v) : ∃ level, store[v]? = some ⟨sort, level, none⟩ := by
-  unfold MStore.Open at isOpen
-  cases h : store[v]? with
-  | none => simp [h] at isOpen
-  | some entry =>
-      obtain ⟨s, level, solution⟩ := entry
-      simp only [h, Option.map_some, Option.some.injEq, Prod.mk.injEq] at isOpen
-      obtain ⟨rfl, rfl⟩ := isOpen
-      exact ⟨level, rfl⟩
-
-private theorem MStore.Open.lookups {store : MStore} {sort : MSort} {v : Nat}
-    (isOpen : store.Open sort v) :
-    store.lookup v = none ∧ store.lookupEff v = none ∧ store.lookupMode v = none ∧
-      store.sortOf v = some sort ∧ v < store.length := by
-  obtain ⟨level, h⟩ := isOpen.entry
-  refine ⟨by simp [MStore.lookup, h], by simp [MStore.lookupEff, h],
-    by simp [MStore.lookupMode, h], by simp [MStore.sortOf, h], ?_⟩
-  exact (List.getElem?_eq_some_iff.mp h).1
-
-private theorem MStore.open_of {store : MStore} (safe : store.Safe) {sort : MSort} {v : Nat}
-    (sorted : store.sortOf v = some sort)
-    (unsolved : match (motive := MSort → Prop) sort with
-      | .type => store.lookup v = none
-      | .effect => store.lookupEff v = none
-      | .mode => store.lookupMode v = none) : store.Open sort v := by
-  unfold MStore.sortOf at sorted
-  cases h : store[v]? with
-  | none => simp [h] at sorted
-  | some entry =>
-      simp only [h, Option.map_some, Option.some.injEq] at sorted
-      cases hs : entry.solution with
-      | none => simp [MStore.Open, h, sorted, hs]
-      | some x =>
-          rcases safe.sorted v entry x h hs with ⟨es, ty, rfl⟩ | ⟨es, e, rfl⟩ | ⟨es, m, rfl⟩ <;>
-            rw [sorted] at es <;> subst es <;>
-            simp [MStore.lookup, MStore.lookupEff, MStore.lookupMode, h, hs] at unsolved
-
-private theorem MStore.open_apply {store : MStore} {ty : InfTy} (safe : store.Safe)
-    (sorted : ty.WellSorted store) :
-    (∀ v ∈ (store.apply ty).typeVars, store.Open .type v) ∧
-      (∀ v ∈ (store.apply ty).effectVars, store.Open .effect v) ∧
-      (∀ v ∈ (store.apply ty).modeVars, store.Open .mode v) := by
-  have unsolved := MStore.apply_vars_unsolved (ty := ty) safe
-  have sorts := MStore.apply_wellSorted safe sorted
-  exact ⟨fun v h => MStore.open_of safe (sorts.1 v h) (unsolved.1 v h),
-    fun v h => MStore.open_of safe (sorts.2.1 v h) (unsolved.2.1 v h),
-    fun v h => MStore.open_of safe (sorts.2.2 v h) (unsolved.2.2 v h)⟩
-
-private theorem MStore.open_applyMode {store : MStore} {mode : InfMode} (safe : store.Safe)
-    (sorted : mode.WellSorted store) {v : Nat} (h : store.applyMode mode = .var v) :
-    store.Open .mode v := by
-  refine (MStore.open_apply (ty := .arrow (.prim .unit) mode .pure (.prim .unit)) safe ?_).2.2 v ?_
-  · exact ⟨by simp [Ty.typeVars, Eff.typeVars], by simp [Ty.effectVars, Eff.effectVars],
-      by simpa [Ty.modeVars, Eff.modeVars, Mode.WellSorted] using sorted⟩
-  · change v ∈ [] ++ (store.applyMode mode).vars ++ [] ++ []
-    simp [h, Mode.vars]
-
-private theorem MStore.open_applyEff {store : MStore} {effect : InfEff} (safe : store.Safe)
-    (sorted : effect.WellSorted store) {v : Nat} (h : store.applyEff effect = .var v) :
-    store.Open .effect v := by
-  refine (MStore.open_apply (ty := .arrow (.prim .unit) .borrow effect (.prim .unit)) safe
-    ?_).2.1 v ?_
-  · exact ⟨by simpa [Ty.typeVars] using sorted.1, by simpa [Ty.effectVars] using sorted.2.1,
-      by simpa [Ty.modeVars, Mode.vars] using sorted.2.2⟩
-  · change v ∈ [] ++ (store.applyEff effect).effectVars ++ []
-    simp [h, Eff.effectVars]
 
 /-! ## Defaults -/
 
@@ -853,50 +653,6 @@ private theorem MStore.exists_plain {store : MStore} (safe : store.Safe) :
     (fun _ => .type (.prim .int)) (fun _ _ => ⟨⟨_, rfl⟩, trivial⟩)
   exact ⟨updated, d, fun v o => .inl (types v o)⟩
 
-mutual
-private theorem Ty.mem_vars_split {ty : Ty V} {v : V} (h : v ∈ ty.vars) :
-    v ∈ ty.typeVars ∨ v ∈ ty.effectVars ∨ v ∈ ty.modeVars := by
-  cases ty with
-  | prim _ | con _ | bvar _ | rigid _ => simp [Ty.vars] at h
-  | var u => exact .inl (by simpa [Ty.vars, Ty.typeVars] using h)
-  | arrow domain mode effect codomain =>
-      simp only [Ty.vars, List.mem_append] at h
-      simp only [Ty.typeVars, Ty.effectVars, Ty.modeVars, List.mem_append]
-      rcases h with ((h | h) | h) | h
-      · rcases Ty.mem_vars_split h with h | h | h
-        · exact .inl (.inl (.inl h))
-        · exact .inr (.inl (.inl (.inl h)))
-        · exact .inr (.inr (.inl (.inl (.inl h))))
-      · exact .inr (.inr (.inl (.inl (.inr h))))
-      · rcases Eff.mem_vars_split h with h | h | h
-        · exact .inl (.inl (.inr h))
-        · exact .inr (.inl (.inl (.inr h)))
-        · exact .inr (.inr (.inl (.inr h)))
-      · rcases Ty.mem_vars_split h with h | h | h
-        · exact .inl (.inr h)
-        · exact .inr (.inl (.inr h))
-        · exact .inr (.inr (.inr h))
-  | app function argument =>
-      simp only [Ty.vars, List.mem_append] at h
-      simp only [Ty.typeVars, Ty.effectVars, Ty.modeVars, List.mem_append]
-      rcases h with h | h
-      · rcases Ty.mem_vars_split h with h | h | h
-        · exact .inl (.inl h)
-        · exact .inr (.inl (.inl h))
-        · exact .inr (.inr (.inl h))
-      · rcases Ty.mem_vars_split h with h | h | h
-        · exact .inl (.inr h)
-        · exact .inr (.inl (.inr h))
-        · exact .inr (.inr (.inr h))
-
-private theorem Eff.mem_vars_split {effect : Eff V} {v : V} (h : v ∈ effect.vars) :
-    v ∈ effect.typeVars ∨ v ∈ effect.effectVars ∨ v ∈ effect.modeVars := by
-  cases effect with
-  | pure | bvar _ | rigid _ => simp [Eff.vars] at h
-  | var u => exact .inr (.inl (by simpa [Eff.vars, Eff.effectVars] using h))
-  | reads version => exact Ty.mem_vars_split (ty := version) h
-end
-
 private theorem Ty.mem_vars_of_split {ty : Ty V} {v : V}
     (h : v ∈ ty.typeVars ∨ v ∈ ty.effectVars ∨ v ∈ ty.modeVars) : v ∈ ty.vars := by
   have := (Ty.mem_vars_bind (ty := ty) (f := Ty.var) (g := Eff.var) (h := Mode.var) (w := v)).mpr
@@ -1012,17 +768,6 @@ private theorem affine_of_affinity {sig : Signature} {b : Bool} (u : Valuation) 
       subst known
       constructor <;> intro h <;> exact nomatch h
 
-private theorem head_of_affinity_none {sig : Signature} :
-    (ty : InfTy) → InfTy.affinity sig ty = none →
-      ∃ v ∈ ty.typeVars, InfTy.headVar? ty = some v ∧
-        ∀ u : Valuation, (ty.realize u).head? = (u.ty v).head?
-  | .var v, _ => ⟨v, by simp [Ty.typeVars], rfl, fun _ => rfl⟩
-  | .app function _, unknown => by
-      obtain ⟨v, mem, head, realized⟩ := head_of_affinity_none function unknown
-      exact ⟨v, by simp [Ty.typeVars, mem], head, realized⟩
-  | .prim _, unknown | .con _, unknown | .arrow .., unknown | .bvar _, unknown
-  | .rigid _, unknown => by simp [InfTy.affinity] at unknown
-
 private theorem affinity_subst {sig : Signature} {store : MStore} :
     (ty : InfTy) → InfTy.affinity sig (ty.subst (defaults store)) = InfTy.affinity sig ty ∧
       InfTy.headVar? (ty.subst (defaults store)) = InfTy.headVar? ty
@@ -1082,26 +827,78 @@ private theorem modeProblem_none {sig : Signature} {domain : InfTy} {mode : InfM
       · cases fine
       · cases fine
 
-private theorem modesProblem_none {sig : Signature} {u : Valuation} :
-    (ty : InfTy) → InfTy.modesProblem sig ty = none → u.PlainFor ty → (ty.realize u).ModesOk sig
-  | .var v, _, plain => by
-      change Ty.ModesOk sig (u.ty v)
-      rcases plain.types v (by simp [Ty.typeVars]) with h | h <;> rw [h] <;>
-        simp [Ty.ModesOk]
-  | .arrow domain mode effect codomain, fine, plain => by
+/-- It is not known whether something owned is affine. -/
+private theorem modeProblem_open {sig : Signature} {domain : InfTy} {mode : InfMode}
+    {reason : InferErrorReason} (ambiguous : reason.IsAmbiguity)
+    (bad : modeProblem sig domain mode = some reason) :
+    InfTy.affinity sig domain = none ∧ ∀ u : Valuation, ¬ (mode.realize u).IsBorrow := by
+  cases mode with
+  | borrow | var => simp [modeProblem] at bad
+  | _ =>
+      simp only [modeProblem] at bad
+      split at bad
+      · cases bad
+      · simp only [Option.some.injEq] at bad
+        subst bad
+        cases ambiguous
+      · exact ⟨by assumption, fun u => id⟩
+
+private theorem modesProblem_none_of {sig : Signature} {u : Valuation} :
+    (ty : InfTy) → InfTy.modesProblem sig ty = none →
+      (∀ v ∈ ty.typeVars, (u.ty v).ModesOk sig) → (∀ v ∈ ty.modeVars, u.mode v = .borrow) →
+      (ty.realize u).ModesOk sig
+  | .var v, _, types, _ => types v (by simp [Ty.typeVars])
+  | .arrow domain mode effect codomain, fine, types, modes => by
       simp only [InfTy.modesProblem, orElse_none] at fine
-      obtain ⟨types, modes⟩ := plain
       simp only [Ty.typeVars, Ty.modeVars, List.forall_mem_append] at types modes
       exact ⟨modeProblem_none fine.1 modes.1.1.2,
-        modesProblem_none domain fine.2.1 ⟨types.1.1, modes.1.1.1⟩,
-        modesProblem_none codomain fine.2.2 ⟨types.2, modes.2⟩⟩
-  | .app function argument, fine, plain => by
+        modesProblem_none_of domain fine.2.1 types.1.1 modes.1.1.1,
+        modesProblem_none_of codomain fine.2.2 types.2 modes.2⟩
+  | .app function argument, fine, types, modes => by
       simp only [InfTy.modesProblem, orElse_none] at fine
-      obtain ⟨types, modes⟩ := plain
       simp only [Ty.typeVars, Ty.modeVars, List.forall_mem_append] at types modes
-      exact ⟨modesProblem_none function fine.1 ⟨types.1, modes.1⟩,
-        modesProblem_none argument fine.2 ⟨types.2, modes.2⟩⟩
-  | .prim _, _, _ | .con _, _, _ | .bvar _, _, _ | .rigid _, _, _ => trivial
+      exact ⟨modesProblem_none_of function fine.1 types.1 modes.1,
+        modesProblem_none_of argument fine.2 types.2 modes.2⟩
+  | .prim _, _, _, _ | .con _, _, _, _ | .bvar _, _, _, _ | .rigid _, _, _, _ => trivial
+
+private theorem modesProblem_none {sig : Signature} {u : Valuation} (ty : InfTy)
+    (fine : InfTy.modesProblem sig ty = none) (plain : u.PlainFor ty) :
+    (ty.realize u).ModesOk sig :=
+  modesProblem_none_of ty fine
+    (fun v mem => by rcases plain.types v mem with h | h <;> rw [h] <;> simp [Ty.ModesOk])
+    plain.modes
+
+/-- Where a type breaks the kind rule for modes because it is not known whether
+something is affine, that something can have different types. -/
+private theorem modesProblem_open {sig : Signature} {reason : InferErrorReason}
+    (ambiguous : reason.IsAmbiguity) :
+    (ty : InfTy) → InfTy.modesProblem sig ty = some reason →
+      ∃ v ∈ ty.typeVars, ∀ u w : Valuation, (w.ty v).head? ≠ (u.ty v).head? →
+        OwnsDifferently (ty.realize u) (ty.realize w)
+  | .arrow domain mode effect codomain, bad => by
+      simp only [InfTy.modesProblem, orElse_some] at bad
+      simp only [Ty.typeVars, List.mem_append]
+      rcases bad with bad | ⟨-, bad | ⟨-, bad⟩⟩
+      · obtain ⟨unknown, owns⟩ := modeProblem_open ambiguous bad
+        obtain ⟨v, mem, -, head⟩ := head_of_affinity_none _ unknown
+        refine ⟨v, .inl (.inl mem), fun u w differs => .here (owns u) ?_⟩
+        change (domain.realize w).head? ≠ (domain.realize u).head?
+        rw [head, head]
+        exact differs
+      · obtain ⟨v, mem, differ⟩ := modesProblem_open ambiguous domain bad
+        exact ⟨v, .inl (.inl mem), fun u w h => .domain (differ u w h)⟩
+      · obtain ⟨v, mem, differ⟩ := modesProblem_open ambiguous codomain bad
+        exact ⟨v, .inr mem, fun u w h => .codomain (differ u w h)⟩
+  | .app function argument, bad => by
+      simp only [InfTy.modesProblem, orElse_some] at bad
+      simp only [Ty.typeVars, List.mem_append]
+      rcases bad with bad | ⟨-, bad⟩
+      · obtain ⟨v, mem, differ⟩ := modesProblem_open ambiguous function bad
+        exact ⟨v, .inl mem, fun u w h => .function (differ u w h)⟩
+      · obtain ⟨v, mem, differ⟩ := modesProblem_open ambiguous argument bad
+        exact ⟨v, .inr mem, fun u w h => .argument (differ u w h)⟩
+  | .var _, bad | .prim _, bad | .con _, bad | .bvar _, bad | .rigid _, bad => by
+      simp [InfTy.modesProblem] at bad
 
 /-- Without affine types, no type is affine. -/
 private theorem Signature.NoAffine.ty {sig : Signature} (none' : sig.NoAffine) (ty : SemTy) :
@@ -1159,17 +956,23 @@ private theorem modesProblem_some {sig : Signature} {reason : InferErrorReason}
   | .var _, bad | .prim _, bad | .con _, bad | .bvar _, bad | .rigid _, bad => by
       simp [InfTy.modesProblem] at bad
 
-private theorem types_ok {sig : Signature} {store : MStore} (safe : store.Safe) {u : Valuation}
-    (d : store.Defaulted u) (plain : store.Plain u) {pending : PendingTypes}
+private theorem types_ok_of {sig : Signature} {store : MStore} (safe : store.Safe)
+    {u : Valuation} (d : store.Defaulted u)
+    (typesOk : ∀ v, store.Open .type v → (u.ty v).ModesOk sig) {pending : PendingTypes}
     (inStore : ∀ ty ∈ pending.types, ty.WellSorted store)
+    (heads : pending.kind ≠ .annotation → ∀ ty ∈ pending.types, ∀ v, store.Open .type v →
+      InfTy.headVar? (store.apply ty) = some v → ¬ (u.ty v).Affine sig)
     (fine : pending.problem sig store = none) : pending.Ok sig u := by
   intro ty mem
   simp only [PendingTypes.problem, orElse_none] at fine
   obtain ⟨affine, modes⟩ := fine
   have mapped : store.apply ty ∈ pending.types.map store.apply := List.mem_map_of_mem mem
-  have p := plainFor_apply safe d plain (inStore ty mem)
+  have opens := MStore.open_apply safe (inStore ty mem)
   rw [← d.models.realize_apply ty]
-  refine ⟨modesProblem_none _ (List.findSome?_eq_none_iff.mp modes _ mapped) p, fun kind => ?_⟩
+  refine ⟨modesProblem_none_of _ (List.findSome?_eq_none_iff.mp modes _ mapped)
+    (fun v h => typesOk v (opens.1 v h))
+    (fun v h => by simp [Valuation.mode, d.mode v (opens.2.2 v h), SSolution.modeOf]),
+    fun kind => ?_⟩
   cases known : InfTy.affinity sig (store.apply ty) with
   | some b =>
       rw [affine_of_affinity u _ known]
@@ -1183,10 +986,24 @@ private theorem types_ok {sig : Signature} {store : MStore} (safe : store.Safe) 
           rw [found] at affine
           cases hk : pending.kind <;> simp [hk] at affine kind
   | none =>
-      obtain ⟨v, mem', -, head⟩ := head_of_affinity_none _ known
-      unfold Ty.Affine
-      rw [head]
-      rcases p.types v mem' with h | h <;> rw [h] <;> simp [Ty.head?]
+      obtain ⟨v, mem', isHead, head⟩ := head_of_affinity_none _ known
+      have := heads kind ty mem v (opens.1 v mem') isHead
+      unfold Ty.Affine at this ⊢
+      rwa [head]
+
+private theorem types_ok {sig : Signature} {store : MStore} (safe : store.Safe) {u : Valuation}
+    (d : store.Defaulted u) (plain : store.Plain u) {pending : PendingTypes}
+    (inStore : ∀ ty ∈ pending.types, ty.WellSorted store)
+    (fine : pending.problem sig store = none) : pending.Ok sig u := by
+  have isPrim : ∀ v, store.Open .type v → u.ty v = .prim .int ∨ u.ty v = .prim .char := by
+    intro v o
+    rcases plain v o with h | h
+    · exact .inl (by simp [Valuation.ty, h, SSolution.tyOf])
+    · exact .inr (by simp [Valuation.ty, h, SSolution.tyOf])
+  refine types_ok_of safe d (fun v o => ?_) inStore (fun _ _ _ v o _ => ?_) fine
+  · rcases isPrim v o with h | h <;> rw [h] <;> simp [Ty.ModesOk]
+  · unfold Ty.Affine
+    rcases isPrim v o with h | h <;> rw [h] <;> simp [Ty.head?]
 
 private theorem types_bad {sig : Signature} {store : MStore} {u : Valuation}
     (models : store.Models u) {pending : PendingTypes} {reason : InferErrorReason}
@@ -2385,12 +2202,252 @@ private theorem call_bad {sig : Signature} {store : MStore} {u : Valuation}
         | error e => rw [h] at through; cases through
         | ok result => rw [h] at through; cases through
 
+/-! ### What is ambiguous is ambiguous -/
+
+/-- If a model of the final store clashes with the least typing, the program is
+ambiguous. -/
+private theorem ambiguous_of {sig : Signature} {k : Nat} {ctx : Ctx Empty} {src : Source}
+    {result : Inferred} {calls : List PendingCall} {store : MStore}
+    (decided : Decided sig k ctx src result calls store) {least : InferenceResult}
+    {w : Valuation} {notes : List Note} (models : store.Models w)
+    (ok : result.pending.Ok sig w notes) (elab_ : result.realize w notes = least.elaboration)
+    (ty : result.ty.realize w = least.ty) {other : Valuation} (otherModels : store.Models other)
+    (clash : (Pending.checks { result.pending with calls } w notes).Clash sig
+      (Pending.checks { result.pending with calls } other notes)) :
+    Ambiguous sig k ctx src least := by
+  have length : notes.length = calls.length :=
+    ok.calls.length_eq.symm.trans decided.same.length_eq
+  have checksEq : ∀ (v : Valuation) notes, Pending.checks { result.pending with calls } v notes =
+      result.pending.checks v notes := by
+    intro v notes
+    have go : ∀ {before after : List PendingCall},
+        List.Forall₂ PendingCall.SameCall before after →
+          after.map (·.realize v) = before.map (·.realize v) := by
+      intro before after h
+      induction h with
+      | nil => rfl
+      | cons head _ ih => rw [List.map_cons, List.map_cons, ih, SameCall.realize head]
+    simp only [Pending.checks, go decided.same]
+  have loose : ∀ v notes, store.Models v → notes.length = calls.length →
+      LooseTyping sig k ctx ctx.length .pure src (result.realize v notes)
+        (Pending.checks { result.pending with calls } v notes) (result.ty.realize v) := by
+    intro v notes models length
+    have typed := decided.post.loose v (decided.solves.models v models) notes
+      (length.trans decided.same.length_eq.symm)
+    rw [Ctx.realize_map_lift] at typed
+    rw [checksEq]
+    exact typed
+  refine ⟨Pending.Family { result.pending with calls } store, _, ?_,
+    ty ▸ elab_ ▸ loose w notes models length, checksEq w notes ▸ Pending.checks_hold ok,
+    contested_models decided.solves.safe decided.inStore decided.settled decided.stuck models
+      length, _, ⟨other, notes, otherModels, length, rfl⟩, clash⟩
+  rintro _ ⟨v, notes', models', length', rfl⟩
+  exact ⟨_, _, loose v notes' models' length'⟩
+
+/-- A call that is still open clashes. -/
+private theorem open_clash {sig : Signature} {store : MStore} (safe : store.Safe)
+    {pending : Pending} {call : PendingCall} (mem : call ∈ pending.calls)
+    (inStore : call.InStore sig store) (stuck : call.Stuck sig store) {w : Valuation}
+    (models : store.Models w) {notes : List Note} (length : notes.length = pending.calls.length)
+    {reason : InferErrorReason} (bad : call.open? sig store = some reason) :
+    ∃ other, store.Models other ∧
+      (pending.checks w notes).Clash sig (pending.checks other notes) := by
+  obtain ⟨index, at_⟩ := List.getElem?_of_mem mem
+  have found : ∀ v, (pending.checks v notes).call? index = some (call.realize v) := by
+    intro v
+    rw [Pending.checks_call? length, at_]
+    rfl
+  unfold PendingCall.open? at bad
+  simp only [orElse_some] at bad
+  rcases bad with bad | ⟨-, bad⟩
+  · split at bad
+    · cases bad
+    rename_i undecided
+    obtain ⟨unknown, other, otherModels, differs⟩ := argument_contested safe inStore
+      (stuck.argument (by simpa using undecided)) models
+    refine ⟨other, otherModels, .owned (found w) (found other) ?_ differs⟩
+    change ¬ (call.mode.realize w).IsBorrow
+    rw [← models.realize_applyMode]
+    split at bad
+    · cases bad
+    · cases bad
+    · rename_i notBorrow notVar
+      cases h : store.applyMode call.mode with
+      | borrow => exact absurd h (notBorrow unknown)
+      | var v => exact absurd h (notVar v unknown)
+      | _ => exact id
+  · split at bad
+    · cases bad
+    rename_i undecided
+    obtain ⟨other, otherModels, differs⟩ := reading_contested safe inStore
+      (stuck.via (by simpa using undecided)) models
+    refine ⟨other, otherModels, .read (found w) (found other) ?_ differs⟩
+    change call.effect.realize w ≠ .pure
+    rw [← models.realize_applyEff]
+    split at bad
+    · cases bad
+    · cases bad
+    · rename_i notPure notVar
+      cases h : store.applyEff call.effect with
+      | pure => exact absurd h notPure
+      | var v => exact absurd h (notVar v)
+      | _ => intro contra; cases contra
+
+/-- A model that gives the unsolved `?v` another type constructor than `w`. -/
+private theorem other_head {store : MStore} (safe : store.Safe) {v : Nat}
+    (isOpen : store.Open .type v) {w : Valuation} (models : store.Models w) :
+    ∃ other, store.Models other ∧ (other.ty v).head? ≠ (w.ty v).head? := by
+  obtain ⟨id, differs⟩ : ∃ id : DeclId, (Ty.con id : SemTy).head? ≠ (w.ty v).head? := by
+    by_cases h : (w.ty v).head? = some 0
+    · exact ⟨1, by rw [h]; simp [Ty.head?]⟩
+    · exact ⟨0, fun eq => h eq.symm⟩
+  obtain ⟨other, models', value, -⟩ := Open.set_ty (ty := .con id) safe isOpen models trivial
+  exact ⟨other, models', by rw [value]; exact differs⟩
+
+/-- Types that are ambiguous clash. -/
+private theorem types_clash {sig : Signature} {store : MStore} (safe : store.Safe)
+    {pending : Pending} {types : PendingTypes} (mem : types ∈ pending.types)
+    (inStore : ∀ ty ∈ types.types, ty.WellSorted store) {w : Valuation}
+    (models : store.Models w) {notes : List Note} {reason : InferErrorReason}
+    (ambiguous : reason.IsAmbiguity) (bad : types.problem sig store = some reason) :
+    ∃ other, store.Models other ∧
+      (pending.checks w notes).Clash sig (pending.checks other notes) := by
+  simp only [PendingTypes.problem, orElse_some] at bad
+  rcases bad with bad | ⟨-, bad⟩
+  · obtain ⟨ty, -, kind⟩ := Option.bind_eq_some_iff.mp bad
+    cases hk : types.kind <;> simp [hk] at kind <;> subst kind <;> cases ambiguous
+  · obtain ⟨_, mapped, bad⟩ := List.exists_of_findSome?_eq_some bad
+    obtain ⟨ty, inside, rfl⟩ := List.mem_map.mp mapped
+    obtain ⟨v, vMem, differ⟩ := modesProblem_open ambiguous _ bad
+    obtain ⟨other, otherModels, heads⟩ :=
+      other_head safe ((MStore.open_apply safe (inStore ty inside)).1 v vMem) models
+    have owns := differ w other heads
+    rw [models.realize_apply, otherModels.realize_apply] at owns
+    obtain ⟨index, at_⟩ := List.getElem?_of_mem mem
+    obtain ⟨position, placed⟩ := List.getElem?_of_mem inside
+    have found : ∀ u, (pending.checks u notes).type? index position = some (ty.realize u) := by
+      intro u
+      simp [Checks.type?, Pending.checks, at_, placed]
+    exact ⟨other, otherModels, .type (found w) (found other) owns⟩
+
+/-- A lambda whose mode is ambiguous clashes. -/
+private theorem lambda_clash {sig : Signature} {store : MStore} (safe : store.Safe)
+    {pending : Pending} {lambda : PendingLambda} (mem : lambda ∈ pending.lambdas)
+    (inStore : lambda.paramTy.WellSorted store) {w : Valuation}
+    (models : store.Models w) {notes : List Note} {reason : InferErrorReason}
+    (ambiguous : reason.IsAmbiguity) (bad : lambda.problem sig store = some reason) :
+    ∃ other, store.Models other ∧
+      (pending.checks w notes).Clash sig (pending.checks other notes) := by
+  obtain ⟨index, at_⟩ := List.getElem?_of_mem mem
+  have found : ∀ u, (pending.checks u notes).lambda? index =
+      some (lambda.mode.realize u, lambda.paramTy.realize u) := by
+    intro u
+    simp [Checks.lambda?, Pending.checks, at_]
+  have opens := (MStore.open_apply safe inStore).1
+  unfold PendingLambda.problem at bad
+  dsimp only at bad
+  split at bad
+  · cases bad
+    cases ambiguous
+  simp only [orElse_some] at bad
+  rcases bad with bad | ⟨-, bad⟩
+  · obtain ⟨unknown, owns⟩ := modeProblem_open ambiguous bad
+    obtain ⟨v, vMem, -, head⟩ := head_of_affinity_none _ unknown
+    obtain ⟨other, otherModels, heads⟩ := other_head safe (opens v vMem) models
+    refine ⟨other, otherModels, .lambda (found w) (found other) ?_ ?_⟩
+    · rw [← models.realize_applyMode]
+      exact owns w
+    · rw [← models.realize_apply, ← otherModels.realize_apply, head, head]
+      exact heads
+  · obtain ⟨v, vMem, differ⟩ := modesProblem_open ambiguous _ bad
+    obtain ⟨other, otherModels, heads⟩ := other_head safe (opens v vMem) models
+    have owns := differ w other heads
+    rw [models.realize_apply, otherModels.realize_apply] at owns
+    exact ⟨other, otherModels, .param (found w) (found other) owns⟩
+
+/-- A variable that might have to be lent clashes. -/
+private theorem lent_clash {sig : Signature} {store : MStore} (safe : store.Safe)
+    {pending : Pending} {call : PendingCall} (mem : call ∈ pending.calls)
+    (inStore : call.InStore sig store)
+    (sorted : ∀ types ∈ pending.types, ∀ ty ∈ types.types, ty.WellSorted store)
+    (fine : ∀ types ∈ pending.types, types.problem sig store = none) {w : Valuation}
+    (models : store.Models w) {notes : List Note} (length : notes.length = pending.calls.length)
+    {reason : InferErrorReason}
+    (bad : call.openArgument? sig (defaulted store) pending.types = some reason) :
+    ∃ other, store.Models other ∧
+      (pending.checks w notes).Clash sig (pending.checks other notes) := by
+  unfold PendingCall.openArgument? at bad
+  dsimp only at bad
+  split at bad
+  swap
+  · cases bad
+  rename_i open'
+  obtain ⟨lendable, unknown, uncovered⟩ := open'
+  rw [(affinity_defaulted store _).1] at unknown
+  obtain ⟨v, vMem, isHead, head⟩ := head_of_affinity_none _ unknown
+  have isOpen := (MStore.open_apply safe inStore.argumentTy.2).1 v vMem
+  -- `Int` for the head, or `Db`: one of them is not what `w` has.
+  obtain ⟨new, differs, fits⟩ : ∃ new : SemTy, new.head? ≠ (w.ty v).head? ∧
+      (new = .prim .int ∨ new = .con 1) := by
+    by_cases h : (w.ty v).head? = none
+    · exact ⟨.con 1, by rw [h]; simp [Ty.head?], .inr rfl⟩
+    · exact ⟨.prim .int, fun eq => h eq.symm, .inl rfl⟩
+  obtain ⟨other, d, values⟩ := MStore.Models.defaulted_with safe models
+    (fun id => if id = v then .type new else .type (.prim .int)) (by
+      intro id _
+      dsimp only
+      split
+      · refine ⟨⟨_, rfl⟩, ?_⟩
+        rcases fits with rfl | rfl <;> trivial
+      · exact ⟨⟨_, rfl⟩, trivial⟩)
+  have valueAt : other.ty v = new := by simp [Valuation.ty, values v isOpen, SSolution.tyOf]
+  have valueElse : ∀ id, store.Open .type id → id ≠ v → other.ty id = .prim .int := by
+    intro id o ne
+    simp [Valuation.ty, values id o, ne, SSolution.tyOf]
+  obtain ⟨index, at_⟩ := List.getElem?_of_mem mem
+  have found : ∀ u, (pending.checks u notes).call? index = some (call.realize u) := by
+    intro u
+    rw [Pending.checks_call? length, at_]
+    rfl
+  refine ⟨other, d.models, .lent (found w) (found other) lendable ?_ ?_⟩
+  · change (call.argumentTy.realize other).head? ≠ (call.argumentTy.realize w).head?
+    rw [← models.realize_apply, ← d.models.realize_apply, head, head, valueAt]
+    exact differs
+  · intro types typesMem ty tyMem
+    obtain ⟨original, originalMem, rfl⟩ := List.mem_map.mp typesMem
+    obtain ⟨ty, inside, rfl⟩ := List.mem_map.mp tyMem
+    refine types_ok_of safe d (fun id o => ?_) (sorted original originalMem)
+      (fun kind ty tyMem id o headIs => ?_) (fine original originalMem) ty inside
+    · by_cases same : id = v
+      · subst same
+        rw [valueAt]
+        rcases fits with rfl | rfl <;> simp [Ty.ModesOk]
+      · rw [valueElse id o same]
+        simp [Ty.ModesOk]
+    · by_cases same : id = v
+      · exfalso
+        subst same
+        apply uncovered
+        refine List.any_eq_true.mpr ⟨(defaulted store).apply ty, List.mem_flatMap.mpr
+          ⟨original, List.mem_filter.mpr ⟨originalMem, by simpa using kind⟩,
+            List.mem_map_of_mem tyMem⟩, ?_⟩
+        rw [(affinity_defaulted (sig := sig) store _).2,
+          (affinity_defaulted (sig := sig) store _).2, headIs, isHead]
+        simp
+      · rw [valueElse id o same]
+        simp [Ty.Affine, Ty.head?]
+
+/-- A program that inference rejects has no least typing. If the error is an
+ambiguity, that is only so if the program needs no dbs and no holes, or if its
+signatures are settled and it is not ambiguous. -/
 theorem inferIn_error {sig : Signature} {ctx : Ctx Empty} {src : Source} {error : InferError}
     (ctxWF : ctx.WF k) (ctxOk : ctx.ModesOk sig)
     (run : inferIn sig k ctx src = .error error)
-    (clear : error.reason.IsAmbiguity → sig.NoAffine ∧ src.signaturesComplete = true) :
-    ¬ ∃ result, IsLeastTyping sig k ctx src result := by
-  rintro ⟨least, elaborates, isLeast⟩
+    {least : InferenceResult} (isLeast : IsLeastTyping sig k ctx src least)
+    (clear : error.reason.IsAmbiguity → (sig.NoAffine ∧ src.signaturesComplete = true) ∨
+      (TypingWith sig (Settled sig) k ctx ctx.length .pure src least.elaboration least.ty ∧
+        ¬ Ambiguous sig k ctx src least)) : False := by
+  obtain ⟨elaborates, isLeast⟩ := isLeast
   have typing := Elaborates.typing elaborates
   unfold inferIn at run
   obtain ⟨inner, innerRun, rfl⟩ := mapError_error run
@@ -2403,11 +2460,20 @@ theorem inferIn_error {sig : Signature} {ctx : Ctx Empty} {src : Source} {error 
       cases run
       have spec := inferAt_spec (sig := sig) (src := src) (inferPre_start ctxWF)
       simp only [InferSpec, inferRun] at spec
-      rcases spec with ambiguous | none'
-      · exact absurd (clear ambiguous.1).2 (by simp [ambiguous.2])
       obtain ⟨start, startModels⟩ := MStore.has_model MStore.safe_nil
-      exact none' start startModels (by rw [Ctx.realize_map_lift]; exact ctxOk) least.elaboration
-        least.ty (by rw [Ctx.realize_map_lift]; exact typing)
+      have rejects : ∀ Det : LetCondition,
+          (inner.reason.IsAmbiguity → src.signaturesComplete = true ∨
+            ∀ k ctx locals eff ann rhs scheme,
+              Det k ctx locals eff ann rhs scheme → Settled sig k ctx locals eff ann rhs scheme) →
+          ¬ TypingWith sig Det k ctx ctx.length .pure src least.elaboration least.ty := by
+        intro Det strict typing
+        exact spec Det strict start startModels (by rw [Ctx.realize_map_lift]; exact ctxOk) _ _
+          (by rw [Ctx.realize_map_lift]; exact typing)
+      by_cases ambiguous : inner.reason.IsAmbiguity
+      · rcases clear ambiguous with ⟨-, complete⟩ | ⟨settled, -⟩
+        · exact rejects _ (fun _ => .inl complete) typing
+        · exact rejects _ (fun _ => .inr fun _ _ _ _ _ _ _ => id) settled
+      · exact rejects _ (fun h => absurd h ambiguous) typing
   | ok internal =>
   rw [inferRun] at run
   change (_ >>= _) = _ at run
@@ -2427,6 +2493,20 @@ theorem inferIn_error {sig : Signature} {ctx : Ctx Empty} {src : Source} {error 
   have decided := decided_of ctxWF inferRun decideRun
   have solves := decided.solves
   obtain ⟨w, notes, models, ok, leastElab, leastTy⟩ := principal_decided decided ctxOk typing
+  -- An ambiguity is only possible with affine types, and then nothing clashes.
+  have excused : inner.reason.IsAmbiguity → sig.NoAffine ∨ ¬ ∃ other, store.Models other ∧
+      (Pending.checks { internal.pending with calls } w notes).Clash sig
+        (Pending.checks { internal.pending with calls } other notes) := by
+    intro ambiguous
+    rcases clear ambiguous with ⟨noAffine, -⟩ | ⟨-, unambiguous⟩
+    · exact .inl noAffine
+    · exact .inr fun ⟨other, otherModels, clash⟩ =>
+        unambiguous (ambiguous_of decided models ok leastElab leastTy otherModels clash)
+  have length : notes.length = calls.length :=
+    ok.calls.length_eq.symm.trans decided.same.length_eq
+  have typesSorted : ∀ types ∈ internal.pending.types, ∀ ty ∈ types.types,
+      ty.WellSorted store := fun types mem ty inside =>
+    sorted_solves solves (post.typesInStore types mem ty inside).2
   rw [decideRun] at run
   dsimp only at run
   cases openRun : firstProblem (·.path) (·.open? sig store) calls with
@@ -2446,8 +2526,11 @@ theorem inferIn_error {sig : Signature} {ctx : Ctx Empty} {src : Source} {error 
           · cases bad
           split at bad <;> simp only [Option.some.injEq, reduceCtorEq] at bad <;>
             rw [← bad] <;> trivial
-      refine call_bad models (decided.inStore call mem) (decided.stuck call mem)
-        (clear ambiguous).1 bad ?_
+      rcases excused ambiguous with noAffine | noClash
+      swap
+      · exact noClash (open_clash (pending := { internal.pending with calls }) solves.safe mem
+          (decided.inStore call mem) (decided.stuck call mem) models length bad)
+      refine call_bad models (decided.inStore call mem) (decided.stuck call mem) noAffine bad ?_
       have : ∀ {before after : List PendingCall} {notes : List Note},
           List.Forall₂ PendingCall.SameCall before after → CallsOk sig w before notes →
           ∀ c ∈ after, ∃ note, (c.realize w).Ok sig note := by
@@ -2470,7 +2553,10 @@ theorem inferIn_error {sig : Signature} {ctx : Ctx Empty} {src : Source} {error 
       rw [typesRun] at run
       cases run
       obtain ⟨pending, mem, bad⟩ := firstProblem_error typesRun
-      exact types_bad models bad (fun h => (clear h).1) (ok.types pending mem)
+      refine types_bad models bad (fun ambiguous => ?_) (ok.types pending mem)
+      exact (excused ambiguous).resolve_right fun noClash => noClash
+        (types_clash (pending := { internal.pending with calls }) solves.safe mem
+          (typesSorted pending mem) models ambiguous bad)
   | ok _ =>
   rw [typesRun] at run
   dsimp only at run
@@ -2479,7 +2565,10 @@ theorem inferIn_error {sig : Signature} {ctx : Ctx Empty} {src : Source} {error 
       rw [lambdasRun] at run
       cases run
       obtain ⟨lambda, mem, bad⟩ := firstProblem_error lambdasRun
-      exact lambda_bad models bad (fun h => (clear h).1) (ok.lambdas lambda mem)
+      refine lambda_bad models bad (fun ambiguous => ?_) (ok.lambdas lambda mem)
+      exact (excused ambiguous).resolve_right fun noClash => noClash
+        (lambda_clash (pending := { internal.pending with calls }) solves.safe mem
+          (sorted_solves solves (post.lambdasInStore lambda mem).paramTy.2) models ambiguous bad)
   | ok _ =>
   rw [lambdasRun] at run
   dsimp only at run
@@ -2528,12 +2617,15 @@ theorem inferIn_error {sig : Signature} {ctx : Ctx Empty} {src : Source} {error 
       rw [argumentRun] at run
       cases run
       obtain ⟨call, mem, bad⟩ := firstProblem_error argumentRun
+      have clashes := lent_clash (pending := { internal.pending with calls }) solves.safe mem
+        (decided.inStore call mem) typesSorted checked.types models length bad
       unfold PendingCall.openArgument? at bad
       dsimp only at bad
       split at bad
       · rename_i open'
         simp only [Option.some.injEq] at bad
-        have noAffine := (clear (by rw [← bad]; trivial)).1
+        have noAffine := (excused (by rw [← bad]; trivial)).resolve_right
+          fun noClash => noClash clashes
         exact noAffine.noDb ((decided.inStore call mem).lendable open'.1).1
       · cases bad
   | ok _ =>

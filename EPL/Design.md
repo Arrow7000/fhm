@@ -209,12 +209,13 @@ which error it reports is unconstrained.
 |---|---|
 | `infer_eq_ok_iff`, `inferProgram_eq_ok_iff` | inference returns a result exactly when it is the program's least typing and nothing was found ambiguous |
 | `infer_eq_ok_iff_of_noAffine` | without affine types (so without dbs), and with every signature that has binders written out, nothing is ambiguous: inference accepts exactly the programs with a least typing |
+| `infer_complete`, `inferProgram_complete` | inference accepts every program with a least typing whose signatures are `Settled` and that is not `Ambiguous`: if it reports an ambiguity, there is one |
 | `infer_eq_error_iff` | inference rejects exactly the programs without a least typing, and those in which it finds something ambiguous (`IsAmbiguity`) |
 | `infer_type_safety` | an accepted, exhaustive, affine closed program never gets stuck |
 | `program_no_stale_reads` | the same for a program with a db, against any well-formed store: every read sees current data |
 | `evaluate`, `evaluateProgram` | infer, check and run; returns a typed value or a typed term that can still step, or why it did not run |
 | `inferIn_ok`, `inferIn_error` | the same as the first two, for any context |
-| `inferAt_spec` | a successful run is sound and principal; a failed one found something ambiguous, or the program has no typing at all |
+| `inferAt_spec` | a successful run is sound and principal; after a failed one, the program has no typing, or the holes of a signature are not `Settled` |
 | `decideCalls_spec` | deciding calls loses no typing |
 | `MStore.unify_sound`, `MStore.unify_complete` | the result's models are exactly the input's models that equate the two types (also for effects and modes) |
 | `checkAffine_iff`, `Expr.exhaustive_iff` | the checks decide the relations |
@@ -235,9 +236,16 @@ induction on the source proving `InferSpec`:
   decrease, every model of the result that makes the pending calls right
   (`Pending.Ok`) is a model of the input under which the program elaborates as
   inferred (soundness), and every typing under a model of the input is the
-  inferred one under some such extension of that model (principality);
-- on failure, something is ambiguous, or the program has no typing under any
-  model of the input.
+  inferred one under some such extension of that model (principality); and every
+  model of the result at all is a loose typing (`LooseTyping`), one that writes
+  down what must hold of the dbs instead of requiring it;
+- on failure, the program has no typing under any model of the input, or
+  only ones in which the holes of a signature are not `Settled`.
+
+An ambiguity is reported when deciding the calls stops too early. The models of
+the store are then a set of loose typings that disagree about every call that
+is still undecided (`contested_models`), which is what `Settled` and `Ambiguous`
+are about.
 
 On the runtime side, `Config` holds all along a run: the store is well formed,
 the program is `Owned` at the current version, and its links are to rows that
@@ -266,6 +274,8 @@ exist.
 | `Spec/Unify.lean` | unification is sound, complete, safe and anchored |
 | `Spec/Store.lean` | allocation and instantiation |
 | `Spec/Pending.lean` | what pending calls ask, and that deciding them loses nothing |
+| `Spec/Ambiguous.lean`, `Spec/AmbiguousTests.lean` | loose typings; when a program is ambiguous, without mentioning inference; examples |
+| `Spec/Contested.lean` | what inference is stuck on is really open |
 | `Spec/InferSpec.lean` | the `InferPre`/`InferPost`/`InferSpec` contract |
 | `Spec/InferLet.lean`, `Spec/Infer.lean` | the explicit-let case, and `inferAt_spec` |
 | `Spec/Least.lean`, `Spec/Resolve.lean` | the order on typings; the end of inference |

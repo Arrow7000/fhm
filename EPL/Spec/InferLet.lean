@@ -1,4 +1,4 @@
-import EPL.Spec.InferSpec
+import EPL.Spec.Contested
 
 /-!
 # Inference of an explicit let
@@ -294,128 +294,6 @@ private theorem letIn_realize {rhs body result : Inferred} {arity effects modes 
 /-! ## Sorts and variables -/
 
 mutual
-private theorem Ty.wellSorted_subst {store : MStore} {σ : Ty.Subst Nat Nat}
-    (var : ∀ v, store.sortOf v = some .type → (σ.var v).WellSorted store)
-    (effVar : ∀ v, store.sortOf v = some .effect → (σ.effVar v).WellSorted store)
-    (modeVar : ∀ v, store.sortOf v = some .mode → (σ.modeVar v).WellSorted store)
-    (bvar : ∀ i, (σ.bvar i).WellSorted store) (rigid : ∀ i, (σ.rigid i).WellSorted store)
-    (effBvar : ∀ i, (σ.effBvar i).WellSorted store)
-    (effRigid : ∀ i, (σ.effRigid i).WellSorted store)
-    (modeBvar : ∀ i, (σ.modeBvar i).WellSorted store)
-    (modeRigid : ∀ i, (σ.modeRigid i).WellSorted store)
-    (ty : InfTy) (sorted : ty.WellSorted store) : (ty.subst σ).WellSorted store := by
-  cases ty with
-  | prim _ | con _ => simp [Ty.subst, Ty.WellSorted, Ty.typeVars, Ty.effectVars, Ty.modeVars]
-  | bvar i => exact bvar i
-  | rigid i => exact rigid i
-  | var v => exact var v (sorted.1 v (by simp [Ty.typeVars]))
-  | arrow domain mode effect codomain =>
-      simp only [Ty.WellSorted, Ty.typeVars, Ty.effectVars, Ty.modeVars, List.forall_mem_append]
-        at sorted
-      obtain ⟨⟨⟨t1, t2⟩, t3⟩, ⟨⟨e1, e2⟩, e3⟩, ⟨⟨m1, m2⟩, m3⟩, m4⟩ := sorted
-      have d := Ty.wellSorted_subst var effVar modeVar bvar rigid effBvar effRigid modeBvar
-        modeRigid domain ⟨t1, e1, m1⟩
-      have c := Ty.wellSorted_subst var effVar modeVar bvar rigid effBvar effRigid modeBvar
-        modeRigid codomain ⟨t3, e3, m4⟩
-      have e := Eff.wellSorted_subst var effVar modeVar bvar rigid effBvar effRigid modeBvar
-        modeRigid effect ⟨t2, e2, m3⟩
-      have m : (mode.subst σ).WellSorted store := by
-        cases mode with
-        | borrow | own => simp [Mode.subst, Mode.WellSorted, Mode.vars]
-        | bvar i => exact modeBvar i
-        | rigid i => exact modeRigid i
-        | var v => exact modeVar v (m2 v (by simp [Mode.vars]))
-      simp only [Ty.subst, Ty.WellSorted, Ty.typeVars, Ty.effectVars, Ty.modeVars,
-        List.forall_mem_append]
-      exact ⟨⟨⟨d.1, e.1⟩, c.1⟩, ⟨⟨d.2.1, e.2.1⟩, c.2.1⟩, ⟨⟨d.2.2, m⟩, e.2.2⟩, c.2.2⟩
-  | app function argument =>
-      simp only [Ty.WellSorted, Ty.typeVars, Ty.effectVars, Ty.modeVars, List.forall_mem_append]
-        at sorted
-      obtain ⟨⟨t1, t2⟩, ⟨e1, e2⟩, m1, m2⟩ := sorted
-      have f := Ty.wellSorted_subst var effVar modeVar bvar rigid effBvar effRigid modeBvar
-        modeRigid function ⟨t1, e1, m1⟩
-      have a := Ty.wellSorted_subst var effVar modeVar bvar rigid effBvar effRigid modeBvar
-        modeRigid argument ⟨t2, e2, m2⟩
-      simp only [Ty.subst, Ty.WellSorted, Ty.typeVars, Ty.effectVars, Ty.modeVars,
-        List.forall_mem_append]
-      exact ⟨⟨f.1, a.1⟩, ⟨f.2.1, a.2.1⟩, f.2.2, a.2.2⟩
-
-private theorem Eff.wellSorted_subst {store : MStore} {σ : Ty.Subst Nat Nat}
-    (var : ∀ v, store.sortOf v = some .type → (σ.var v).WellSorted store)
-    (effVar : ∀ v, store.sortOf v = some .effect → (σ.effVar v).WellSorted store)
-    (modeVar : ∀ v, store.sortOf v = some .mode → (σ.modeVar v).WellSorted store)
-    (bvar : ∀ i, (σ.bvar i).WellSorted store) (rigid : ∀ i, (σ.rigid i).WellSorted store)
-    (effBvar : ∀ i, (σ.effBvar i).WellSorted store)
-    (effRigid : ∀ i, (σ.effRigid i).WellSorted store)
-    (modeBvar : ∀ i, (σ.modeBvar i).WellSorted store)
-    (modeRigid : ∀ i, (σ.modeRigid i).WellSorted store)
-    (effect : InfEff) (sorted : effect.WellSorted store) : (effect.subst σ).WellSorted store := by
-  cases effect with
-  | pure => simp [Eff.subst, Eff.WellSorted, Eff.typeVars, Eff.effectVars, Eff.modeVars]
-  | bvar i => exact effBvar i
-  | rigid i => exact effRigid i
-  | var v => exact effVar v (sorted.2.1 v (by simp [Eff.effectVars]))
-  | reads version =>
-      exact Ty.wellSorted_subst var effVar modeVar bvar rigid effBvar effRigid modeBvar
-        modeRigid version sorted
-end
-
-private theorem MStore.apply_wellSorted {store : MStore} {ty : InfTy} (safe : store.Safe)
-    (sorted : ty.WellSorted store) : (store.apply ty).WellSorted store := by
-  have none' : ∀ i : Nat, (Ty.bvar i : InfTy).WellSorted store ∧
-      (Ty.rigid i : InfTy).WellSorted store := by
-    intro i; simp [Ty.WellSorted, Ty.typeVars, Ty.effectVars, Ty.modeVars]
-  refine Ty.wellSorted_subst ?_ ?_ ?_ (fun i => (none' i).1) (fun i => (none' i).2) ?_ ?_ ?_ ?_
-    ty sorted
-  · intro v hv
-    show ((store.lookup v).getD (.var v)).WellSorted store
-    cases h : store.lookup v with
-    | none => simpa [Ty.WellSorted, Ty.typeVars, Ty.effectVars, Ty.modeVars] using hv
-    | some sol =>
-        unfold MStore.lookup at h
-        cases hg : store[v]? with
-        | none => simp [hg] at h
-        | some entry =>
-            cases hs : entry.solution with
-            | none => simp [hg, hs] at h
-            | some x =>
-                cases x <;> simp [hg, hs] at h
-                subst h
-                exact safe.solutionsSorted v entry _ hg hs
-  · intro v hv
-    show ((store.lookupEff v).getD (.var v)).WellSorted store
-    cases h : store.lookupEff v with
-    | none => simpa [Eff.WellSorted, Eff.typeVars, Eff.effectVars, Eff.modeVars] using hv
-    | some sol =>
-        unfold MStore.lookupEff at h
-        cases hg : store[v]? with
-        | none => simp [hg] at h
-        | some entry =>
-            cases hs : entry.solution with
-            | none => simp [hg, hs] at h
-            | some x =>
-                cases x <;> simp [hg, hs] at h
-                subst h
-                exact safe.solutionsSorted v entry _ hg hs
-  · intro v hv
-    show ((store.lookupMode v).getD (.var v)).WellSorted store
-    cases h : store.lookupMode v with
-    | none => simpa [Mode.WellSorted, Mode.vars] using hv
-    | some sol =>
-        unfold MStore.lookupMode at h
-        cases hg : store[v]? with
-        | none => simp [hg] at h
-        | some entry =>
-            cases hs : entry.solution with
-            | none => simp [hg, hs] at h
-            | some x =>
-                cases x <;> simp [hg, hs] at h
-                subst h
-                exact safe.solutionsSorted v entry _ hg hs
-  all_goals intro i; simp [MStore.subst, Ty.Subst.ofVars, Eff.WellSorted, Mode.WellSorted,
-    Eff.typeVars, Eff.effectVars, Eff.modeVars, Mode.vars]
-
-mutual
 private theorem sub_vars (ty : Ty V) :
     (∀ id ∈ ty.typeVars, id ∈ ty.vars) ∧ (∀ id ∈ ty.effectVars, id ∈ ty.vars) ∧
       (∀ id ∈ ty.modeVars, id ∈ ty.vars) := by
@@ -667,6 +545,20 @@ private structure RhsChecked (sig : Signature) (k : Nat) (ctx : Ctx Nat) (locals
         Elaborates sig (innerDepth k ann) (ctx.realize valuation) locals
           (eff.realize valuation) rhs (rhsResult.realize valuation notes)
           (completed.realize valuation)
+  completedOpen : completed.AllOpen later
+  loose : ∀ valuation, later.Models valuation → ∀ notes, notes.length = pending.calls.length →
+    ann.Fits k (completed.realize valuation) ∧
+      LooseTyping sig (innerDepth k ann) (ctx.realize valuation) locals (eff.realize valuation)
+        rhs (rhsResult.realize valuation notes) (pending.checks valuation notes)
+        (completed.realize valuation)
+  /-- The models of the store where deciding stopped are a contested set of loose
+  typings of the right-hand side, and every later model is one of them. -/
+  contested : ∃ decided : MStore,
+    (∀ valuation, later.Models valuation → decided.Models valuation) ∧
+    (∀ valuation, decided.Models valuation → ∀ notes, notes.length = pending.calls.length →
+      Contested sig (pending.checks valuation notes) (pending.Family decided)) ∧
+    ∀ checks, pending.Family decided checks → ∃ ctx' eff' annTy rhsElab, ann.Fits k annTy ∧
+      LooseTyping sig (innerDepth k ann) ctx' locals eff' rhs rhsElab checks annTy
   principal : ∀ valuation, store.Models valuation → (ctx.realize valuation).ModesOk sig →
     ∀ elaboration ty, ann.body.Matches ty → ty.WF (innerDepth k ann) →
       Typing sig (innerDepth k ann) (ctx.realize valuation) locals (eff.realize valuation) rhs
@@ -769,6 +661,43 @@ private theorem rhsChecked {sig : Signature} {ann : PolyAnn Template} {rhsResult
     exact (levelsLater id).trans
       ((rhsPost.levels id allocated).trans (fresh₁ id (annTyFresh id mem)))
   obtain ⟨completedWF, completedLevels⟩ := MStore.apply_wf kindSolves.safe annTyWF annTyLevels
+  -- Every model of the store where deciding stopped is a loose typing.
+  have looseAt : ∀ valuation, decidedStore.Models valuation → ∀ notes,
+      notes.length = calls.length →
+      ann.Fits k ((store.allocate (innerDepth k ann) ann.body).1.realize valuation) ∧
+        LooseTyping sig (innerDepth k ann) (ctx.realize valuation) locals (eff.realize valuation)
+          rhs (rhsResult.realize valuation notes)
+          (Pending.checks { rhsResult.pending with calls } valuation notes)
+          ((store.allocate (innerDepth k ann) ann.body).1.realize valuation) := by
+    intro valuation models notes length
+    have unifiedModels := solves.models valuation models
+    obtain ⟨rhsModels, tyEq⟩ := MStore.unify_sound unifies unifiedModels
+    have annTyDecided := (keepsUnify.trans (.of_solves solves)).ty annTyRhs
+    have annTyBounded : (store.allocate (innerDepth k ann) ann.body).1.LevelBounded decidedStore
+        (innerDepth k ann) := by
+      intro id mem
+      have allocated := annTyAllocated id mem
+      exact ((solves.levels id).trans (MStore.unify_levelOf_le unifies id)).trans
+        ((rhsPost.levels id allocated).trans (fresh₁ id (annTyFresh id mem)))
+    refine ⟨⟨MStore.allocate_sound _ _ _ _, Ty.realize_wf annTyWF
+      (images_wf models annTyDecided.1 annTyBounded)⟩, ?_⟩
+    have typed := rhsPost.loose valuation rhsModels notes (length.trans same.length_eq.symm)
+    rw [tyEq] at typed
+    have checksEq : Pending.checks { rhsResult.pending with calls } valuation notes =
+        rhsResult.pending.checks valuation notes := by
+      have : calls.map (·.realize valuation) =
+          rhsResult.pending.calls.map (·.realize valuation) := by
+        have go : ∀ {before after : List PendingCall},
+            List.Forall₂ PendingCall.SameCall before after →
+              after.map (·.realize valuation) = before.map (·.realize valuation) := by
+          intro before after h
+          induction h with
+          | nil => rfl
+          | cons head _ ih => rw [List.map_cons, List.map_cons, ih, sameCall_realize head]
+        exact go same
+      simp only [Pending.checks, this]
+    rw [checksEq]
+    exact typed
   refine
     { safe := kindSolves.safe
       keeps := keeps
@@ -790,6 +719,15 @@ private theorem rhsChecked {sig : Signature} {ann : PolyAnn Template} {rhsResult
       anchored := ?_
       anchoredSelf := ?_
       sound := ?_
+      completedOpen := MStore.open_apply kindSolves.safe annTyLater.2
+      loose := fun valuation models notes length => by
+        rw [MStore.Models.realize_apply models]
+        exact looseAt valuation (kindSolves.models valuation models) notes length
+      contested := ⟨decidedStore, kindSolves.models, fun valuation models notes length =>
+        contested_models solves.safe
+          (inStore_of_same same (fun call mem => (Keeps.of_solves solves).call
+            (callsUnified call mem)))
+          settled (decideCalls_stuck decides) models length, ?_⟩
       principal := ?_ }
   · intro id h
     exact (levelsLater id).trans
@@ -816,6 +754,9 @@ private theorem rhsChecked {sig : Signature} {ann : PolyAnn Template} {rhsResult
       exact MStore.allocate_sound _ _ _ _
     · rw [completedEq, ← tyEq]
       exact elaborates notes ctxOk ⟨(callsOk_same same notes).mpr ok.calls, ok.types, ok.lambdas⟩
+  · rintro _ ⟨valuation, notes, models, length, rfl⟩
+    obtain ⟨fits, typed⟩ := looseAt valuation models notes length
+    exact ⟨_, _, _, _, fits, typed⟩
   · intro valuation models ctxOk elaboration ty fits wf typing
     obtain ⟨extended, notes, rhsModels, agree, ok, elabEq, -, annTyEq, result, ran,
       resultModels⟩ := rhs_typed pre annWF rhsPost models ctxOk fits wf typing
@@ -971,7 +912,7 @@ theorem inferAt_letPoly_spec {sig : Signature} {ann : PolyAnn Template} {rhs bod
       rfl
     unfold InferSpec
     rw [run]
-    refine .inr fun valuation _ _ elaboration ty typing => ?_
+    refine .of_none fun valuation _ _ elaboration ty typing => ?_
     cases typing with
     | letPoly completes rhsTyping det bodyTyping =>
         rename_i rhsElab scheme bodyElab
@@ -985,18 +926,19 @@ theorem inferAt_letPoly_spec {sig : Signature} {ann : PolyAnn Template} {rhs bod
   have rhsRun := rhsSpec (InferPre.allocate_inner pre ann)
   unfold InferSpec at rhsRun
   -- A typing of the whole let types the right-hand side against the annotation.
-  have typed : ∀ valuation elaboration ty,
-      Typing sig k (ctx.realize valuation) locals (eff.realize valuation)
+  have typed : ∀ (Det : LetCondition) valuation elaboration ty,
+      TypingWith sig Det k (ctx.realize valuation) locals (eff.realize valuation)
         (.letIn (some ann) rhs body) elaboration ty →
       ∃ (scheme : Scheme Empty) (rhsElab bodyElab : Elab), ann.Completes sig k scheme ∧
         (scheme.skolemize k).WF (innerDepth k ann) ∧
-        Typing sig (innerDepth k ann) (ctx.realize valuation) locals (eff.realize valuation) rhs
-          rhsElab (scheme.skolemize k) ∧
-        Typing sig k (scheme :: ctx.realize valuation) (locals + 1) (eff.realize valuation) body
+        TypingWith sig Det (innerDepth k ann) (ctx.realize valuation) locals
+          (eff.realize valuation) rhs rhsElab (scheme.skolemize k) ∧
+        Det k (ctx.realize valuation) locals (eff.realize valuation) ann rhs scheme ∧
+        TypingWith sig Det k (scheme :: ctx.realize valuation) (locals + 1) (eff.realize valuation) body
           bodyElab ty ∧
         elaboration = .letIn (some ⟨scheme.arity, scheme.effects, scheme.modes,
           scheme.skolemize k⟩) rhsElab bodyElab := by
-    intro valuation elaboration ty typing
+    intro Det valuation elaboration ty typing
     cases typing with
     | letPoly completes rhsTyping det bodyTyping =>
         rename_i rhsElab scheme bodyElab
@@ -1005,7 +947,7 @@ theorem inferAt_letPoly_spec {sig : Signature} {ann : PolyAnn Template} {rhs bod
             innerDepth]
           omega
         exact ⟨scheme, rhsElab, bodyElab, completes,
-          depth ▸ Scheme.skolemize_wf completes.wf, depth ▸ rhsTyping, bodyTyping, rfl⟩
+          depth ▸ Scheme.skolemize_wf completes.wf, depth ▸ rhsTyping, det, bodyTyping, rfl⟩
   cases rhsEq : inferAt sig (innerDepth k ann) ctx locals eff rhs
       (store.allocate (innerDepth k ann) ann.body).2 with
   | error rhsError =>
@@ -1016,11 +958,12 @@ theorem inferAt_letPoly_spec {sig : Signature} {ann : PolyAnn Template} {rhs bod
       rfl
     unfold InferSpec
     rw [run]
-    rcases rhsRun with ambiguous | none
-    · exact .inl ⟨ambiguous.1, by simp [Expr.signaturesComplete, ambiguous.2]⟩
-    refine .inr fun valuation models ctxOk elaboration ty typing => ?_
-    obtain ⟨scheme, rhsElab, bodyElab, completes, skolemWF, rhsTyping, -, -⟩ :=
-      typed valuation elaboration ty typing
+    refine fun Det strict valuation models ctxOk elaboration ty typing => ?_
+    have none := rhsRun Det fun h => (strict h).imp_left fun complete => by
+      simp only [Expr.signaturesComplete, Bool.and_eq_true] at complete
+      tauto
+    obtain ⟨scheme, rhsElab, bodyElab, completes, skolemWF, rhsTyping, -, -, -⟩ :=
+      typed Det valuation elaboration ty typing
     obtain ⟨first, firstModels, agree, -⟩ :=
       MStore.allocate_principal pre.safe models completes.body_matches skolemWF
     rw [Ctx.realize_congr pre.ctxAllocated agree,
@@ -1043,9 +986,9 @@ theorem inferAt_letPoly_spec {sig : Signature} {ann : PolyAnn Template} {rhs bod
           pure, Except.pure]
       unfold InferSpec
       rw [run]
-      refine .inr fun valuation models ctxOk elaboration ty typing => ?_
-      obtain ⟨scheme, rhsElab, bodyElab, completes, skolemWF, rhsTyping, -, -⟩ :=
-        typed valuation elaboration ty typing
+      refine .of_none fun valuation models ctxOk elaboration ty typing => ?_
+      obtain ⟨scheme, rhsElab, bodyElab, completes, skolemWF, rhsTyping, -, -, -⟩ :=
+        typed _ valuation elaboration ty typing
       obtain ⟨_, _, -, -, -, -, -, -, result, ran, -⟩ :=
         rhs_typed pre annWF rhsPost models ctxOk completes.body_matches skolemWF rhsTyping
       rw [unifies] at ran
@@ -1060,9 +1003,9 @@ theorem inferAt_letPoly_spec {sig : Signature} {ann : PolyAnn Template} {rhs bod
             Except.bind, pure, Except.pure]
         unfold InferSpec
         rw [run]
-        refine .inr fun valuation models ctxOk elaboration ty typing => ?_
-        obtain ⟨scheme, rhsElab, bodyElab, completes, skolemWF, rhsTyping, -, -⟩ :=
-          typed valuation elaboration ty typing
+        refine .of_none fun valuation models ctxOk elaboration ty typing => ?_
+        obtain ⟨scheme, rhsElab, bodyElab, completes, skolemWF, rhsTyping, -, -, -⟩ :=
+          typed _ valuation elaboration ty typing
         obtain ⟨extended, notes, -, -, ok, -, -, -, result, ran, resultModels⟩ :=
           rhs_typed pre annWF rhsPost models ctxOk completes.body_matches skolemWF rhsTyping
         rw [unifies] at ran
@@ -1107,7 +1050,6 @@ theorem inferAt_letPoly_spec {sig : Signature} {ann : PolyAnn Template} {rhs bod
             rw [unfold, if_pos (mt levelIff.mp outer)]
           unfold InferSpec
           rw [run]
-          refine .inl ⟨trivial, ?_⟩
           -- An annotation without binders is at the outer level, and one without
           -- holes has no metavariables.
           have binders : ann.arity + ann.effects + ann.modes ≠ 0 := by
@@ -1121,14 +1063,56 @@ theorem inferAt_letPoly_spec {sig : Signature} {ann : PolyAnn Template} {rhs bod
             intro id mem
             rw [written none] at mem
             cases mem
-          simp only [Expr.signaturesComplete, decide_eq_false binders,
-            List.isEmpty_eq_false_iff.mpr holes, Bool.false_or, Bool.false_and]
+          refine fun Det strict valuation models ctxOk elaboration ty typing => ?_
+          obtain ⟨scheme, rhsElab, bodyElab, completes, skolemWF, rhsTyping, det, -, -⟩ :=
+            typed Det valuation elaboration ty typing
+          rcases strict trivial with complete | settles
+          · rw [Expr.signaturesComplete, decide_eq_false binders,
+              List.isEmpty_eq_false_iff.mpr holes] at complete
+            cases complete
+          rcases settles _ _ _ _ _ _ _ det with none | settled
+          · apply binders
+            rw [← completes.arity_eq, ← completes.effects_eq, ← completes.modes_eq]
+            exact none
+          apply settled
+          obtain ⟨extended, notes, laterModels, agree, ok, elabEq, completedEq⟩ :=
+            checked.principal valuation models ctxOk rhsElab (scheme.skolemize k)
+              completes.body_matches skolemWF (TypingWith.plain rhsTyping)
+          -- Some hole is still open: give it another value.
+          obtain ⟨id, inside, above⟩ : ∃ id ∈ completed.vars, ¬ later.levelOf id ≤ k := by
+            simpa [Ty.LevelBounded] using outer
+          obtain ⟨other, otherModels, differs, others⟩ :=
+            Ty.exists_other checked.safe laterModels checked.completedOpen inside
+          have outerAgree := MStore.Models.agree_of_unsolved (level := k) checked.safe laterModels
+            otherModels fun m _ l1 l2 l3 below =>
+              (others m l1 l2 l3 fun same => above (same ▸ below)).symm
+          have length : notes.length = pending.calls.length := ok.calls.length_eq.symm
+          have ctxEq := Ctx.realize_congr pre.ctxAllocated agree
+          have effEq := Eff.realize_congr pre.effAllocated agree
+          have ctxOther : ctx.realize extended = ctx.realize other :=
+            Ctx.realize_congr_vars fun scheme mem id inside => outerAgree id
+              (Nat.lt_of_lt_of_le (pre.ctxAllocated scheme mem id inside) checked.keeps.length)
+              ((checked.levels id (pre.ctxAllocated scheme mem id inside)).trans
+                (pre.ctxLevels scheme mem id inside))
+          have effOther : eff.realize extended = eff.realize other :=
+            Eff.realize_congr_vars fun id inside => outerAgree id
+              (Nat.lt_of_lt_of_le (pre.effAllocated id inside) checked.keeps.length)
+              ((checked.levels id (pre.effAllocated id inside)).trans (pre.effLevels id inside))
+          obtain ⟨decidedStore, back, contested, family⟩ := checked.contested
+          obtain ⟨-, right⟩ := checked.loose extended laterModels notes length
+          obtain ⟨otherFits, otherTyped⟩ := checked.loose other otherModels notes length
+          rw [← ctxEq, ← effEq, completedEq] at right
+          rw [← ctxOther, ← effOther, ← ctxEq, ← effEq] at otherTyped
+          exact ⟨pending.Family decidedStore, _, _, family, right, Pending.checks_hold ok,
+            contested extended (back _ laterModels) notes length, _, _, _,
+            ⟨other, notes, back _ otherModels, length, rfl⟩, otherFits, otherTyped,
+            completedEq ▸ differs⟩
         rw [if_neg (not_not.mpr (levelIff.mpr outer))] at unfold
         -- A typing of the whole let is a model in which the bound scheme is
         -- its completion.
-        have solved : ∀ valuation, store.Models valuation →
+        have solved : ∀ (Det : LetCondition) valuation, store.Models valuation →
             (ctx.realize valuation).ModesOk sig → ∀ elaboration ty,
-            Typing sig k (ctx.realize valuation) locals (eff.realize valuation)
+            TypingWith sig Det k (ctx.realize valuation) locals (eff.realize valuation)
               (.letIn (some ann) rhs body) elaboration ty →
             ∃ (scheme : Scheme Empty) (rhsElab bodyElab : Elab) (extended : Valuation)
               (notes : List Note), ann.Completes sig k scheme ∧ later.Models extended ∧
@@ -1138,16 +1122,16 @@ theorem inferAt_letPoly_spec {sig : Signature} {ann : PolyAnn Template} {rhs bod
               (⟨ann.arity, ann.effects, ann.modes,
                 completed.closeRigids k ann.arity ann.effects ann.modes⟩ : Scheme Nat).realize
                   extended = scheme ∧
-              Typing sig k (scheme :: ctx.realize valuation) (locals + 1) (eff.realize valuation)
-                body bodyElab ty ∧
+              TypingWith sig Det k (scheme :: ctx.realize valuation) (locals + 1)
+                (eff.realize valuation) body bodyElab ty ∧
               elaboration = .letIn (some ⟨scheme.arity, scheme.effects, scheme.modes,
                 scheme.skolemize k⟩) rhsElab bodyElab := by
-          intro valuation models ctxOk elaboration ty typing
-          obtain ⟨scheme, rhsElab, bodyElab, completes, skolemWF, rhsTyping, bodyTyping, shape⟩ :=
-            typed valuation elaboration ty typing
+          intro Det valuation models ctxOk elaboration ty typing
+          obtain ⟨scheme, rhsElab, bodyElab, completes, skolemWF, rhsTyping, -, bodyTyping, shape⟩ :=
+            typed _ valuation elaboration ty typing
           obtain ⟨extended, notes, laterModels, agree, ok, elabEq, completedEq⟩ :=
             checked.principal valuation models ctxOk rhsElab (scheme.skolemize k)
-              completes.body_matches skolemWF rhsTyping
+              completes.body_matches skolemWF (TypingWith.plain rhsTyping)
           have schemeEq : (⟨ann.arity, ann.effects, ann.modes,
               completed.closeRigids k ann.arity ann.effects ann.modes⟩ : Scheme Nat).realize
                 extended = scheme := by
@@ -1169,9 +1153,9 @@ theorem inferAt_letPoly_spec {sig : Signature} {ann : PolyAnn Template} {rhs bod
             rw [unfold, if_pos schemeWF]
           unfold InferSpec
           rw [run]
-          refine .inr fun valuation models ctxOk elaboration ty typing => ?_
+          refine .of_none fun valuation models ctxOk elaboration ty typing => ?_
           obtain ⟨scheme, _, _, extended, _, completes, -, -, -, -, -, schemeEq, -, -⟩ :=
-            solved valuation models ctxOk elaboration ty typing
+            solved _ valuation models ctxOk elaboration ty typing
           have realized := congrArg Scheme.body schemeEq
           change (completed.closeRigids k ann.arity ann.effects ann.modes).realize extended =
             scheme.body at realized
@@ -1206,11 +1190,12 @@ theorem inferAt_letPoly_spec {sig : Signature} {ann : PolyAnn Template} {rhs bod
             rfl
           unfold InferSpec
           rw [run]
-          rcases bodyRun with ambiguous | none
-          · exact .inl ⟨ambiguous.1, by simp [Expr.signaturesComplete, ambiguous.2]⟩
-          refine .inr fun valuation models ctxOk elaboration ty typing => ?_
+          refine fun Det strict valuation models ctxOk elaboration ty typing => ?_
+          have none := bodyRun Det fun h => (strict h).imp_left fun complete => by
+            simp only [Expr.signaturesComplete, Bool.and_eq_true] at complete
+            tauto
           obtain ⟨scheme, _, bodyElab, extended, _, completes, laterModels, agree, -, -, -,
-            schemeEq, bodyTyping, -⟩ := solved valuation models ctxOk elaboration ty typing
+            schemeEq, bodyTyping, -⟩ := solved _ valuation models ctxOk elaboration ty typing
           have ctxEq := Ctx.realize_congr pre.ctxAllocated agree
           have effEq := Eff.realize_congr pre.effAllocated agree
           rw [ctxEq, effEq, ← schemeEq] at bodyTyping
@@ -1267,6 +1252,7 @@ theorem inferAt_letPoly_spec {sig : Signature} {ann : PolyAnn Template} {rhs bod
                 bodyPost.anchored start level below (startLe.trans checked.keeps.length)
                   (checked.anchored start level below startLe anchored)
               sound := ?_
+              loose := ?_
               principal := ?_ }
           · show ∀ call ∈ pending.calls.map (PendingCall.under .letRhs) ++
               bodyResult.pending.calls.map (PendingCall.under .letBody), call.InStore sig bodyResult.store
@@ -1342,10 +1328,52 @@ theorem inferAt_letPoly_spec {sig : Signature} {ann : PolyAnn Template} {rhs bod
             rw [letIn_realize (rhs := rhsResult) (body := bodyResult) rfl
               (by rw [← checked.lambdaModes]; rfl) firstLength checked.lambdaCount]
             exact whole
+          · intro valuation models notes length
+            have laterModels := modelsBack valuation models
+            obtain ⟨first, second, rfl, firstLength, secondLength⟩ :
+                ∃ first second, notes = first ++ second ∧
+                  first.length = pending.calls.length ∧
+                    second.length = bodyResult.pending.calls.length := by
+              have total : notes.length = pending.calls.length +
+                  bodyResult.pending.calls.length := by
+                rw [length]
+                show (pending.calls.map (PendingCall.under .letRhs) ++
+                  bodyResult.pending.calls.map (PendingCall.under .letBody)).length = _
+                simp
+              exact ⟨notes.take pending.calls.length, notes.drop pending.calls.length,
+                (List.take_append_drop _ _).symm, by simp [total], by simp [total]⟩
+            obtain ⟨fits, rhsTyped⟩ := checked.loose valuation laterModels first firstLength
+            have bodyTyped := bodyPost.loose valuation models second secondLength
+            rw [Ctx.realize_cons, checked.realize_scheme outer laterModels] at bodyTyped
+            have checksEq : (letPending completed pending bodyResult.pending).checks valuation
+                (first ++ second) = ⟨[], [(.annotation, [completed.realize valuation])], []⟩ ++
+                  pending.checks valuation first ++
+                    bodyResult.pending.checks valuation second := by
+              show Checks.mk _ _ _ = Checks.mk _ _ _
+              congr 1
+              · show ((pending.calls.map (PendingCall.under .letRhs) ++
+                  bodyResult.pending.calls.map (PendingCall.under .letBody)).map
+                    (·.realize valuation)).zip (first ++ second) = _
+                rw [List.map_append, List.zip_append (by simp [firstLength]), List.map_map,
+                  List.map_map]
+                rfl
+              · show ((⟨[], .annotation, [completed]⟩ : PendingTypes) ::
+                  (pending.types.map (PendingTypes.under .letRhs) ++
+                    bodyResult.pending.types.map (PendingTypes.under .letBody))).map _ = _
+                rw [List.map_cons, List.map_append, List.map_map, List.map_map]
+                rfl
+              · show (pending.lambdas.map (PendingLambda.under .letRhs) ++
+                  bodyResult.pending.lambdas.map (PendingLambda.under .letBody)).map _ = _
+                rw [List.map_append, List.map_map, List.map_map]
+                rfl
+            rw [checksEq, letIn_realize (rhs := rhsResult) (body := bodyResult) rfl
+              (by rw [← checked.lambdaModes]; rfl)
+              (firstLength.trans checked.callCount) checked.lambdaCount]
+            exact LooseTyping.letPoly fits rhsTyped bodyTyped
           · intro valuation models ctxOk elaboration ty typing
             obtain ⟨scheme, rhsElab, bodyElab, first, firstNotes, completes, firstModels,
               firstAgree, firstOk, elabEq, completedEq, schemeEq, bodyTyping, shape⟩ :=
-              solved valuation models ctxOk elaboration ty typing
+              solved _ valuation models ctxOk elaboration ty typing
             have ctxEq := Ctx.realize_congr pre.ctxAllocated firstAgree
             have effEq := Eff.realize_congr pre.effAllocated firstAgree
             rw [ctxEq, effEq, ← schemeEq] at bodyTyping

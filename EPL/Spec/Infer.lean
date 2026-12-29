@@ -562,6 +562,27 @@ private theorem ok_relabel {sig : Signature} {v : Valuation} {p : Pending}
     · obtain ⟨old, mem, rfl⟩ := List.mem_map.mp h
       exact ok.lambdas old mem
 
+private theorem checks_append {p q : Pending} {v : Valuation} {first second : List Note}
+    (length : first.length = p.calls.length) :
+    (p ++ q).checks v (first ++ second) = p.checks v first ++ q.checks v second := by
+  show Checks.mk _ _ _ = Checks.mk _ _ _
+  simp only [Pending.checks, calls_append, types_append, lambdas_append, List.map_append]
+  rw [List.zip_append (by simpa using length.symm)]
+
+private theorem checks_relabel (f : List ExprStep → List ExprStep) (p : Pending) (v : Valuation)
+    (notes : List Note) : (p.relabel f).checks v notes = p.checks v notes := by
+  simp only [Pending.checks, Pending.relabel, List.map_map]
+  rfl
+
+/-- The notes of two parts, one after the other. -/
+private theorem split_notes {p q : Pending} {notes : List Note}
+    (length : notes.length = (p ++ q).calls.length) :
+    ∃ first second, notes = first ++ second ∧ first.length = p.calls.length ∧
+      second.length = q.calls.length := by
+  rw [calls_append, List.length_append] at length
+  exact ⟨notes.take p.calls.length, notes.drop p.calls.length, (List.take_append_drop _ _).symm,
+    by simp [length], by simp [length]⟩
+
 private theorem call_agree {sig : Signature} {store : MStore} {call : PendingCall}
     (good : call.InStore sig store) {a b : Valuation} (agree : Agree store.length a b) :
     call.realize b = call.realize a := by
@@ -681,6 +702,11 @@ private theorem mk_post {sig : Signature} {k : Nat} {ctx : Ctx Nat} {locals : Na
       (ctx.realize valuation).ModesOk sig → result.pending.Ok sig valuation notes →
         Elaborates sig k (ctx.realize valuation) locals (eff.realize valuation) src
           (result.realize valuation notes) (result.ty.realize valuation))
+    (loose : ∀ valuation, result.store.Models valuation → ∀ notes,
+      notes.length = result.pending.calls.length →
+        LooseTyping sig k (ctx.realize valuation) locals (eff.realize valuation) src
+          (result.realize valuation notes) (result.pending.checks valuation notes)
+          (result.ty.realize valuation))
     (principal : ∀ valuation, store.Models valuation → (ctx.realize valuation).ModesOk sig →
       ∀ elaboration ty,
         Typing sig k (ctx.realize valuation) locals (eff.realize valuation) src elaboration ty →
@@ -706,6 +732,7 @@ private theorem mk_post {sig : Signature} {k : Nat} {ctx : Ctx Nat} {locals : Na
   lambdaCount := lambdaCount
   anchored := later.anchored
   sound v m := ⟨later.models v m, sound v m⟩
+  loose := loose
   principal := principal
 
 private theorem InferPost.later' {sig : Signature} {src : Source} {result : Inferred}
@@ -728,14 +755,6 @@ private theorem InferPost.pendingG {sig : Signature} {src : Source} {result : In
   ⟨fun c h => ⟨post.callsInStore c h, post.callsSettled c h⟩, post.typesInStore,
     post.lambdasInStore⟩
 
-/-- What a failed run guarantees. -/
-private def Fails (sig : Signature) (k : Nat) (ctx : Ctx Nat) (locals : Nat) (eff : InfEff)
-    (src : Source) (store : MStore) (error : InferError) : Prop :=
-  (error.reason.IsAmbiguity ∧ src.signaturesComplete = false) ∨
-    ∀ valuation, store.Models valuation → (ctx.realize valuation).ModesOk sig →
-      ∀ elaboration ty,
-        ¬ Typing sig k (ctx.realize valuation) locals (eff.realize valuation) src elaboration ty
-
 private theorem spec_ok {sig : Signature} {src : Source} {result : Inferred}
     (run : inferAt sig k ctx locals eff src store = .ok result)
     (post : InferPost sig k ctx locals eff src store result) :
@@ -744,7 +763,7 @@ private theorem spec_ok {sig : Signature} {src : Source} {result : Inferred}
 
 private theorem spec_error {sig : Signature} {src : Source} {error : InferError}
     (run : inferAt sig k ctx locals eff src store = .error error)
-    (fails : Fails sig k ctx locals eff src store error) :
+    (fails : InferFails sig k ctx locals eff src store error) :
     InferSpec sig k ctx locals eff src store := by
   unfold InferSpec; rw [run]; exact fails
 
@@ -754,7 +773,7 @@ private theorem spec_cases {sig : Signature} {src : Source}
     (∃ result, inferAt sig k ctx locals eff src store = .ok result ∧
       InferPost sig k ctx locals eff src store result) ∨
     (∃ error, inferAt sig k ctx locals eff src store = .error error ∧
-      Fails sig k ctx locals eff src store error) := by
+      InferFails sig k ctx locals eff src store error) := by
   unfold InferSpec at spec
   cases run : inferAt sig k ctx locals eff src store with
   | ok result => rw [run] at spec; exact .inl ⟨result, rfl, spec⟩
@@ -772,10 +791,16 @@ private theorem lit_spec {sig : Signature} {literal : PrimLit}
     fun v => PrimLit.ty_bind literal _ _ _
   refine spec_ok run (mk_post (Later.refl pre.safe) (tyG_prim literal)
     (by simp [AnnsGood, Expr.anns]) PendingGood.empty (by simp [Pending.empty, Expr.callCount])
-    (by simp [Pending.empty, Expr.lambdaCount]) ?_ ?_)
+    (by simp [Pending.empty, Expr.lambdaCount]) ?_ ?_ ?_)
   · intro v _ notes _ _
     show Elaborates sig k (ctx.realize v) locals (eff.realize v) (.lit literal)
       (.lit literal) ((literal.ty : InfTy).realize v)
+    rw [real]
+    exact .lit
+  · intro v _ notes length
+    obtain rfl : notes = [] := List.eq_nil_of_length_eq_zero length
+    show LooseTyping sig k (ctx.realize v) locals (eff.realize v) (.lit literal)
+      (.lit literal) .empty ((literal.ty : InfTy).realize v)
     rw [real]
     exact .lit
   · intro v models _ elaboration ty typing
@@ -794,6 +819,9 @@ private theorem leaf_spec {sig : Signature} {src : Source} (pre : InferPre k ctx
     (fill : ∀ (v : Valuation) notes modes, (leaf.realize v).fill notes modes = leaf.realize v)
     (rule : ∀ v ty, store.Models v → (scheme.realize v).InstanceIn sig k ty →
       Elaborates sig k (ctx.realize v) locals (eff.realize v) src (leaf.realize v) ty)
+    (looseRule : ∀ v args ty, store.Models v → (scheme.realize v).LooseInstance k args ty →
+      LooseTyping sig k (ctx.realize v) locals (eff.realize v) src (leaf.realize v)
+        ⟨[], [(.instantiation, args)], []⟩ ty)
     (inv : ∀ v e ty, store.Models v →
       Typing sig k (ctx.realize v) locals (eff.realize v) src e ty →
         e = leaf.realize v ∧ (scheme.realize v).InstanceIn sig k ty) :
@@ -811,7 +839,7 @@ private theorem leaf_spec {sig : Signature} {src : Source} (pre : InferPre k ctx
   refine spec_ok (run ty args store' h) (mk_post later
     ⟨inst.tyWF, inst.tyAllocated, inst.tyLevels levels, inst.tySorted⟩
     (by simp [AnnsGood, anns]) good (by simp [Pending.instance, calls])
-    (by simp [Pending.instance, lambdas]) ?_ ?_)
+    (by simp [Pending.instance, lambdas]) ?_ ?_ ?_)
   · intro v models notes _ ok
     obtain ⟨old, effects, modes, effectsLength, modesLength, argsWF, effectsWF, modesWF, eqTy⟩ :=
       inst.sound v models
@@ -826,6 +854,17 @@ private theorem leaf_spec {sig : Signature} {src : Source} (pre : InferPre k ctx
       obtain ⟨orig, mem, rfl⟩ := List.mem_map.mp m
       have := types orig mem
       exact ⟨argsWF _ m, this.2 (by simp), this.1⟩
+  · intro v models notes length
+    obtain rfl : notes = [] := List.eq_nil_of_length_eq_zero length
+    obtain ⟨old, effects, modes, effectsLength, modesLength, argsWF, effectsWF, modesWF, eqTy⟩ :=
+      inst.sound v models
+    show LooseTyping sig k (ctx.realize v) locals (eff.realize v) src
+      ((leaf.realize v).fill [] []) ⟨[], [(.instantiation, args.map (·.realize v))], []⟩
+      (ty.realize v)
+    rw [fill]
+    refine looseRule v _ _ old ⟨effects, modes, ?_, effectsLength, modesLength,
+      argsWF, effectsWF, modesWF, eqTy.symm⟩
+    simpa [Scheme.realize, Scheme.bind] using inst.argsLength
   · intro v models _ e t typing
     obtain ⟨rfl, argsSem, effects, modes, length, effectsLength, modesLength, argsOk, effectsWF,
       modesWF, rfl⟩ := inv v e t models typing
@@ -892,7 +931,7 @@ private theorem primOp_spec {sig : Signature} {op : PrimOp}
       obtain ⟨reason, run⟩ : ∃ reason, inferAt sig k ctx locals eff (.primOp op) store =
           .error (.here reason) := by
         unfold inferAt; rw [found]; exact ⟨_, rfl⟩
-      refine spec_error run (.inr fun v _ _ e t typing => ?_)
+      refine spec_error run (.of_none fun v _ _ e t typing => ?_)
       cases typing with
       | primOp h _ => rw [found] at h; cases h
   | some scheme =>
@@ -900,12 +939,15 @@ private theorem primOp_spec {sig : Signature} {op : PrimOp}
       obtain ⟨al, lv, so⟩ := ok store
       refine leaf_spec pre scheme.lift wf al lv so (.primOp op) ?_ (by simp [Expr.anns])
         (by simp [Expr.callCount]) (by simp [Expr.lambdaCount])
-        (fun _ _ _ => by simp [Expr.realize, Expr.mapAnn, Expr.fill]) ?_ ?_
+        (fun _ _ _ => by simp [Expr.realize, Expr.mapAnn, Expr.fill]) ?_ ?_ ?_
       · intro ty args store' h
         unfold inferAt; rw [found]
         simp only [Option.getDM, pure_bind, h]
         rfl
       · intro v ty _ inst
+        rw [Scheme.realize_lift] at inst
+        exact .primOp found inst
+      · intro v args ty _ inst
         rw [Scheme.realize_lift] at inst
         exact .primOp found inst
       · intro v e t _ typing
@@ -923,7 +965,7 @@ private theorem ctor_spec {sig : Signature} {ref : CtorRef}
       have run : inferAt sig k ctx locals eff (.ctor ref) store =
           .error (.here .unknownCtor) := by
         unfold inferAt; rw [found]; rfl
-      refine spec_error run (.inr fun v _ _ e t typing => ?_)
+      refine spec_error run (.of_none fun v _ _ e t typing => ?_)
       cases typing with
       | ctor h _ => rw [found] at h; cases h
   | some scheme =>
@@ -931,12 +973,15 @@ private theorem ctor_spec {sig : Signature} {ref : CtorRef}
       obtain ⟨al, lv, so⟩ := ok store
       refine leaf_spec pre scheme.lift wf al lv so (.ctor ref) ?_ (by simp [Expr.anns])
         (by simp [Expr.callCount]) (by simp [Expr.lambdaCount])
-        (fun _ _ _ => by simp [Expr.realize, Expr.mapAnn, Expr.fill]) ?_ ?_
+        (fun _ _ _ => by simp [Expr.realize, Expr.mapAnn, Expr.fill]) ?_ ?_ ?_
       · intro ty args store' h
         unfold inferAt; rw [found]
         simp only [Option.getDM, pure_bind, h]
         rfl
       · intro v ty _ inst
+        rw [Scheme.realize_lift] at inst
+        exact .ctor found inst
+      · intro v args ty _ inst
         rw [Scheme.realize_lift] at inst
         exact .ctor found inst
       · intro v e t _ typing
@@ -954,7 +999,7 @@ private theorem var_spec {sig : Signature} {index : Nat}
       have run : inferAt sig k ctx locals eff (.var index) store =
           .error (.here .unboundVar) := by
         unfold inferAt; rw [found]; rfl
-      refine spec_error run (.inr fun v _ _ e t typing => ?_)
+      refine spec_error run (.of_none fun v _ _ e t typing => ?_)
       cases typing with
       | var h _ => rw [Ctx.realize_getElem?, found] at h; cases h
   | some scheme =>
@@ -962,12 +1007,14 @@ private theorem var_spec {sig : Signature} {index : Nat}
       refine leaf_spec pre scheme (pre.ctxWF _ mem) (pre.ctxAllocated _ mem)
         (pre.ctxLevels _ mem) (pre.ctxSorted _ mem) (.var index) ?_ (by simp [Expr.anns])
         (by simp [Expr.callCount]) (by simp [Expr.lambdaCount])
-        (fun _ _ _ => by simp [Expr.realize, Expr.mapAnn, Expr.fill]) ?_ ?_
+        (fun _ _ _ => by simp [Expr.realize, Expr.mapAnn, Expr.fill]) ?_ ?_ ?_
       · intro ty args store' h
         unfold inferAt; rw [found]
         simp only [Option.getDM, pure_bind, h]
         rfl
       · intro v ty _ inst
+        exact .var (by rw [Ctx.realize_getElem?, found]; rfl) inst
+      · intro v args ty _ inst
         exact .var (by rw [Ctx.realize_getElem?, found]; rfl) inst
       · intro v e t _ typing
         cases typing with
@@ -980,7 +1027,7 @@ private theorem versioned_spec {sig : Signature} {value : Versioned}
     (run : inferAt sig k ctx locals eff (.versioned value) store =
       .error (.here .elaborationOnly)) :
     InferSpec sig k ctx locals eff (.versioned value) store := by
-  refine spec_error run (.inr fun v _ _ e t typing => ?_)
+  refine spec_error run (.of_none fun v _ _ e t typing => ?_)
   cases typing
 
 /-! ## Lambdas -/
@@ -1102,7 +1149,7 @@ private theorem lambda_spec {sig : Signature} {param : Option Template} {written
       have run : inferAt sig k ctx locals eff (.lambda param written body) store =
           .error (.here .illScopedAnnotation) := by
         unfold inferAt; rw [hparam]; rfl
-      refine spec_error run (.inr fun v _ _ e t typing => ?_)
+      refine spec_error run (.of_none fun v _ _ e t typing => ?_)
       cases typing with
       | lambda paramWF _ _ _ _ _ matched _ => exact shape _ matched paramWF
   | some pair =>
@@ -1131,7 +1178,7 @@ private theorem lambda_spec {sig : Signature} {param : Option Template} {written
       unfold inferAt; rw [hparam]
       simp only [Option.getDM, pure_bind]
       rw [if_pos writtenWF]; rfl
-    refine spec_error run (.inr fun v _ _ e t typing => ?_)
+    refine spec_error run (.of_none fun v _ _ e t typing => ?_)
     cases typing with
     | lambda _ _ _ modeWF choice _ _ _ =>
         rcases choice with rfl | ⟨rfl, _⟩
@@ -1186,9 +1233,10 @@ private theorem lambda_spec {sig : Signature} {param : Option Template} {written
         .error (error.under .lambdaBody) := by
       rw [run, bodyRun]; rfl
     refine spec_error run' ?_
-    rcases fails with amb | none
-    · exact .inl ⟨amb.1, by simp [Expr.signaturesComplete, Expr.signaturesCompleteBranches, amb.2]⟩
-    refine .inr fun v models ok e t typing => ?_
+    refine fun Det strict v models ok e t typing => ?_
+    have none := fails Det fun h => (strict h).imp_left fun complete => by
+      simp only [Expr.signaturesComplete] at complete
+      tauto
     cases typing with
     | lambda semWF semOk effWF _ _ _ matched bodyTyping =>
         obtain ⟨v', models', _, _, effReal, ctxReal, ctxOk'⟩ :=
@@ -1236,7 +1284,7 @@ private theorem lambda_spec {sig : Signature} {param : Option Template} {written
     (by simp [calls_append, Pending.under_eq, relabel_calls_length, post.callCount,
       Expr.callCount])
     (by simp [lambdas_append, Pending.under_eq, relabel_lambdas_length, post.lambdaCount,
-      Expr.lambdaCount]) ?_ ?_)
+      Expr.lambdaCount]) ?_ ?_ ?_)
   · intro v models notes ok pendingOk
     dsimp only at models pendingOk ⊢
     obtain ⟨first, second, rfl, length, lambdaOk, bodyOk⟩ := ok_append.mp pendingOk
@@ -1251,6 +1299,16 @@ private theorem lambda_spec {sig : Signature} {param : Option Template} {written
     rw [realize, List.nil_append]
     exact TypingWith.lambda (pG3.realize_wf models) paramOk (effG3.realize_wf models)
       (modeG.realize_wf models) choice kind (pMatches v) typed
+  · intro v models notes length
+    dsimp only at models length ⊢
+    obtain ⟨first, second, rfl, firstLength, secondLength⟩ := split_notes length
+    rw [checks_append firstLength, Pending.under_eq, checks_relabel, ← Pending.under_eq]
+    obtain rfl : first = [] := List.eq_nil_of_length_eq_zero firstLength
+    rw [Pending.under_eq, relabel_calls_length] at secondLength
+    rw [realize, List.nil_append]
+    exact LooseTyping.lambda (pG3.realize_wf models) (effG3.realize_wf models)
+      (modeG.realize_wf models) (pMatches v)
+      (post.loose v (later3.models v models) second secondLength)
   · intro v models ok e t typing
     cases typing with
     | lambda semWF semOk effWF modeWF choice kind matched bodyTyping =>
@@ -1323,7 +1381,7 @@ private theorem fix_spec {sig : Signature} {self : Option Template} {body : Sour
       have run : inferAt sig k ctx locals eff (.fix self body) store =
           .error (.here .illScopedAnnotation) := by
         unfold inferAt; rw [hparam]; rfl
-      refine spec_error run (.inr fun v _ _ e t typing => ?_)
+      refine spec_error run (.of_none fun v _ _ e t typing => ?_)
       cases typing with
       | fix selfWF _ _ matched _ => exact shape _ matched selfWF
   | some pair =>
@@ -1356,9 +1414,10 @@ private theorem fix_spec {sig : Signature} {self : Option Template} {body : Sour
         .error (error.under .fixBody) := by
       rw [run, bodyRun]; rfl
     refine spec_error run' ?_
-    rcases fails with amb | none
-    · exact .inl ⟨amb.1, by simp [Expr.signaturesComplete, Expr.signaturesCompleteBranches, amb.2]⟩
-    refine .inr fun v models ok e t typing => ?_
+    refine fun Det strict v models ok e t typing => ?_
+    have none := fails Det fun h => (strict h).imp_left fun complete => by
+      simp only [Expr.signaturesComplete] at complete
+      tauto
     cases typing with
     | fix semWF semOk _ matched bodyTyping =>
         obtain ⟨v', models', _, _, ctxReal, ctxOk'⟩ := chain v models ok _ semWF semOk matched
@@ -1393,7 +1452,7 @@ private theorem fix_spec {sig : Signature} {self : Option Template} {body : Sour
         rw [run, bodyRun]
         show (r.store.unifyAt [] r.ty p >>= _) = _
         rw [MStore.unifyAt_eq_error unified]; rfl
-      refine spec_error run' (.inr fun v models ok e t typing => ?_)
+      refine spec_error run' (.of_none fun v models ok e t typing => ?_)
       obtain ⟨_, _, _, contra, _⟩ := complete v models ok e t typing
       rw [unified] at contra
       cases contra
@@ -1428,7 +1487,7 @@ private theorem fix_spec {sig : Signature} {self : Option Template} {body : Sour
     (by simp [calls_append, Pending.under_eq, relabel_calls_length, post.callCount,
       Expr.callCount])
     (by simp [lambdas_append, Pending.under_eq, relabel_lambdas_length, post.lambdaCount,
-      Expr.lambdaCount]) ?_ ?_)
+      Expr.lambdaCount]) ?_ ?_ ?_)
   · intro v models notes ok pendingOk
     dsimp only at models pendingOk ⊢
     obtain ⟨first, second, rfl, length, checkOk, bodyOk⟩ := ok_append.mp pendingOk
@@ -1444,6 +1503,16 @@ private theorem fix_spec {sig : Signature} {self : Option Template} {body : Sour
     rw [same, pureReal] at typed
     rw [realize, List.nil_append]
     exact TypingWith.fix (pG2.realize_wf models) selfOk notAffine (pMatches v) typed
+  · intro v models notes length
+    dsimp only at models length ⊢
+    obtain ⟨first, second, rfl, firstLength, secondLength⟩ := split_notes length
+    rw [checks_append firstLength, Pending.under_eq, checks_relabel, ← Pending.under_eq]
+    obtain rfl : first = [] := List.eq_nil_of_length_eq_zero firstLength
+    rw [Pending.under_eq, relabel_calls_length] at secondLength
+    have typed := post.loose v (later3.models v models) second secondLength
+    rw [(MStore.unify_sound unified models).2, pureReal] at typed
+    rw [realize, List.nil_append]
+    exact LooseTyping.fix (pG2.realize_wf models) (pMatches v) typed
   · intro v models ok e t typing
     obtain ⟨store2', v', notes, unified', models', agree, bodyOk, preal, semOk, notAffine,
       elabEq⟩ := complete v models ok e t typing
@@ -1478,9 +1547,10 @@ private theorem letNone_spec {sig : Signature} {rhs body : Source}
         .error (error.under .letRhs) := by
       rw [run, rhsRun]; rfl
     refine spec_error run' ?_
-    rcases fails with amb | none
-    · exact .inl ⟨amb.1, by simp [Expr.signaturesComplete, Expr.signaturesCompleteBranches, amb.2]⟩
-    refine .inr fun v models ok e t typing => ?_
+    refine fun Det strict v models ok e t typing => ?_
+    have none := fails Det fun h => (strict h).imp_left fun complete => by
+      simp only [Expr.signaturesComplete, Bool.and_eq_true] at complete
+      tauto
     cases typing with
     | letMono rhsTyping _ => exact none v models ok _ _ rhsTyping
   have later1 := post.later'
@@ -1512,13 +1582,14 @@ private theorem letNone_spec {sig : Signature} {rhs body : Source}
         (InferError.under .letBody)) >>= _) = _
       rw [bodyRun]; rfl
     refine spec_error run' ?_
-    rcases fails with amb | none
-    · exact .inl ⟨amb.1, by simp [Expr.signaturesComplete, Expr.signaturesCompleteBranches, amb.2]⟩
-    refine .inr fun v models ok e t typing => ?_
+    refine fun Det strict v models ok e t typing => ?_
+    have none := fails Det fun h => (strict h).imp_left fun complete => by
+      simp only [Expr.signaturesComplete, Bool.and_eq_true] at complete
+      tauto
     cases typing with
     | letMono rhsTyping bodyTyping =>
         obtain ⟨v1, _, models1, _, _, _, _, ctxReal, effReal, ctxOk'⟩ :=
-          chain v models ok _ _ rhsTyping
+          chain v models ok _ _ (TypingWith.plain rhsTyping)
         rw [← ctxReal, ← effReal] at bodyTyping
         exact none v1 models1 ctxOk' _ _ bodyTyping
   have run' : inferAt sig k ctx locals eff (.letIn none rhs body) store =
@@ -1560,7 +1631,7 @@ private theorem letNone_spec {sig : Signature} {rhs body : Source}
     (by simp [calls_append, Pending.under_eq, relabel_calls_length, post.callCount,
       bpost.callCount, Expr.callCount])
     (by simp [lambdas_append, Pending.under_eq, relabel_lambdas_length, post.lambdaCount,
-      bpost.lambdaCount, Expr.lambdaCount]) ?_ ?_)
+      bpost.lambdaCount, Expr.lambdaCount]) ?_ ?_ ?_)
   · intro v models notes ok pendingOk
     dsimp only at models pendingOk ⊢
     obtain ⟨first, second, rfl, length, rhsOk, bodyOk⟩ := ok_append.mp pendingOk
@@ -1574,6 +1645,17 @@ private theorem letNone_spec {sig : Signature} {rhs body : Source}
     have bodyTyped := (bpost.sound v models).2 second ctxOk' bodyOk'
     rw [realize v first second length]
     exact TypingWith.letMono rhsTyped bodyTyped
+  · intro v models notes length
+    dsimp only at models length ⊢
+    obtain ⟨first, second, rfl, firstLength, secondLength⟩ := split_notes length
+    rw [checks_append firstLength]
+    simp only [Pending.under_eq, checks_relabel]
+    rw [Pending.under_eq, relabel_calls_length] at firstLength secondLength
+    have := realize v first second firstLength
+    simp only [Pending.under_eq] at this
+    rw [this]
+    exact LooseTyping.letMono (post.loose v (later2.models v models) first firstLength)
+      (bpost.loose v models second secondLength)
   · intro v models ok e t typing
     cases typing with
     | letMono rhsTyping bodyTyping =>
@@ -1749,9 +1831,10 @@ private theorem app_spec {sig : Signature} {function argument : Source}
         .error (error.under .appFunction) := by
       rw [run, fRun]; rfl
     refine spec_error run' ?_
-    rcases fails with amb | none
-    · exact .inl ⟨amb.1, by simp [Expr.signaturesComplete, Expr.signaturesCompleteBranches, amb.2]⟩
-    refine .inr fun v models ok e t typing => ?_
+    refine fun Det strict v models ok e t typing => ?_
+    have none := fails Det fun h => (strict h).imp_left fun complete => by
+      simp only [Expr.signaturesComplete, Bool.and_eq_true] at complete
+      tauto
     obtain ⟨_, _, _, _, _, _, functionTyping, _⟩ :=
       (typing_app_iff (pre.ctx_wf models) ok
         (by simpa [Ctx.realize] using pre.locals_le)).mp typing
@@ -1794,12 +1877,17 @@ private theorem app_spec {sig : Signature} {function argument : Source}
         (InferError.under .appArgument)) >>= _) = _
       rw [aRun]; rfl
     refine spec_error run' ?_
-    rcases fails with amb | none
-    · exact .inl ⟨amb.1, by simp [Expr.signaturesComplete, Expr.signaturesCompleteBranches, amb.2]⟩
-    refine .inr fun v models ok e t typing => ?_
-    obtain ⟨_, _, _, _, _, _, v1, _, _, aTyping, _, _, models1, _, _, _, _, ctxEq, effEq⟩ :=
-      first v models ok e t typing
-    rw [← ctxEq, ← effEq] at aTyping
+    refine fun Det strict v models ok e t typing => ?_
+    have none := fails Det fun h => (strict h).imp_left fun complete => by
+      simp only [Expr.signaturesComplete, Bool.and_eq_true] at complete
+      tauto
+    obtain ⟨_, _, _, _, _, _, functionTyping, aTyping, _⟩ :=
+      (typing_app_iff (pre.ctx_wf models) ok
+        (by simpa [Ctx.realize] using pre.locals_le)).mp typing
+    obtain ⟨v1, _, models1, agree1, _⟩ :=
+      fpost.principal v models ok _ _ (TypingWith.plain functionTyping)
+    have ctxEq := pre.ctx_agree agree1
+    rw [← ctxEq, ← eff_agree pre.effAllocated agree1] at aTyping
     exact none v1 models1 (by rw [ctxEq]; exact ok) _ _ aTyping
   have later2 := apost.later'
   have pre2 := pre1.later later2
@@ -1886,7 +1974,7 @@ private theorem app_spec {sig : Signature} {function argument : Source}
           .error ⟨[], .mismatch (store3.apply (.arrow a.ty mode latent resultTy))
             (store3.apply f.ty) cause⟩ := by
         rw [run3, MStore.unifyAt_eq_error unified]; rfl
-      refine spec_error run' (.inr fun v models ok e t typing => ?_)
+      refine spec_error run' (.of_none fun v models ok e t typing => ?_)
       obtain ⟨_, _, _, _, _, contra, _⟩ := complete v models ok e t typing
       rw [unified] at contra
       cases contra
@@ -1956,7 +2044,7 @@ private theorem app_spec {sig : Signature} {function argument : Source}
     (by simp [calls_append, Pending.under_eq, relabel_calls_length, fpost.callCount,
       apost.callCount, Expr.callCount])
     (by simp [lambdas_append, Pending.under_eq, relabel_lambdas_length, fpost.lambdaCount,
-      apost.lambdaCount, Expr.lambdaCount]) ?_ ?_)
+      apost.lambdaCount, Expr.lambdaCount]) ?_ ?_ ?_)
   · intro v models notes ok pendingOk
     dsimp only at models pendingOk ⊢
     obtain ⟨front, second, rfl, frontLength, frontOk, aOk⟩ := ok_append.mp pendingOk
@@ -1998,6 +2086,25 @@ private theorem app_spec {sig : Signature} {function argument : Source}
       ⟨_, _, _, _, _, note, fTyped, aTyped, ?_, rfl⟩
     rw [argumentInfo_realize]
     exact noteOk
+  · intro v models notes length
+    dsimp only at models length ⊢
+    obtain ⟨front, second, rfl, frontLength, secondLength⟩ := split_notes length
+    obtain ⟨own, first, rfl, ownLength, firstLength⟩ := split_notes frontLength
+    obtain ⟨note, rfl⟩ : ∃ note, own = [note] := List.length_eq_one_iff.mp ownLength
+    rw [checks_append frontLength, checks_append ownLength]
+    simp only [Pending.under_eq, checks_relabel]
+    rw [Pending.under_eq, relabel_calls_length] at firstLength secondLength
+    have shape := realize v note first second firstLength
+    simp only [Pending.under_eq] at shape
+    rw [show ([note] ++ first) ++ second = note :: (first ++ second) by simp, shape]
+    have models3 := later4.models v models
+    have modelsA := later3.models v models3
+    have fTyped := fpost.loose v (later2.models v modelsA) first firstLength
+    have aTyped := apost.loose v modelsA second secondLength
+    rw [(MStore.unify_sound unified models).2] at fTyped
+    have typed := LooseTyping.app (note := note) fTyped aTyped
+    rw [argumentInfo_realize, ← localTys_realize] at typed
+    exact typed
   · intro v models ok e t typing
     obtain ⟨store4', v', note, notes1, notes2, unified', models', agree, ok1, ok2, callOk,
       elabEq, tyEq⟩ := complete v models ok e t typing
@@ -2024,7 +2131,7 @@ private theorem app_noted_spec {sig : Signature} {function argument : Source}
       .error (.here .elaborationOnly) := by
     unfold inferAt
     cases passing <;> cases via <;> first | rfl | exact absurd ⟨rfl, rfl⟩ noted
-  refine spec_error run (.inr fun v _ _ e t typing => ?_)
+  refine spec_error run (.of_none fun v _ _ e t typing => ?_)
   cases typing <;> exact noted ⟨rfl, rfl⟩
 
 /-! ## Match
@@ -2148,6 +2255,12 @@ private structure BranchesPost (sig : Signature) (k : Nat) (ctx : Ctx Nat) (loca
         (args.map (·.realize v)) (resultTy.realize v)) branches
       (Expr.fillBranches (Expr.mapAnnBranches (·.realize v) elabs) notes
         (pending.lambdas.map (·.mode.realize v)))
+  loose : ∀ v, store'.Models v → ∀ notes, notes.length = pending.calls.length →
+    LooseBranches sig k (ctx.realize v) locals (eff.realize v) decl (args.map (·.realize v))
+      (resultTy.realize v) branches
+      (Expr.fillBranches (Expr.mapAnnBranches (·.realize v) elabs) notes
+        (pending.lambdas.map (·.mode.realize v)))
+      (pending.checks v notes)
   principal : ∀ v, store.Models v → (ctx.realize v).ModesOk sig → ArgsOk sig args v →
     ∀ branchesElab, List.Forall₂ (BranchTyped sig (fun _ _ _ _ _ _ _ => True) k (ctx.realize v)
         locals (eff.realize v) decl (args.map (·.realize v)) (resultTy.realize v)) branches
@@ -2163,11 +2276,14 @@ private def BranchesSpec (sig : Signature) (k : Nat) (ctx : Ctx Nat) (locals : N
   | .ok result => BranchesPost sig k ctx locals eff decl args resultTy branches store
       result.1.1.1 result.1.1.2 result.2
   | .error error =>
-      (error.reason.IsAmbiguity ∧ Expr.signaturesCompleteBranches branches = false) ∨
-      ∀ v, store.Models v → (ctx.realize v).ModesOk sig → ArgsOk sig args v →
-        ∀ branchesElab, ¬ List.Forall₂ (BranchTyped sig (fun _ _ _ _ _ _ _ => True) k
-          (ctx.realize v) locals (eff.realize v) decl (args.map (·.realize v))
-          (resultTy.realize v)) branches branchesElab
+      ∀ Det : LetCondition,
+        (error.reason.IsAmbiguity → Expr.signaturesCompleteBranches branches = true ∨
+          ∀ k ctx locals eff ann rhs scheme,
+            Det k ctx locals eff ann rhs scheme → Settled sig k ctx locals eff ann rhs scheme) →
+        ∀ v, store.Models v → (ctx.realize v).ModesOk sig → ArgsOk sig args v →
+          ∀ branchesElab, ¬ List.Forall₂ (BranchTyped sig Det k
+            (ctx.realize v) locals (eff.realize v) decl (args.map (·.realize v))
+            (resultTy.realize v)) branches branchesElab
 
 private theorem branches_spec {sig : Signature} {decl : DataDecl} {args : List InfTy}
     {resultTy : InfTy} {branches : List (Pattern × Source)}
@@ -2189,8 +2305,11 @@ private theorem branches_spec {sig : Signature} {decl : DataDecl} {args : List I
         unfold inferBranches; rfl
       rw [run]
       refine ⟨Later.refl pre.safe, by simp [AnnsGood, Expr.annsBranches], PendingGood.empty,
-        rfl, rfl, ?_, ?_⟩
+        rfl, rfl, ?_, ?_, ?_⟩
       · intro v _ notes _ _ _
+        exact .nil
+      · intro v _ notes length
+        obtain rfl : notes = [] := List.eq_nil_of_length_eq_zero length
         exact .nil
       · intro v models _ _ branchesElab typed
         cases typed
@@ -2313,9 +2432,10 @@ private theorem branches_spec {sig : Signature} {decl : DataDecl} {args : List I
           rw [run, bodyRun]; rfl
         unfold BranchesSpec
         rw [run']
-        rcases fails with amb | none
-        · exact .inl ⟨amb.1, by simp [Expr.signaturesComplete, Expr.signaturesCompleteBranches, amb.2]⟩
-        refine .inr fun v models ok argsOk branchesElab typed => ?_
+        refine fun Det strict v models ok argsOk branchesElab typed => ?_
+        have none := fails Det fun h => (strict h).imp_left fun complete => by
+          simp only [Expr.signaturesCompleteBranches, Bool.and_eq_true] at complete
+          tauto
         cases typed with
         | cons headTyped _ =>
             have typing := headTyped.2 ctor hctor
@@ -2353,11 +2473,11 @@ private theorem branches_spec {sig : Signature} {decl : DataDecl} {args : List I
             rw [MStore.unifyAt_eq_error unified]; rfl
           unfold BranchesSpec
           rw [run']
-          refine .inr fun v models ok argsOk branchesElab typed => ?_
+          refine fun Det _ v models ok argsOk branchesElab typed => ?_
           cases typed with
           | cons headTyped _ =>
               obtain ⟨_, _, _, contra, _⟩ :=
-                complete v models ok argsOk _ (headTyped.2 ctor hctor)
+                complete v models ok argsOk _ (TypingWith.plain (headTyped.2 ctor hctor))
               rw [unified] at contra
               cases contra
       | ok store2 =>
@@ -2376,20 +2496,20 @@ private theorem branches_spec {sig : Signature} {decl : DataDecl} {args : List I
           args.map (·.realize b) = args.map (·.realize a) := fun a b agree =>
         List.map_congr_left fun x m => ty_agree (argsG x m).allocated agree
       -- a typing of all the branches, as far as the rest
-      have restChain : ∀ v, store.Models v → (ctx.realize v).ModesOk sig → ArgsOk sig args v →
+      have restChain : ∀ Det : LetCondition, ∀ v, store.Models v → (ctx.realize v).ModesOk sig → ArgsOk sig args v →
           ∀ bodyElab restElab,
           TypingWith sig (fun _ _ _ _ _ _ _ => True) (k + ctor.existentials)
             (ctor.fieldCtx (args.map (·.realize v)) (rigidBlock k ctor.existentials) ++
               ctx.realize v) (locals + ctor.fields.length) (eff.realize v) body bodyElab
             (resultTy.realize v) →
-          List.Forall₂ (BranchTyped sig (fun _ _ _ _ _ _ _ => True) k (ctx.realize v) locals
+          List.Forall₂ (BranchTyped sig Det k (ctx.realize v) locals
             (eff.realize v) decl (args.map (·.realize v)) (resultTy.realize v)) rest restElab →
           ∃ v' notes, store2.Models v' ∧ Agree store.length v v' ∧ r.pending.Ok sig v' notes ∧
             r.realize v' notes = bodyElab ∧ (ctx.realize v').ModesOk sig ∧ ArgsOk sig args v' ∧
-            List.Forall₂ (BranchTyped sig (fun _ _ _ _ _ _ _ => True) k (ctx.realize v') locals
+            List.Forall₂ (BranchTyped sig Det k (ctx.realize v') locals
               (eff.realize v') decl (args.map (·.realize v')) (resultTy.realize v')) rest
               restElab := by
-        intro v models ok argsOk bodyElab restElab typing restTyped
+        intro Det v models ok argsOk bodyElab restElab typing restTyped
         obtain ⟨store2', v1, notes, unified', models1, agree1, bodyOk, elabEq⟩ :=
           complete v models ok argsOk bodyElab typing
         rw [unified] at unified'
@@ -2413,13 +2533,15 @@ private theorem branches_spec {sig : Signature} {decl : DataDecl} {args : List I
             rw [restRun]; rfl
           unfold BranchesSpec
           rw [run']
-          rcases restSpec with amb | none
-          · exact .inl ⟨amb.1, by simp [Expr.signaturesComplete, Expr.signaturesCompleteBranches, amb.2]⟩
-          refine .inr fun v models ok argsOk branchesElab typed => ?_
+          refine fun Det strict v models ok argsOk branchesElab typed => ?_
+          have none := restSpec Det fun h => (strict h).imp_left fun complete => by
+            simp only [Expr.signaturesCompleteBranches, Bool.and_eq_true] at complete
+            tauto
           cases typed with
           | cons headTyped restTyped =>
               obtain ⟨v1, _, models1, _, _, _, ok1, argsOk1, restTyped1⟩ :=
-                restChain v models ok argsOk _ _ (headTyped.2 ctor hctor) restTyped
+                restChain Det v models ok argsOk _ _ (TypingWith.plain (headTyped.2 ctor hctor))
+                  restTyped
               exact none v1 models1 ok1 argsOk1 _ restTyped1
       | ok x =>
       rw [restRun] at restSpec
@@ -2464,7 +2586,7 @@ private theorem branches_spec {sig : Signature} {decl : DataDecl} {args : List I
         rw [List.take_left' one, List.drop_left' one, List.take_left' two, List.drop_left' two]
         rfl
       refine ⟨later, anns, ((bodyGood.later later13).relabel _).append
-        (restSpec.pendingGood.relabel _), ?_, ?_, ?_, ?_⟩
+        (restSpec.pendingGood.relabel _), ?_, ?_, ?_, ?_, ?_⟩
       · simp only [calls_append, Pending.under_eq, Pending.nextBranch_eq, List.length_append,
           relabel_calls_length, post.callCount, restSpec.callCount, Expr.callCountBranches]
       · simp only [lambdas_append, Pending.under_eq, Pending.nextBranch_eq, List.length_append,
@@ -2484,13 +2606,25 @@ private theorem branches_spec {sig : Signature} {decl : DataDecl} {args : List I
           (restSpec.sound v models second ok argsOk restOk')
         obtain rfl : ctor = ctor' := Option.some.inj (hctor.symm.trans found)
         exact bodyTyped
+      · intro v models notes length
+        dsimp only at length ⊢
+        obtain ⟨first, second, rfl, firstLength, secondLength⟩ := split_notes length
+        rw [checks_append firstLength]
+        rw [Pending.under_eq, relabel_calls_length] at firstLength
+        rw [Pending.nextBranch_eq, relabel_calls_length] at secondLength
+        have models2 := later3.models v models
+        have bodyTyped := post.loose v (later2.models v models2) first firstLength
+        rw [ctxReal, (MStore.unify_sound unified models2).2] at bodyTyped
+        rw [realize v first second firstLength]
+        rw [Pending.under_eq, Pending.nextBranch_eq, checks_relabel, checks_relabel]
+        exact .cons hctor bodyTyped (restSpec.loose v models second secondLength)
       · intro v models ok argsOk branchesElab typed
         cases typed with
         | @cons _ elabHead _ restElab headTyped restTyped =>
             obtain ⟨pattern', bodyElab⟩ := elabHead
             obtain rfl : pattern' = pattern := headTyped.1
             obtain ⟨v1, first, models1, agree1, bodyOk, elabEq, ok1, argsOk1, restTyped1⟩ :=
-              restChain v models ok argsOk _ _ (headTyped.2 ctor hctor) restTyped
+              restChain _ v models ok argsOk _ _ (headTyped.2 ctor hctor) restTyped
             obtain ⟨v2, second, models2, agree2, restOk, restEq⟩ :=
               restSpec.principal v1 models1 ok1 argsOk1 _ restTyped1
             have agree12 : Agree r.store.length v1 v2 :=
@@ -2573,7 +2707,7 @@ private theorem match_spec {sig : Signature} {scrutinee : Source}
       have run : inferAt sig k ctx locals eff (.match scrutinee branches) store =
           .error (.here .emptyMatch) := by
         unfold inferAt; rw [hhead]; rfl
-      refine spec_error run (.inr fun v _ _ e t typing => ?_)
+      refine spec_error run (.of_none fun v _ _ e t typing => ?_)
       cases typing with
       | «match» _ _ _ _ nonempty _ _ _ _ _ =>
           exact nonempty (List.head?_eq_none_iff.mp hhead)
@@ -2589,7 +2723,7 @@ private theorem match_spec {sig : Signature} {scrutinee : Source}
         unfold inferAt; rw [hhead]
         simp only [Option.getDM, pure_bind]
         rw [hdata]; rfl
-      refine spec_error run (.inr fun v _ _ e t typing => ?_)
+      refine spec_error run (.of_none fun v _ _ e t typing => ?_)
       cases typing with
       | «match» _ found _ _ _ patterns _ _ _ _ =>
           rw [(patterns _ firstMem').1, found] at hdata
@@ -2609,7 +2743,7 @@ private theorem match_spec {sig : Signature} {scrutinee : Source}
       rw [if_pos ctors]
       exact ⟨_, rfl⟩
     obtain ⟨error, run⟩ := run
-    refine spec_error run (.inr fun v _ _ e t typing => ?_)
+    refine spec_error run (.of_none fun v _ _ e t typing => ?_)
     cases typing with
     | «match» _ found _ _ _ patterns _ _ _ _ =>
         have type := (patterns _ firstMem').1
@@ -2633,7 +2767,7 @@ private theorem match_spec {sig : Signature} {scrutinee : Source}
       rw [if_pos arities]
       exact ⟨_, rfl⟩
     obtain ⟨error, run⟩ := run
-    refine spec_error run (.inr fun v _ _ e t typing => ?_)
+    refine spec_error run (.of_none fun v _ _ e t typing => ?_)
     cases typing with
     | «match» _ found _ _ _ patterns binders _ _ _ =>
         have type := (patterns _ firstMem').1
@@ -2684,16 +2818,16 @@ private theorem match_spec {sig : Signature} {scrutinee : Source}
     rw [if_neg (not_not_intro arities)]
     try rfl
   -- what a typing of the match gives
-  have invert : ∀ (v : Valuation), store.Models v → (ctx.realize v).ModesOk sig → ∀ e t,
-      Typing sig k (ctx.realize v) locals (eff.realize v) (.match scrutinee branches) e t →
+  have invert : ∀ (Det : LetCondition) (v : Valuation), store.Models v → (ctx.realize v).ModesOk sig → ∀ e t,
+      TypingWith sig Det k (ctx.realize v) locals (eff.realize v) (.match scrutinee branches) e t →
       ∃ args scrutineeElab branchesElab,
-        Typing sig k (ctx.realize v) locals (eff.realize v) scrutinee scrutineeElab
+        TypingWith sig Det k (ctx.realize v) locals (eff.realize v) scrutinee scrutineeElab
           (Ty.apps (.con firstPattern.ctor.type) args) ∧
         args.length = decl.params ∧ (∀ a ∈ args, a.WF k ∧ ¬ a.Affine sig ∧ a.ModesOk sig) ∧
-        List.Forall₂ (BranchTyped sig (fun _ _ _ _ _ _ _ => True) k (ctx.realize v) locals
+        List.Forall₂ (BranchTyped sig Det k (ctx.realize v) locals
           (eff.realize v) decl args t) branches branchesElab ∧
         t.WF k ∧ e = .match scrutineeElab branchesElab := by
-    intro v models ok e t typing
+    intro Det v models ok e t typing
     cases typing with
     | «match» scrutTyping found length notAffine _ patterns _ aligned typed resultWF =>
         have type_eq := (patterns _ firstMem').1
@@ -2710,10 +2844,11 @@ private theorem match_spec {sig : Signature} {scrutinee : Source}
         .error (error.under .matchScrutinee) := by
       rw [run, sRun]; rfl
     refine spec_error run' ?_
-    rcases fails with amb | none
-    · exact .inl ⟨amb.1, by simp [Expr.signaturesComplete, Expr.signaturesCompleteBranches, amb.2]⟩
-    refine .inr fun v models ok e t typing => ?_
-    obtain ⟨_, _, _, scrutTyping, _⟩ := invert v models ok e t typing
+    refine fun Det strict v models ok e t typing => ?_
+    have none := fails Det fun h => (strict h).imp_left fun complete => by
+      simp only [Expr.signaturesComplete, Bool.and_eq_true] at complete
+      tauto
+    obtain ⟨_, _, _, scrutTyping, _⟩ := invert Det v models ok e t typing
     exact none v models ok _ _ scrutTyping
   rcases hmany : s.store.freshMany k decl.params with ⟨args, store1⟩
   have argsFacts := MStore.freshMany_wf (store := s.store) (level := k) (count := decl.params)
@@ -2749,20 +2884,20 @@ private theorem match_spec {sig : Signature} {scrutinee : Source}
   dsimp only at run
   have scrutGood := post.pendingG
   -- a typing of the match solves the unification
-  have complete : ∀ v, store.Models v → (ctx.realize v).ModesOk sig → ∀ e t,
-      Typing sig k (ctx.realize v) locals (eff.realize v) (.match scrutinee branches) e t →
+  have complete : ∀ (Det : LetCondition) (v : Valuation), store.Models v → (ctx.realize v).ModesOk sig → ∀ e t,
+      TypingWith sig Det k (ctx.realize v) locals (eff.realize v) (.match scrutinee branches) e t →
       ∃ unified v' notes scrutineeElab branchesElab,
         store1.unify s.ty (Ty.apps (.con firstPattern.ctor.type) args) = .ok unified ∧
         unified.Models v' ∧ Agree store.length v v' ∧ s.pending.Ok sig v' notes ∧
         s.realize v' notes = scrutineeElab ∧ ArgsOk sig args v' ∧ t.WF k ∧
-        List.Forall₂ (BranchTyped sig (fun _ _ _ _ _ _ _ => True) k (ctx.realize v') locals
+        List.Forall₂ (BranchTyped sig Det k (ctx.realize v') locals
           (eff.realize v') decl (args.map (·.realize v')) t) branches branchesElab ∧
         e = .match scrutineeElab branchesElab := by
-    intro v models ok e t typing
+    intro Det v models ok e t typing
     obtain ⟨argsSem, scrutElab, branchesElab, scrutTyping, length, argsSemOk, typed, tWF, rfl⟩ :=
-      invert v models ok e t typing
+      invert Det v models ok e t typing
     obtain ⟨v1, notes, models1, agree1, scrutOk, elabEq, tyEq⟩ :=
-      post.principal v models ok _ _ scrutTyping
+      post.principal v models ok _ _ (TypingWith.plain scrutTyping)
     obtain ⟨v2, models2, agree2, argsEq⟩ := MStore.freshMany_principal (level := k)
       (count := decl.params) post.safe models1 length (fun a m => (argsSemOk a m).1)
     rw [hmany] at models2 argsEq
@@ -2792,8 +2927,8 @@ private theorem match_spec {sig : Signature} {scrutinee : Source}
             (store1.apply (Ty.apps (.con firstPattern.ctor.type) args)) (store1.apply s.ty)
             cause⟩ := by
         rw [run, MStore.unifyAt_eq_error unified]; rfl
-      refine spec_error run' (.inr fun v models ok e t typing => ?_)
-      obtain ⟨_, _, _, _, _, contra, _⟩ := complete v models ok e t typing
+      refine spec_error run' (.of_none fun v models ok e t typing => ?_)
+      obtain ⟨_, _, _, _, _, contra, _⟩ := complete _ v models ok e t typing
       rw [unified] at contra
       cases contra
   | ok store2 =>
@@ -2825,19 +2960,19 @@ private theorem match_spec {sig : Signature} {scrutinee : Source}
     (fun b m => (indices b m).2) (pre.later later03) argsG3 resultG
   unfold BranchesSpec at branchSpec
   -- a typing of the match, as far as the branches
-  have chain : ∀ v, store.Models v → (ctx.realize v).ModesOk sig → ∀ e t,
-      Typing sig k (ctx.realize v) locals (eff.realize v) (.match scrutinee branches) e t →
+  have chain : ∀ (Det : LetCondition) (v : Valuation), store.Models v → (ctx.realize v).ModesOk sig → ∀ e t,
+      TypingWith sig Det k (ctx.realize v) locals (eff.realize v) (.match scrutinee branches) e t →
       ∃ v' notes scrutineeElab branchesElab,
         store3.Models v' ∧ Agree store.length v v' ∧ s.pending.Ok sig v' notes ∧
         s.realize v' notes = scrutineeElab ∧ ArgsOk sig args v' ∧
         (ctx.realize v').ModesOk sig ∧ resultTy.realize v' = t ∧
-        List.Forall₂ (BranchTyped sig (fun _ _ _ _ _ _ _ => True) k (ctx.realize v') locals
+        List.Forall₂ (BranchTyped sig Det k (ctx.realize v') locals
           (eff.realize v') decl (args.map (·.realize v')) (resultTy.realize v')) branches
           branchesElab ∧
         e = .match scrutineeElab branchesElab := by
-    intro v models ok e t typing
+    intro Det v models ok e t typing
     obtain ⟨unified', v1, notes, scrutElab, branchesElab, run4, models1, agree1, scrutOk,
-      elabEq, argsOk, tWF, typed, rfl⟩ := complete v models ok e t typing
+      elabEq, argsOk, tWF, typed, rfl⟩ := complete Det v models ok e t typing
     rw [unified] at run4
     cases run4
     obtain ⟨v2, models2, agree2, real⟩ := MStore.fresh_principal later2.safe models1 tWF
@@ -2869,11 +3004,12 @@ private theorem match_spec {sig : Signature} {scrutinee : Source}
           .error error := by
         rw [run, branchRun]; rfl
       refine spec_error run' ?_
-      rcases branchSpec with amb | none
-      · exact .inl ⟨amb.1, by simp [Expr.signaturesComplete, Expr.signaturesCompleteBranches, amb.2]⟩
-      refine .inr fun v models ok e t typing => ?_
+      refine fun Det strict v models ok e t typing => ?_
+      have none := branchSpec Det fun h => (strict h).imp_left fun complete => by
+        simp only [Expr.signaturesComplete, Bool.and_eq_true] at complete
+        tauto
       obtain ⟨v', _, _, _, models', _, _, _, argsOk, ok', _, typed, _⟩ :=
-        chain v models ok e t typing
+        chain Det v models ok e t typing
       exact none v' models' ok' argsOk _ typed
   | ok x =>
   rw [branchRun] at branchSpec run
@@ -2920,7 +3056,7 @@ private theorem match_spec {sig : Signature} {scrutinee : Source}
     rw [List.take_left' one, List.drop_left' one, List.take_left' two, List.drop_left' two]
   refine spec_ok run (mk_post later (resultG.later later4) (by simpa [Expr.anns] using anns)
     ((instGood.append ((scrutGood.later laterS4).relabel _)).append branchSpec.pendingGood)
-    ?_ ?_ ?_ ?_)
+    ?_ ?_ ?_ ?_ ?_)
   · simp only [calls_append, Pending.under_eq, List.length_append, relabel_calls_length,
       post.callCount, branchSpec.callCount, Expr.callCount]
     simp [Pending.instance]
@@ -2955,9 +3091,26 @@ private theorem match_spec {sig : Signature} {scrutinee : Source}
       ((resultG.later later4).realize_wf (k := k) models)
     obtain ⟨b, hb, rfl⟩ := List.mem_map.mp m
     exact (argsOk b hb).1
+  · intro v models notes length
+    dsimp only at models length ⊢
+    obtain ⟨front, second, rfl, frontLength, secondLength⟩ := split_notes length
+    obtain ⟨own, first, rfl, ownLength, firstLength⟩ := split_notes frontLength
+    rw [checks_append frontLength, checks_append ownLength]
+    obtain rfl : own = [] := List.eq_nil_of_length_eq_zero ownLength
+    rw [Pending.under_eq, relabel_calls_length] at firstLength
+    have models3 := later4.models v models
+    have models2 := later3.models v models3
+    have scrutTyped := post.loose v (later1.models v (later2.models v models2)) first firstLength
+    rw [(MStore.unify_sound unified models2).2, apps_realize,
+      show (Ty.con firstPattern.ctor.type : InfTy).realize v = .con firstPattern.ctor.type
+        from rfl] at scrutTyped
+    rw [List.nil_append, realize v first second firstLength, Pending.under_eq, checks_relabel]
+    exact LooseTyping.«match» scrutTyped hdata (by simpa using argsLength) nonempty patternsOk
+      binderCounts (branchSpec.loose v models second secondLength)
+      ((resultG.later later4).realize_wf (k := k) models)
   · intro v models ok e t typing
     obtain ⟨v3, first, scrutElab, branchesElab, models3, agree3, scrutOk, elabEq, argsOk, ok3,
-      tyEq, typed, rfl⟩ := chain v models ok e t typing
+      tyEq, typed, rfl⟩ := chain _ v models ok e t typing
     obtain ⟨v4, second, models4, agree4, branchOk, branchEq⟩ :=
       branchSpec.principal v3 models3 ok3 argsOk _ typed
     have agreeS : Agree s.store.length v3 v4 :=
